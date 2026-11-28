@@ -1,0 +1,253 @@
+"""
+The double-entry journal (OTA Finance Blueprint, sections 04–05).
+
+`post()` writes one balanced entry and, optionally, its document. It is the only code that writes
+fin_journal_entries / fin_journal_lines / fin_documents.
+
+  * balanced     Σ debit = Σ credit (BDT, 4 dp) or the entry is refused
+  * append only  nothing is ever updated or deleted; a correction is a reversal entry
+  * idempotent   a second post with the same idempotency_key returns the first entry
+  * numbered     JE-2026-000001 per year, documents INV-2026-00001 etc., gap-free: the number is
+                 taken from fin_document_sequences under a row lock in the same transaction, and the
+                 journal sequence lock also serialises the idempotency check
+"""
+
+import json
+from dataclasses import dataclass, field
+from decimal import Decimal
+from typing import Any, Dict, List, Optional
+
+from app.helpers.finance.money import BASE_CURRENCY, ZERO, q4, s4
+from app.helpers.finance.store import Store, new_uuid
+
+# Chart of accounts codes (back office FinAccountSeeder)
+AGENCY_WALLETS = "2100"
+SUPPLIER_PAYABLES = "2200"
+COMMISSION_INCOME = "4100"
+MARKUP_INCOME = "4200"
+SERVICE_FEES = "4300"
+SUB_AGENT_SALES = "4900"
+AGENCY_DISCOUNTS = "5100"
+ROUNDING = "5900"
+
+LEDGER_PLATFORM = "platform"
+LEDGER_SUB = "sub"
+
+DOC_PREFIX = {
+    "journal": ("JE", 6),
+    "invoice": ("INV", 5),
+    "credit_note": ("CN", 5),
+    "debit_note": ("DN", 5),
+    "receipt": ("RC", 5),
+    "payment_voucher": ("PV", 5),
+    "loan_note": ("LN", 5),
+}
+
+
+class UnbalancedEntryError(ValueError):
+    pass
+
+
+@dataclass
+class Line:
+    account: str
+    debit: Decimal = ZERO
+    credit: Decimal = ZERO
+    agency_id: Optional[int] = None
+    wallet_id: Optional[int] = None
+    supplier_id: Optional[int] = None
+    booking_id: Optional[int] = None
+    ticket_id: Optional[int] = None
+    passenger_id: Optional[int] = None
+    component: Optional[str] = None
+    memo: Optional[str] = None
+    original_amount: Optional[Decimal] = None
+    original_currency: Optional[str] = None
+    fx_rate: Optional[Decimal] = None
+
+
+@dataclass
+class Context:
+    """Who caused the posting (stored on the entry for the audit trail)."""
+    actor_id: Optional[int] = None
+    acting_agency_id: Optional[int] = None
+    channel: Optional[str] = None
+    request_id: Optional[str] = None
+    policy_version: Optional[str] = None
+
+    @classmethod
+    def from_caller(cls, caller: Any, channel: Optional[str] = None) -> "Context":
+        actor = getattr(caller, "user_id", None)
+        return cls(actor_id=int(actor) if actor is not None and str(actor).isdigit() else None,
+                   acting_agency_id=getattr(caller, "agency_id", None), channel=channel)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {k: v for k, v in vars(self).items() if v is not None}
+
+    @classmethod
+    def from_dict(cls, data: Optional[Dict[str, Any]]) -> "Context":
+        return cls(**(data or {}))
+
+
+@dataclass
+class Document:
+    doc_type: str
+    agency_id: Optional[int]
+    total: Decimal
+    booking_id: Optional[int] = None
+    ticket_id: Optional[int] = None
+    lines: Optional[List[Dict[str, Any]]] = None
+
+
+@dataclass
+class Entry:
+    event_type: str
+    idempotency_key: str
+    lines: List[Line]
+    description: Optional[str] = None
+    booking_id: Optional[int] = None
+    ticket_id: Optional[int] = None
+    ledger: str = LEDGER_PLATFORM
+    ledger_agency_id: Optional[int] = None
+    reversal_of_id: Optional[int] = None
+    source_type: Optional[str] = None
+    source_id: Optional[int] = None
+    context: Context = field(default_factory=Context)
+    meta: Optional[Dict[str, Any]] = None
+    document: Optional[Document] = None
+
+
+@dataclass
+class Posted:
+    entry_id: int
+    entry_no: str
+    doc_no: Optional[str]
+    created: bool
+
+
+def next_number(store: Store, doc_type: str, year: int) -> str:
+    """The next gap-free number for a document type, under a row lock held until commit."""
+    prefix, width = DOC_PREFIX[doc_type]
+    sql = "SELECT id, next_no FROM fin_document_sequences WHERE doc_type = :t AND fiscal_year = :y" + store.lock()
+    seq = store.row(sql, t=doc_type, y=year)
+    if seq is None:
+        now = store.now()
+        store.insert("fin_document_sequences",
+                     {"doc_type": doc_type, "fiscal_year": year, "next_no": 1, "created_at": now, "updated_at": now})
+        seq = store.row(sql, t=doc_type, y=year)
+    number = int(seq["next_no"])
+    store.update("fin_document_sequences", seq["id"], {"next_no": number + 1, "updated_at": store.now()})
+    return f"{prefix}-{year}-{number:0{width}d}"
+
+
+def find(store: Store, idempotency_key: str) -> Optional[Posted]:
+    found = store.row(
+        "SELECT e.id, e.entry_no, d.doc_no FROM fin_journal_entries e "
+        "LEFT JOIN fin_documents d ON d.entry_id = e.id WHERE e.idempotency_key = :k", k=idempotency_key)
+    if not found:
+        return None
+    return Posted(entry_id=int(found["id"]), entry_no=found["entry_no"], doc_no=found["doc_no"], created=False)
+
+
+def validate(entry: Entry) -> Decimal:
+    if not entry.lines:
+        raise UnbalancedEntryError(f"{entry.event_type}: an entry needs at least one line")
+    debit = credit = ZERO
+    for line in entry.lines:
+        d, c = q4(line.debit), q4(line.credit)
+        if d < 0 or c < 0 or (d > 0 and c > 0) or (d == 0 and c == 0):
+            raise UnbalancedEntryError(
+                f"{entry.event_type}: each line needs one positive side (account {line.account}: Dr {d} Cr {c})")
+        debit += d
+        credit += c
+    if debit != credit:
+        raise UnbalancedEntryError(f"{entry.event_type}: debits {debit} ≠ credits {credit}")
+    return debit
+
+
+def post(store: Store, entry: Entry) -> Posted:
+    """Writes the entry (and its document) inside the caller's transaction. Idempotent by key."""
+    total = validate(entry)
+    now = store.now()
+    year = now.year
+
+    # Taking the journal number first locks the sequence row: concurrent posts queue here,
+    # so the idempotency check below can't race.
+    entry_no = next_number(store, "journal", year)
+    existing = find(store, entry.idempotency_key)
+    if existing:
+        # Give the number back: the transaction keeps the sequence row locked, so nobody else took it.
+        seq = store.row("SELECT id, next_no FROM fin_document_sequences WHERE doc_type = 'journal' AND fiscal_year = :y",
+                        y=year)
+        store.update("fin_document_sequences", seq["id"], {"next_no": int(seq["next_no"]) - 1})
+        return existing
+
+    ctx = entry.context or Context()
+    entry_id = store.insert("fin_journal_entries", {
+        "uuid": new_uuid(),
+        "entry_no": entry_no,
+        "ledger": entry.ledger,
+        "ledger_agency_id": entry.ledger_agency_id,
+        "event_type": entry.event_type,
+        "idempotency_key": entry.idempotency_key,
+        "accounting_date": now.date(),
+        "booking_id": entry.booking_id,
+        "ticket_id": entry.ticket_id,
+        "source_type": entry.source_type,
+        "source_id": entry.source_id,
+        "reversal_of_id": entry.reversal_of_id,
+        "description": (entry.description or "")[:255] or None,
+        "total": s4(total),
+        "actor_id": ctx.actor_id,
+        "acting_agency_id": ctx.acting_agency_id,
+        "channel": ctx.channel,
+        "request_id": ctx.request_id,
+        "policy_version": ctx.policy_version,
+        "meta": json.dumps(entry.meta, default=str) if entry.meta else None,
+        "created_at": now,
+    })
+
+    for no, line in enumerate(entry.lines, start=1):
+        store.insert("fin_journal_lines", {
+            "entry_id": entry_id,
+            "line_no": no,
+            "account_id": store.account_id(line.account),
+            "debit": s4(line.debit),
+            "credit": s4(line.credit),
+            "currency_code": BASE_CURRENCY,
+            "original_amount": s4(line.original_amount) if line.original_amount is not None else None,
+            "original_currency": line.original_currency,
+            "fx_rate": str(line.fx_rate) if line.fx_rate is not None else None,
+            "agency_id": line.agency_id,
+            "wallet_id": line.wallet_id,
+            "supplier_id": line.supplier_id,
+            "booking_id": line.booking_id if line.booking_id is not None else entry.booking_id,
+            "ticket_id": line.ticket_id,
+            "passenger_id": line.passenger_id,
+            "component": line.component,
+            "tax_code": None,
+            "memo": (line.memo or "")[:255] or None,
+            "created_at": now,
+        })
+
+    doc_no = None
+    if entry.document:
+        doc = entry.document
+        doc_no = next_number(store, doc.doc_type, year)
+        store.insert("fin_documents", {
+            "uuid": new_uuid(),
+            "doc_type": doc.doc_type,
+            "doc_no": doc_no,
+            "fiscal_year": year,
+            "entry_id": entry_id,
+            "agency_id": doc.agency_id,
+            "booking_id": doc.booking_id if doc.booking_id is not None else entry.booking_id,
+            "ticket_id": doc.ticket_id,
+            "currency_code": BASE_CURRENCY,
+            "total": s4(doc.total),
+            "status": "issued",
+            "lines": json.dumps(doc.lines, default=str) if doc.lines else None,
+            "issued_at": now,
+        })
+
+    return Posted(entry_id=entry_id, entry_no=entry_no, doc_no=doc_no, created=True)

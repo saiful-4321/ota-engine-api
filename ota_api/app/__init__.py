@@ -17,6 +17,7 @@ def get_controllers(version: str):
         "IDMController",
         "FlightController",
         "PassportController",
+        "FinanceController",
     ]
 
     if "ota_api" not in sys.path:

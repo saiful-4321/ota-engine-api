@@ -1,0 +1,101 @@
+"""
+Database access for the finance module: plain SQL on the shared database (tables are created by
+the back office's Laravel migrations).
+
+Every finance operation runs inside one transaction: `with finance_transaction() as store:`.
+Row locks (`SELECT … FOR UPDATE`) are added on MySQL; SQLite (tests) has no row locks and
+serialises writers by itself.
+
+Timestamps are written in the back office's timezone (Asia/Dhaka, naive), because the back office
+reads and shows these rows.
+"""
+
+import datetime
+import uuid as uuid_lib
+from contextlib import contextmanager
+from typing import Any, Dict, Iterator, List, Optional
+
+import pytz
+from sqlalchemy import text
+
+LOCAL_TZ = pytz.timezone("Asia/Dhaka")
+
+
+def local_now() -> datetime.datetime:
+    return datetime.datetime.now(LOCAL_TZ).replace(tzinfo=None, microsecond=0)
+
+
+def new_uuid() -> str:
+    return str(uuid_lib.uuid4())
+
+
+class Store:
+    def __init__(self, db: Any, now: Optional[datetime.datetime] = None):
+        self.db = db
+        self.is_mysql = db.get_bind().dialect.name == "mysql"
+        self._now = now
+        self._accounts: Dict[str, int] = {}
+
+    # ── Time ─────────────────────────────────────────────────────────────
+    def now(self) -> datetime.datetime:
+        return self._now or local_now()
+
+    # ── Queries ──────────────────────────────────────────────────────────
+    def lock(self) -> str:
+        return " FOR UPDATE" if self.is_mysql else ""
+
+    def rows(self, sql: str, **params) -> List[Dict[str, Any]]:
+        return [dict(r._mapping) for r in self.db.execute(text(sql), params)]
+
+    def row(self, sql: str, **params) -> Optional[Dict[str, Any]]:
+        found = self.rows(sql, **params)
+        return found[0] if found else None
+
+    def scalar(self, sql: str, **params) -> Any:
+        return self.db.execute(text(sql), params).scalar()
+
+    def execute(self, sql: str, **params) -> Any:
+        return self.db.execute(text(sql), params)
+
+    def insert(self, table: str, values: Dict[str, Any]) -> int:
+        cols = list(values)
+        sql = f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join(':' + c for c in cols)})"
+        return int(self.db.execute(text(sql), values).lastrowid)
+
+    def update(self, table: str, row_id: int, values: Dict[str, Any]) -> None:
+        sets = ", ".join(f"{c} = :{c}" for c in values)
+        self.db.execute(text(f"UPDATE {table} SET {sets} WHERE id = :_id"), {**values, "_id": row_id})
+
+    # ── Chart of accounts ────────────────────────────────────────────────
+    def account_id(self, code: str) -> int:
+        if code not in self._accounts:
+            found = self.scalar("SELECT id FROM fin_accounts WHERE code = :c AND is_active = 1", c=code)
+            if not found:
+                raise LookupError(f"Finance account {code} is missing. Run the back office FinAccountSeeder.")
+            self._accounts[code] = int(found)
+        return self._accounts[code]
+
+
+SESSION_FACTORY = None  # tests set a sessionmaker for their own database
+
+
+def _session_factory():
+    if SESSION_FACTORY is not None:
+        return SESSION_FACTORY
+    from app.helpers.common import OtaDbSession  # imported lazily so tests can supply their own sessions
+    return OtaDbSession
+
+
+@contextmanager
+def finance_transaction(session_factory=None) -> Iterator[Store]:
+    """One database transaction; commits on success, rolls back on any error."""
+    db = (session_factory or _session_factory())()
+    try:
+        store = Store(db)
+        yield store
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()

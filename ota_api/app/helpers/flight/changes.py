@@ -13,6 +13,9 @@ by the schemas (HTTP 422).
 import datetime
 from typing import Any, Dict, List, Optional
 
+from app.helpers.finance import booking as money
+from app.helpers.finance import hooks as money_hooks
+from app.helpers.finance.journal import Context
 from app.helpers.flight import booking_records as records
 from app.helpers.flight.access import Caller, can_run_jobs
 from app.helpers.flight.operations import _booking
@@ -257,6 +260,8 @@ def expire_holds(request: HoldExpireRequest, caller: Caller) -> Dict[str, Any]:
                 errors.append({**item, "error": f"supplier did not confirm the cancellation: {res}"})
                 continue
             records.record_hold_expired(pnr, info["deadline"], f"Hold expired ({item['source']} deadline {item['deadline']})")
+            money_hooks.safely("Release booking hold", money.release_holds, c["booking_id"], "expiry",
+                               "Booking hold expired", Context(channel="job:expire_holds"))
             expired.append({**item, "cancelled": True})
         except Exception as exc:
             write_log(f"[HoldExpire] {pnr}: {exc}", source="flight.changes.expire_holds", type="error")

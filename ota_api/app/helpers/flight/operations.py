@@ -9,11 +9,22 @@ Each function takes the validated request, the optional `?supplier=` value and t
 (access.Caller), and returns the response body. Every operation on an existing PNR first checks that
 the caller may act on that booking (access.authorize). Errors are raised and mapped to HTTP statuses
 by responses.handle_errors.
+
+Money (app/helpers/finance): every channel books, issues, voids, refunds and reissues through
+here, so the agency's wallet is held / charged / credited here — never by the calling app.
+Before the supplier is called the money is reserved (refusal → HTTP 402); after the supplier acted
+the posting is attempted and, if it fails, queued for retry. The result is under "wallet".
 """
 
+import datetime
 from typing import Any, Dict, List, Optional
 
 from app.helpers.common import write_log
+from app.helpers.finance import booking as money
+from app.helpers.finance import hooks as money_hooks
+from app.helpers.finance.journal import Context
+from app.helpers.finance.store import local_now
+from app.helpers.finance.wallets import WalletError
 from app.helpers.flight.access import Caller, authorize, require_agency
 from app.helpers.flight.logger import (
     get_booking_snapshot, log_booking, log_refund, log_reissue, log_ticket, log_ticket_status_change, to_bdt,
@@ -52,6 +63,16 @@ def _live_tickets(svc: Any, pnr: str, snapshot: Optional[Dict[str, Any]]) -> Lis
     inactive = set((snapshot or {}).get("inactive_tickets") or [])
     live = set(svc.issued_tickets(pnr)) | set((snapshot or {}).get("issued_tickets") or [])
     return sorted(live - inactive)
+
+
+def _payer(snapshot: Optional[Dict[str, Any]], caller: Caller):
+    """(booking id, agency that pays). Money moves only for bookings we hold a record of, made for an agency."""
+    if not snapshot:
+        raise WalletError("This PNR is not in our records, so no wallet can be charged for it.", code="no_booking")
+    agency_id = snapshot.get("agency_id") or caller.agency_id
+    if not agency_id:
+        raise WalletError("This booking is not linked to an agency, so its wallet can't be charged.", code="no_agency")
+    return int(snapshot["booking_id"]), int(agency_id)
 
 
 def _public_quote(quote: Dict[str, Any]) -> Dict[str, Any]:
@@ -116,11 +137,32 @@ def _verified_booking_price(svc: Any, request: FlightBookingRequest, response: D
     return price_check, log_request
 
 
+def _pnr_of(formatted: Any) -> Optional[str]:
+    if not isinstance(formatted, dict):
+        return None
+    return formatted.get("pnr") or (formatted.get("data") or {}).get("pnr")
+
+
 def book(request: FlightBookingRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
-    """Creates the PNR and records it as a booking of the caller's agency, made by the acting user."""
+    """
+    Creates the PNR and records it as a booking of the caller's agency, made by the acting user.
+    The fare is held on the agency's wallet(s) first: an agency never gets a PNR it can't pay for.
+    """
     agency_id = require_agency(caller)
     svc = resolve_request_service(request, query_supplier)
-    response = svc.create_pnr(request)
+    ctx = Context.from_caller(caller)
+
+    fare = _client_total(request.price_info)
+    reservation = None
+    if fare and fare > 0:
+        reservation = money.reserve(agency_id, fare, str(request.price_info.get("currency") or "BDT"),
+                                    len(request.passengers), local_now() + datetime.timedelta(hours=1), ctx)
+    try:
+        response = svc.create_pnr(request)
+    except Exception:
+        if reservation:
+            money_hooks.safely("Release booking hold", money.cancel_reservation, reservation, "Supplier did not create the booking", ctx)
+        raise
     formatted = format_pnr_response(svc.integration_provider, response)
 
     price_check, log_request = _verified_booking_price(svc, request, response)
@@ -129,6 +171,14 @@ def book(request: FlightBookingRequest, query_supplier: Optional[str], caller: C
     if not record_saved:
         write_log(f"[Book] BOOKING NOT RECORDED in DB for supplier {svc.supplier_code}: {formatted}",
                   source="flight.operations.book", type="error")
+
+    if reservation:
+        pnr = _pnr_of(formatted)
+        snapshot = get_booking_snapshot(pnr) if (record_saved and pnr) else None
+        if snapshot:
+            money_hooks.safely("Attach booking hold", money.attach, reservation, snapshot["booking_id"], pnr, None)
+        else:
+            money_hooks.safely("Release booking hold", money.cancel_reservation, reservation, "Booking not recorded", ctx)
 
     if isinstance(formatted, dict):
         formatted["supplier_code"] = svc.supplier_code
@@ -163,6 +213,9 @@ def cancel_pnr(request: CancelItineraryRequest, query_supplier: Optional[str], c
     if isinstance(formatted, dict) and formatted.get("status") == "success":
         log_ticket_status_change(request.pnr, [], "CANCELLED", "CANCEL",
                                  user_id=caller.user_id, booking_status="CANCELLED")
+        if snapshot:
+            money_hooks.safely("Release booking hold", money.release_holds, snapshot["booking_id"], "cancel",
+                               "Booking cancelled", Context.from_caller(caller))
     return formatted
 
 
@@ -228,8 +281,31 @@ def issue_ticket(request: TicketingRequest, query_supplier: Optional[str], calle
         svc.release_quote(quote)
         raise
 
-    # 3. Issue
-    response = svc.issue_ticket(request, quote)
+    # 3. Payment: hold the price on the booking agency's wallet(s) — refused (402) before anything is issued
+    ctx = Context.from_caller(caller)
+    booking_id, agency_id = _payer(snapshot, caller)
+    if request.confirmed_total is not None:
+        charge_amount, charge_currency = request.confirmed_total, request.confirmed_currency or quote["currency"]
+    else:
+        charge_amount, charge_currency = quote["amount"], quote["currency"]
+    try:
+        money.prepare_issue(booking_id, agency_id, charge_amount, charge_currency, ctx)
+    except Exception:
+        svc.release_quote(quote)
+        raise
+
+    # 4. Issue
+    try:
+        response = svc.issue_ticket(request, quote)
+    except Exception as exc:
+        if money_hooks.is_unknown_outcome(exc):
+            # Tickets may exist: keep every hold until the PNR is checked
+            money_hooks.safely("Keep issue holds", money.mark_issue_unknown, booking_id)
+            write_log(f"[Ticket] Issue outcome UNKNOWN for PNR {request.pnr}; wallet holds kept: {exc}",
+                      source="flight.operations.issue_ticket", type="error")
+        else:
+            money_hooks.safely("Release issue hold", money.release_issue_holds, booking_id, ctx)
+        raise
     formatted = format_ticketing_response(svc.integration_provider, response)
 
     record_saved = log_ticket(request=request, response=response,
@@ -237,6 +313,12 @@ def issue_ticket(request: TicketingRequest, query_supplier: Optional[str], calle
     if not record_saved and formatted.get("status") == "success":
         write_log(f"[Ticket] TICKETS NOT RECORDED in DB for PNR {request.pnr}: {formatted}",
                   source="flight.operations.issue_ticket", type="error")
+
+    # 5. Charge (or queue it — the tickets exist either way)
+    if formatted.get("status") == "success":
+        formatted["wallet"] = money_hooks.issued(booking_id, agency_id, charge_amount, charge_currency, ctx)
+    else:
+        money_hooks.safely("Release issue hold", money.release_issue_holds, booking_id, ctx)
 
     formatted["price_check"] = _public_quote(quote)
     formatted["record_saved"] = record_saved
@@ -268,6 +350,11 @@ def void_ticket(request: VoidTicketRequest, query_supplier: Optional[str], calle
         user_id=user_id, booking_status="VOIDED" if remaining == [] else None,
     )
     body["remaining_tickets"] = remaining
+
+    # Credit back exactly what this ticket was charged (the other tickets on the PNR stay charged)
+    if snapshot and snapshot.get("booking_id"):
+        body["wallet"] = money_hooks.voided(int(snapshot["booking_id"]), [request.ticket_number],
+                                            remaining == [], Context.from_caller(caller))
 
     # A voided PNR still holds its seats: release them, or the airline charges a no-show (ADM)
     if remaining == [] and request.cancel_itinerary:
@@ -343,17 +430,37 @@ def exchange_ticket(request: ExchangeTicketRequest, caller: Caller) -> Dict[str,
             svc.release_quote(live)
             raise
 
-    # 3. Reissue
+    # 3. Payment: hold the collection on the booking agency's wallet(s) — refused (402) before the airline is asked
+    ctx = Context.from_caller(caller)
+    booking_id, _ = _payer(snapshot, caller)
+    collection = live.get("amount") or 0
+    if not saved.get("hold_placed"):
+        try:
+            money.prepare_extra(booking_id, collection, live["currency"], ctx)
+        except Exception:
+            svc.release_quote(live)
+            raise
+
+    # 4. Reissue
     try:
         response = svc.exchange_ticket(request, live)
     except PartialExchangeError as exc:
+        # The itinerary changed but the reissue didn't complete: keep the hold for the retry
         update_quote(request.quote_id, {"pqr_number": exc.pqr_number, "amount": live["amount"],
-                                        "currency": live["currency"], "breakdown": live.get("breakdown")},
+                                        "currency": live["currency"], "breakdown": live.get("breakdown"),
+                                        "hold_placed": True},
                      ttl_minutes=24 * 60)
+        money_hooks.safely("Keep reissue hold", money.mark_issue_unknown, booking_id)
         log_ticket_status_change(
             request.pnr, [request.original_ticket_number], "ISSUED", "REISSUE_PENDING",
             details={"pqr_number": exc.pqr_number, "error": str(exc)[:500]}, user_id=user_id,
         )
+        raise
+    except Exception as exc:
+        if money_hooks.is_unknown_outcome(exc):
+            money_hooks.safely("Keep reissue hold", money.mark_issue_unknown, booking_id)
+        else:
+            money_hooks.safely("Release reissue hold", money.release_extra_holds, booking_id, ctx)
         raise
     consume_quote(request.quote_id)
 
@@ -374,6 +481,8 @@ def exchange_ticket(request: ExchangeTicketRequest, caller: Caller) -> Dict[str,
     formatted = format_exchange_response(live, response)
     formatted["exchange"]["exchanged_tickets"] = exchanged
     formatted["record_saved"] = record_saved
+    formatted["wallet"] = money_hooks.reissued(booking_id, collection, live["currency"], exchanged,
+                                               request.quote_id, ctx)
     return formatted
 
 
@@ -417,6 +526,10 @@ def refund_ticket(request: RefundTicketRequest, query_supplier: Optional[str], c
     )
     formatted = format_refund_response(live, response)
     formatted["record_saved"] = record_saved
+    # Credit the supplier's refund (capped at what the tickets were charged)
+    if snapshot and snapshot.get("booking_id"):
+        formatted["wallet"] = money_hooks.refunded(int(snapshot["booking_id"]), request.ticket_numbers,
+                                                   live["amount"], live["currency"] or "BDT", Context.from_caller(caller))
     return formatted
 
 

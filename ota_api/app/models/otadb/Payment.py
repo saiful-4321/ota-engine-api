@@ -18,7 +18,7 @@ class Payment(OtaDbBase):
       PENDING → CAPTURED → SETTLED
       PENDING → FAILED
     """
-    __tablename__ = "payments"
+    __tablename__ = "fin_payments"
 
     id               = Column(BigInteger, primary_key=True, autoincrement=True)
     uuid             = Column(String(36), default=lambda: str(uuid.uuid4()), unique=True, index=True)
