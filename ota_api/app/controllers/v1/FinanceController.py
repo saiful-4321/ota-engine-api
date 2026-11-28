@@ -4,16 +4,19 @@ which calls them with its system account and no acting user (a background call),
 
   POST /finance/postings             money events that start in the back office (approved deposit /
                                      withdrawal / adjustment, manual holds) — back office system account only
-  POST /finance/jobs/expire-holds    release wallet holds whose time limit passed
-  POST /finance/jobs/posting-queue   retry postings that failed after the supplier acted
-  GET  /finance/posting-queue        how many postings are waiting / failed
+  POST /finance/jobs/expire-holds          release wallet holds whose time limit passed
+  POST /finance/jobs/posting-queue         retry postings that failed after the supplier acted
+  POST /finance/jobs/recover-loans         recover agency loans on their due date
+  POST /finance/jobs/pay-later-deadlines   collect, or void / refund, unpaid tickets past their deadline
+  POST /finance/jobs/verify                nightly books check (balances, caches, hash chain)
+  GET  /finance/posting-queue              how many postings are waiting / failed
 """
 
 from typing import Any, Dict
 
 from fastapi import APIRouter, Body, Query, Request
 
-from app.helpers.finance import booking, postings, queue
+from app.helpers.finance import booking, integrity, limits, paylater, postings, queue
 from app.helpers.finance.hooks import QUEUE_HANDLERS
 from app.helpers.finance.journal import Context
 from app.helpers.finance.store import finance_transaction
@@ -61,6 +64,32 @@ def expire_holds(http_request: Request):
 def run_posting_queue(http_request: Request, limit: int = Query(50, ge=1, le=500)):
     _require_job_caller(http_request)
     return {"status": "success", **queue.run_due(QUEUE_HANDLERS, limit=limit)}
+
+
+@router.post("/jobs/recover-loans", summary="Recover agency loans due today")
+@handle_errors
+def recover_loans(http_request: Request):
+    _require_job_caller(http_request)
+    return {"status": "success", **limits.recover_loans()}
+
+
+@router.post("/jobs/pay-later-deadlines", summary="Collect or cancel unpaid tickets past their deadline")
+@handle_errors
+def pay_later_deadlines(http_request: Request, limit: int = Query(50, ge=1, le=500)):
+    _require_job_caller(http_request)
+    from app.helpers.flight.operations import cancel_unpaid
+    return {"status": "success", **paylater.run_deadlines(cancel_unpaid, limit=limit)}
+
+
+@router.post("/jobs/verify", summary="Check the books: balanced entries, cached balances, hash chain")
+@handle_errors
+def verify_books(http_request: Request):
+    _require_job_caller(http_request)
+    report = integrity.verify()
+    if not report["ok"]:
+        from app.helpers.common import write_log
+        write_log(f"FINANCE INTEGRITY CHECK FAILED: {report}", source="finance.integrity", type="critical")
+    return {"status": "success", "report": report}
 
 
 @router.get("/posting-queue", summary="Queued finance postings")

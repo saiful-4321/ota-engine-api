@@ -6,22 +6,32 @@ Money events that start in the back office, posted by the engine (the only write
   wallet_movement      a direct credit or debit with a named counter account (opening balances …)
   hold_place           reserve funds (no journal entry — a hold is not accounting)
   hold_release         give held funds back, or capture them (capture = a debit with a journal entry)
+  supplier_remittance  we paid a BSP / consolidator account        (approved in the back office)
+  supplier_topup       we topped up an airline deposit             (approved in the back office)
+  supplier_refund_received  the airline credited a refund to its deposit
 
 Journal:
   Deposit     Dr 1100 bank          / Cr 2100 agency wallet   (receipt)
   Withdrawal  Dr 2100 agency wallet / Cr 1100 bank           (payment voucher)
   Adjustment  ± 2100 agency wallet against 2900 suspense      (credit / debit note) — the accounts
               team reclassifies suspense to the right account
+  Remittance  Dr 2200 supplier payable / Cr 1100 bank         (payment voucher)
+  Top-up      Dr 1300 supplier deposit / Cr 1100 bank         (payment voucher)
+  Refund in   Dr 1300 supplier deposit / Cr 1310 refund receivable
+
+Supplier events carry the back office approval request that authorised them. The approval handler
+calls the engine inside the approval's own transaction, so the request is accepted while it is still
+open (pending) or approved, and refused once rejected / returned / cancelled; one approval posts once.
 """
 
 import datetime
 import json
 from typing import Any, Dict, Optional
 
-from app.helpers.finance import journal
-from app.helpers.finance.journal import AGENCY_WALLETS, Context, Document, Entry, Line
+from app.helpers.finance import approvals, journal, limits, memos, paylater, suppliers
+from app.helpers.finance.journal import Context, Document, Entry, Line, wallet_lines
 from app.helpers.finance.money import D, q4, s4
-from app.helpers.finance.store import Store, finance_transaction
+from app.helpers.finance.store import Store, agency_name, in_transaction
 from app.helpers.finance.wallets import (
     TX_PAYMENT, WalletError, change_balance, lock, move, place_hold, release_hold,
 )
@@ -35,19 +45,6 @@ HOLD_MODEL = "App\\Modules\\Finance\\Models\\WalletHold"
 COUNTER_ACCOUNT = {"Deposit": BANK, "Withdrawal": BANK}
 
 
-def _agency_name(store: Store, agency_id: Optional[int]) -> str:
-    if not agency_id:
-        return "This wallet"
-    return store.scalar("SELECT name FROM agencies WHERE id = :id", id=agency_id) or f"Agency {agency_id}"
-
-
-def _wallet_lines(agency_id: Optional[int], wallet_id: int, amount, counter: str, memo: str, component: str):
-    """+amount credits the wallet (Dr counter / Cr 2100), −amount debits it (Dr 2100 / Cr counter)."""
-    amt = abs(q4(amount))
-    wallet_side = dict(agency_id=agency_id, wallet_id=wallet_id, component=component, memo=memo)
-    if q4(amount) > 0:
-        return [Line(counter, debit=amt, component=component, memo=memo), Line(AGENCY_WALLETS, credit=amt, **wallet_side)]
-    return [Line(AGENCY_WALLETS, debit=amt, **wallet_side), Line(counter, credit=amt, component=component, memo=memo)]
 
 
 def _doc_type(tx_type: str, amount) -> Optional[str]:
@@ -77,7 +74,7 @@ def approve_transaction(transaction_id: int, checker_id: Optional[int], note: Op
                               "this transaction.", code="maker_checker", http_status=403)
 
         w = lock(s, int(tx["wallet_id"]))
-        name = _agency_name(s, w.agency_id)
+        name = agency_name(s, w.agency_id)
         if w.frozen:
             raise WalletError(f"Cannot approve: {name}'s wallet is frozen.", code="wallet_frozen")
         amount = q4(tx["amount"])
@@ -90,7 +87,7 @@ def approve_transaction(transaction_id: int, checker_id: Optional[int], note: Op
         doc_type = _doc_type(tx["type"], amount)
         posted = journal.post(s, Entry(
             event_type=f"wallet_{str(tx['type']).lower()}", idempotency_key=key,
-            lines=_wallet_lines(w.agency_id, w.id, amount, counter, tx["description"] or tx["type"], str(tx["type"]).lower()),
+            lines=wallet_lines(w.agency_id, w.id, amount, counter, tx["description"] or tx["type"], str(tx["type"]).lower()),
             description=f"{tx['type']} — {name}", source_type=TRANSACTION_MODEL, source_id=tx["id"], context=ctx,
             meta={"maker_id": tx["maker_id"], "checker_id": checker_id, "note": note},
             document=Document(doc_type, w.agency_id, abs(amount)) if doc_type else None))
@@ -105,7 +102,7 @@ def approve_transaction(transaction_id: int, checker_id: Optional[int], note: Op
                                                 "meta": json.dumps(meta, default=str), "updated_at": now})
         return {"status": "approved", "entry_no": posted.entry_no, "doc_no": posted.doc_no,
                 "balance_after": str(new_balance)}
-    return _in_tx(store, run)
+    return in_transaction(store, run)
 
 
 def wallet_movement(wallet_id: int, amount: Any, tx_type: str, description: str, counter_account: str,
@@ -118,18 +115,18 @@ def wallet_movement(wallet_id: int, amount: Any, tx_type: str, description: str,
             return {"status": "already_posted", "entry_no": done.entry_no, "doc_no": done.doc_no}
         amt = q4(amount)
         w = lock(s, wallet_id)
-        name = _agency_name(s, w.agency_id)
+        name = agency_name(s, w.agency_id)
         tx_id = move(s, w.id, amt, tx_type, description, name, ref_type=ref_type, ref_id=ref_id,
                      meta={"idempotency_key": idempotency_key},
                      allow_overdraft=allow_overdraft)
         doc_type = _doc_type(tx_type, amt)
         posted = journal.post(s, Entry(
             event_type=f"wallet_{tx_type.lower()}", idempotency_key=idempotency_key,
-            lines=_wallet_lines(w.agency_id, w.id, amt, counter_account, description, tx_type.lower()),
+            lines=wallet_lines(w.agency_id, w.id, amt, counter_account, description, tx_type.lower()),
             description=f"{tx_type} — {name}", source_type=TRANSACTION_MODEL, source_id=tx_id, context=ctx,
             document=Document(doc_type, w.agency_id, abs(amt)) if doc_type else None))
         return {"status": "posted", "transaction_id": tx_id, "entry_no": posted.entry_no, "doc_no": posted.doc_no}
-    return _in_tx(store, run)
+    return in_transaction(store, run)
 
 
 def hold_place(wallet_id: int, amount: Any, reason: str, expires_at: Optional[str], ctx: Context,
@@ -138,9 +135,9 @@ def hold_place(wallet_id: int, amount: Any, reason: str, expires_at: Optional[st
     def run(s: Store) -> Dict[str, Any]:
         w = lock(s, wallet_id)
         expires = datetime.datetime.fromisoformat(expires_at) if expires_at else None
-        hold_id = place_hold(s, w.id, D(amount), reason, _agency_name(s, w.agency_id), ref_type, ref_id, expires)
+        hold_id = place_hold(s, w.id, D(amount), reason, agency_name(s, w.agency_id), ref_type, ref_id, expires)
         return {"status": "held", "hold_id": hold_id}
-    return _in_tx(store, run)
+    return in_transaction(store, run)
 
 
 def hold_release(hold_id: int, capture: bool, ctx: Context, store: Optional[Store] = None) -> Dict[str, Any]:
@@ -161,23 +158,66 @@ def hold_release(hold_id: int, capture: bool, ctx: Context, store: Optional[Stor
             return {"status": "released", "amount": str(amount)}
 
         w = lock(s, int(hold["wallet_id"]))
-        name = _agency_name(s, w.agency_id)
+        name = agency_name(s, w.agency_id)
         description = f"Hold captured: {hold['reason']}"
         tx_id = move(s, w.id, -amount, TX_PAYMENT, description, name, ref_type=HOLD_MODEL, ref_id=hold_id,
                      meta={"hold_id": hold_id}, allow_overdraft=True)
         posted = journal.post(s, Entry(
             event_type="hold_capture", idempotency_key=key,
-            lines=_wallet_lines(w.agency_id, w.id, -amount, SUSPENSE, description, "hold_capture"),
+            lines=wallet_lines(w.agency_id, w.id, -amount, SUSPENSE, description, "hold_capture"),
             description=f"{description} — {name}", source_type=HOLD_MODEL, source_id=hold_id, context=ctx))
         return {"status": "captured", "amount": str(amount), "transaction_id": tx_id, "entry_no": posted.entry_no}
-    return _in_tx(store, run)
+    return in_transaction(store, run)
 
 
-def _in_tx(store: Optional[Store], fn):
-    if store is not None:
-        return fn(store)
-    with finance_transaction() as s:
-        return fn(s)
+SUPPLIER_EVENTS = {
+    # event: (accepted settlement types, debit account, credit account, document, wording)
+    "supplier_remittance": ({suppliers.BSP, suppliers.CREDIT}, suppliers.SUPPLIER_PAYABLES, BANK, "payment_voucher",
+                            "Payment to"),
+    "supplier_topup": ({suppliers.PREPAID}, suppliers.SUPPLIER_DEPOSITS, BANK, "payment_voucher", "Deposit top-up for"),
+    "supplier_refund_received": ({suppliers.PREPAID}, suppliers.SUPPLIER_DEPOSITS, suppliers.REFUND_RECEIVABLE, None,
+                                 "Refund received into"),
+    # Airline PLB / GDS segment incentives: accrued when earned, cleared when the money arrives
+    "incentive_accrual": ({suppliers.BSP, suppliers.PREPAID, suppliers.CREDIT}, "1320", "4110", None, "Incentive earned from"),
+    "incentive_received": ({suppliers.BSP, suppliers.PREPAID, suppliers.CREDIT}, BANK, "1320", "receipt", "Incentive received from"),
+}
+
+
+def supplier_event(event: str, supplier_account_id: int, amount: Any, approval_request_id: Optional[int],
+                   reference: Optional[str], ctx: Context, store: Optional[Store] = None) -> Dict[str, Any]:
+    types, debit_acct, credit_acct, doc_type, wording = SUPPLIER_EVENTS[event]
+
+    def run(s: Store) -> Dict[str, Any]:
+        key = f"{event}:approval:{approval_request_id}"
+        done = journal.find(s, key)
+        if done:
+            return {"status": "already_posted", "entry_no": done.entry_no, "doc_no": done.doc_no}
+        approvals.require(s, approval_request_id, event,
+                          "A supplier payment needs the approval request that authorised it.")
+
+        acct = suppliers.get(s, supplier_account_id, lock=True)
+        if not acct:
+            raise WalletError(f"Supplier account {supplier_account_id} does not exist", code="no_supplier_account",
+                              http_status=404)
+        if acct.settlement_type not in types:
+            raise WalletError(f"{event.replace('_', ' ').capitalize()} does not apply to a {acct.settlement_type} account.",
+                              code="wrong_settlement_type")
+        amt = q4(amount)
+        if amt <= 0:
+            raise WalletError("The amount must be positive.", code="zero_amount")
+
+        memo = f"{wording} {acct.name}" + (f" ({reference})" if reference else "")
+        common = dict(supplier_id=acct.supplier_id, supplier_account_id=acct.id, component=event, memo=memo)
+        posted = journal.post(s, Entry(
+            event_type=event, idempotency_key=key,
+            lines=[Line(debit_acct, debit=amt, **common), Line(credit_acct, credit=amt, **common)],
+            description=memo, source_type="App\\Modules\\Approval\\Models\\ApprovalRequest", source_id=approval_request_id,
+            context=ctx, meta={"reference": reference},
+            document=Document(doc_type, None, amt) if doc_type else None))
+        after = suppliers.get(s, acct.id)
+        return {"status": "posted", "entry_no": posted.entry_no, "doc_no": posted.doc_no,
+                "balance_after": str(after.balance) if after else None}
+    return in_transaction(store, run)
 
 
 EVENTS = {"approve_transaction", "wallet_movement", "hold_place", "hold_release"}
@@ -197,4 +237,27 @@ def post_event(event: str, data: Dict[str, Any], ctx: Context) -> Dict[str, Any]
                           data.get("expires_at"), ctx, data.get("reference_type"), data.get("reference_id"))
     if event == "hold_release":
         return hold_release(int(data["hold_id"]), bool(data.get("capture")), ctx)
-    raise ValueError(f"Unknown finance event '{event}'. Expected one of {sorted(EVENTS)}")
+    if event in SUPPLIER_EVENTS:
+        return supplier_event(event, int(data["supplier_account_id"]), data["amount"], data.get("approval_request_id"),
+                              data.get("reference"), ctx)
+    if event == "loan_disburse":
+        return limits.loan_disburse(int(data["limit_request_id"]), data.get("approval_request_id"), data.get("amount"),
+                                    data.get("tenure_days"), data.get("fee_percent"), ctx)
+    if event == "deposit_clearing_credit":
+        return limits.deposit_clearing_credit(int(data["limit_request_id"]), data.get("approval_request_id"),
+                                              data["amount"], ctx)
+    if event == "deposit_cleared":
+        return limits.deposit_cleared(int(data["limit_request_id"]), ctx)
+    if event == "deposit_bounced":
+        return limits.deposit_bounced(int(data["limit_request_id"]), data.get("bounce_fee"), ctx)
+    if event == "memo_record":
+        return memos.record(int(data["memo_id"]), ctx)
+    if event == "memo_settle":
+        return memos.settle(int(data["memo_id"]), str(data["decision"]), data.get("approval_request_id"), ctx)
+    if event == "pay_later_collect":
+        return paylater.collect(int(data["booking_id"]), ctx)
+    raise ValueError(f"Unknown finance event '{event}'. Expected one of {sorted(EVENTS | set(SUPPLIER_EVENTS) | MORE_EVENTS)}")
+
+
+MORE_EVENTS = {"loan_disburse", "deposit_clearing_credit", "deposit_cleared", "deposit_bounced", "memo_record",
+               "memo_settle", "pay_later_collect"}

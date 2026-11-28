@@ -289,10 +289,21 @@ class TicketingRequest(BaseModel):
     reissue: Optional[bool] = Field(False, description="DEPRECATED — reissues must use /ticket/exchange/quote + /ticket/exchange.")
     quote_number: Optional[int] = Field(None, description="DEPRECATED — ignored. The fare is re-priced and the fresh quote is ticketed.")
     supplier: Optional[str] = Field(None, description=_SUPPLIER_DESC)
+    pay_later: bool = Field(False, description=(
+        "Issue now and pay the rest by a deadline (only when the agency tier allows it and departure is far "
+        "enough away). The unpaid part is cancelled automatically at the deadline."))
+    upfront_amount: Optional[float] = Field(None, ge=0, description="Pay later: amount to pay now, in BDT (default: the minimum)")
+    pay_later_mode: Optional[str] = Field(None, description="Pay later: 'void' or 'refund' (default: the tier's first enabled mode)")
 
     @validator("pnr")
     def _check_pnr(cls, v):
         return _pnr(v)
+
+    @validator("pay_later_mode")
+    def _check_pay_later_mode(cls, v):
+        if v is not None and v not in ("void", "refund"):
+            raise ValueError("'pay_later_mode' must be 'void' or 'refund'")
+        return v
 
     @validator("fop_type", pre=True, always=True)
     def _check_fop(cls, v):

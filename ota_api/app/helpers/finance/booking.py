@@ -21,8 +21,15 @@ Journal (platform ledger = our books):
 Sub ledger (a main agency's books with its sub agent, ledger='sub'):
   Dr 2100 sub agent wallet / Cr 4900 sales to sub agents (agency = main agency), mirrored the same way.
 
-Commission, markup, discount and fee lines are added here once those figures are captured; today
-the agency is charged the supplier fare it confirmed, so the issue posts the fare only.
+Our service fees (fees.py: issue, void, refund, reissue) are posted as their own entries,
+Dr 2100 / Cr 4300, attributed to the tickets — so a void's exact reversal also returns the issue fee,
+while a void / refund fee is charged after (never more than what is credited back).
+
+Pay later (paylater.py): the agency pays `upfront` (+ fees) from its wallet; the rest of the price is
+Dr 1210 pay-later receivable. A void reverses it; a refund first settles 1210, then credits the wallet.
+
+Commission, markup and discount lines are added once those figures are captured; today the agency
+is charged the supplier fare it confirmed.
 
 Every movement is also written to fin_booking_wallet_entries (operational trace shown on the booking)
 with the journal entry id.
@@ -30,17 +37,19 @@ with the journal entry id.
 
 import datetime
 from collections import defaultdict
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from app.helpers.finance import journal
+from app.helpers.finance import fees, journal, suppliers
 from app.helpers.finance.journal import (
     AGENCY_WALLETS, LEDGER_PLATFORM, LEDGER_SUB, SUB_AGENT_SALES, SUPPLIER_PAYABLES, Context, Document, Entry, Line,
 )
+
+PAY_LATER_RECEIVABLE = "1210"
 from app.helpers.finance.money import BASE_CURRENCY, D, ZERO, q4, s4, split
 from app.helpers.finance.pricing import TIER_PLATFORM, TIER_SUB, Tier, quote, rate
-from app.helpers.finance.store import Store, finance_transaction, new_uuid
+from app.helpers.finance.store import Store, agency_name, in_transaction, new_uuid
 from app.helpers.finance.wallets import (
-    TX_PAYMENT, TX_REFUND, WalletError, extend_hold, move, place_hold, release_hold,
+    TX_FEE, TX_PAYMENT, TX_REFUND, WalletError, extend_hold, move, place_hold, release_hold,
 )
 
 BOOKING_MODEL = "App\\Modules\\Flight\\Models\\AtBooking"
@@ -51,27 +60,24 @@ ISSUE_HOLD_MINUTES = 30
 UNKNOWN_HOLD_HOURS = 24
 
 
-def _in_tx(store: Optional[Store], fn: Callable[[Store], Any]) -> Any:
-    if store is not None:
-        return fn(store)
-    with finance_transaction() as s:
-        return fn(s)
-
-
 # ── Lookups ──────────────────────────────────────────────────────────────────
 
 def _booking(store: Store, booking_id: int) -> Dict[str, Any]:
-    row = store.row("SELECT id, pnr_code, agency_id, gds_source FROM at_bookings WHERE id = :id", id=booking_id)
+    row = store.row("SELECT id, pnr_code, agency_id, gds_source, supplier_id, pcc FROM at_bookings WHERE id = :id",
+                    id=booking_id)
     if not row:
         raise WalletError(f"Booking {booking_id} does not exist", code="no_booking")
     return row
 
 
 def _supplier_id(store: Store, booking: Dict[str, Any]) -> Optional[int]:
-    if not booking.get("gds_source"):
-        return None
-    found = store.scalar("SELECT id FROM suppliers WHERE code = :c AND deleted_at IS NULL", c=booking["gds_source"])
-    return int(found) if found else None
+    return suppliers.booking_supplier_id(store, booking)
+
+
+def _cost_line(account: Optional[suppliers.SupplierAccount], supplier_id: Optional[int], **kwargs) -> Line:
+    """The supplier side of an issue / reissue: credits the payable (BSP, credit) or draws the deposit (prepaid)."""
+    return Line(account.cost_account if account else SUPPLIER_PAYABLES, supplier_id=supplier_id,
+                supplier_account_id=account.id if account else None, **kwargs)
 
 
 def _pax_count(store: Store, booking_id: int) -> int:
@@ -100,11 +106,12 @@ def _ticket_nets(store: Store, booking_id: int, ticket_ids: Sequence[int]) -> Li
     clause, params = _ids_clause("t", ticket_ids)
     rows = store.rows(
         "SELECT e.ledger, e.ledger_agency_id, a.code AS account, l.agency_id, l.wallet_id, l.supplier_id, "
+        "       l.supplier_account_id, "
         "       l.ticket_id, l.passenger_id, l.component, SUM(l.debit) AS dr, SUM(l.credit) AS cr "
         "  FROM fin_journal_lines l JOIN fin_journal_entries e ON e.id = l.entry_id "
         "  JOIN fin_accounts a ON a.id = l.account_id "
         f" WHERE l.booking_id = :b AND l.ticket_id IN ({clause}) "
-        " GROUP BY e.ledger, e.ledger_agency_id, a.code, l.agency_id, l.wallet_id, l.supplier_id, "
+        " GROUP BY e.ledger, e.ledger_agency_id, a.code, l.agency_id, l.wallet_id, l.supplier_id, l.supplier_account_id, "
         "          l.ticket_id, l.passenger_id, l.component", b=booking_id, **params)
     out = []
     for r in rows:
@@ -192,7 +199,7 @@ def reserve(acting_agency_id: int, fare_amount: Any, fare_currency: str, passeng
                     action=HOLD, amount=t.amount, fare_amount=t.fare_amount, fare_currency=t.fare_currency,
                     rate_value=t.rate, hold_id=hold_id, event="booking", ctx=ctx)
         return key
-    return _in_tx(store, run)
+    return in_transaction(store, run)
 
 
 def attach(reservation_key: str, booking_id: int, pnr: Optional[str], expires_at: Optional[datetime.datetime],
@@ -211,7 +218,7 @@ def attach(reservation_key: str, booking_id: int, pnr: Optional[str], expires_at
                 s.update("fin_wallet_holds", e["wallet_hold_id"], {
                     "reference_type": BOOKING_MODEL, "reference_id": str(booking_id),
                     "reason": f"Booking hold ({pnr or booking_id})", "expires_at": expires, "updated_at": s.now()})
-    _in_tx(store, run)
+    in_transaction(store, run)
 
 
 def cancel_reservation(reservation_key: str, why: str, ctx: Context, store: Optional[Store] = None) -> None:
@@ -219,7 +226,7 @@ def cancel_reservation(reservation_key: str, why: str, ctx: Context, store: Opti
         for e in _open_hold_entries(s, key=reservation_key):
             if e["booking_id"] is None:
                 _release_entry(s, e, "cancel", why, ctx)
-    _in_tx(store, run)
+    in_transaction(store, run)
 
 
 def release_holds(booking_id: int, event: str, note: Optional[str], ctx: Context, store: Optional[Store] = None) -> int:
@@ -228,7 +235,7 @@ def release_holds(booking_id: int, event: str, note: Optional[str], ctx: Context
         for e in entries:
             _release_entry(s, e, event, note, ctx)
         return len(entries)
-    return _in_tx(store, run)
+    return in_transaction(store, run)
 
 
 def expire_holds(store: Optional[Store] = None) -> int:
@@ -243,37 +250,85 @@ def expire_holds(store: Optional[Store] = None) -> int:
         for e in due:
             _release_entry(s, e, "expiry", "Booking time limit passed", Context(channel="job:expire_holds"))
         return len(due)
-    return _in_tx(store, run)
+    return in_transaction(store, run)
 
 
 # ── Ticket issue ─────────────────────────────────────────────────────────────
 
+def _post_fee(s: Store, *, event: str, b: Dict[str, Any], agency_id: int, wallet_id: int, fee: "fees.Fee",
+              ticket_ids: Sequence[Optional[int]], key: str, ctx: Context) -> Optional[journal.Posted]:
+    """Our service fee as its own entry: Dr 2100 agency wallet / Cr 4300, split across the tickets."""
+    if fee.amount <= 0:
+        return None
+    existing = journal.find(s, key)
+    if existing:
+        return existing
+    targets = list(ticket_ids) or [None]
+    lines: List[Line] = []
+    for tid, part in zip(targets, split(fee.amount, [1] * len(targets))):
+        if part <= 0:
+            continue
+        common = dict(ticket_id=tid, component=f"{event}_fee", memo=fee.name)
+        lines.append(Line(AGENCY_WALLETS, debit=part, agency_id=agency_id, wallet_id=wallet_id, **common))
+        lines.append(Line(fees.SERVICE_FEES, credit=part, **common))
+    fee_ctx = Context(**{**ctx.to_dict(), "policy_version": fee.policy_version})
+    posted = journal.post(s, Entry(event_type=f"{event}_fee", idempotency_key=key, lines=lines, booking_id=b["id"],
+                                   description=f"{event.capitalize()} fee — {b['pnr_code']}", source_type=BOOKING_MODEL,
+                                   source_id=b["id"], context=fee_ctx))
+    tx_id = move(s, wallet_id, -fee.amount, TX_FEE, f"{event.capitalize()} fee — {b['pnr_code']}", agency_name(s, agency_id),
+                 ref_type=BOOKING_MODEL, ref_id=b["id"], meta={"booking_id": b["id"], "fee": event}, allow_overdraft=True)
+    _record(s, booking_id=b["id"], agency_id=agency_id, wallet_id=wallet_id, tier=TIER_PLATFORM, action=DEBIT,
+            amount=fee.amount, transaction_id=tx_id, journal_entry_id=posted.entry_id, event=f"{event}_fee", ctx=ctx,
+            note=fee.name)
+    return posted
+
+
+def _hold_up_to(s: Store, b: Dict[str, Any], t: Tier, target: Any, held: Dict[int, Any], event: str, label: str,
+                ctx: Context) -> Any:
+    """Places a hold for whatever part of `target` isn't already held on this wallet. Returns the shortfall held."""
+    shortfall = q4(D(target) - held[t.wallet.id])
+    if shortfall > 0:
+        hold_id = place_hold(s, t.wallet.id, shortfall, f"{label} ({b['pnr_code']})", t.agency_name,
+                             ref_type=BOOKING_MODEL, ref_id=b["id"],
+                             expires_at=s.now() + datetime.timedelta(minutes=ISSUE_HOLD_MINUTES))
+        _record(s, booking_id=b["id"], agency_id=t.agency_id, wallet_id=t.wallet.id, tier=t.tier, action=HOLD,
+                amount=shortfall, fare_currency=t.fare_currency, rate_value=t.rate, hold_id=hold_id, event=event, ctx=ctx)
+        held[t.wallet.id] += shortfall
+    return max(ZERO, shortfall)
+
+
 def prepare_issue(booking_id: int, acting_agency_id: int, fare_amount: Any, fare_currency: str, ctx: Context,
-                  store: Optional[Store] = None) -> List[Dict[str, Any]]:
+                  upfront: Any = None, store: Optional[Store] = None) -> List[Dict[str, Any]]:
     """
-    Before the supplier is called: make sure each tier has the issued price on hold. Money already held
-    for the booking counts; only the shortfall is held now (refused with 402 if it isn't available).
+    Before the supplier is called: make sure each tier has the issued price (+ our issue fee) on hold.
+    Money already held for the booking counts; only the shortfall is held now (402 if it isn't available).
+    The supplier account must cover the cost: a short prepaid deposit or a full credit line refuses (409).
+    `upfront` (pay later) holds only that part of the platform price; the rest becomes pay-later receivable.
     """
     def run(s: Store) -> List[Dict[str, Any]]:
         b = _booking(s, booking_id)
         held: Dict[int, Any] = defaultdict(lambda: ZERO)
         for e in _open_hold_entries(s, booking_id=booking_id):
             held[int(e["wallet_id"])] += D(e["amount"])
+        pax = _pax_count(s, booking_id)
+        tiers = quote(s, acting_agency_id, fare_amount, fare_currency, pax)
+        platform = next(t for t in tiers if t.tier == TIER_PLATFORM)
+        suppliers.assert_can_issue(s, suppliers.for_booking(s, b), platform.amount, f"PNR {b['pnr_code']}")
+        issue_fee = fees.compute(s, fees.ISSUE, platform.agency_id, platform.amount, tickets=pax)
         out = []
-        for t in quote(s, acting_agency_id, fare_amount, fare_currency, _pax_count(s, booking_id)):
+        for t in tiers:
             _assert_base_currency(t)
-            shortfall = q4(t.amount - held[t.wallet.id])
-            if shortfall > 0:
-                hold_id = place_hold(s, t.wallet.id, shortfall, f"Ticket issue hold ({b['pnr_code']})", t.agency_name,
-                                     ref_type=BOOKING_MODEL, ref_id=booking_id,
-                                     expires_at=s.now() + datetime.timedelta(minutes=ISSUE_HOLD_MINUTES))
-                _record(s, booking_id=booking_id, agency_id=t.agency_id, wallet_id=t.wallet.id, tier=t.tier,
-                        action=HOLD, amount=shortfall, fare_currency=t.fare_currency, rate_value=t.rate,
-                        hold_id=hold_id, event="ticket_issue", ctx=ctx)
+            if t.tier == TIER_PLATFORM:
+                pays_now = q4(upfront) if upfront is not None else t.amount
+                target = pays_now + issue_fee.amount
+            else:
+                target = t.amount
+            shortfall = _hold_up_to(s, b, t, target, held, "ticket_issue", "Ticket issue hold", ctx)
             out.append({"tier": t.tier, "agency_id": t.agency_id, "amount": str(t.amount),
-                        "currency": t.wallet.currency, "newly_held": str(max(ZERO, shortfall))})
+                        "fee": str(issue_fee.amount) if t.tier == TIER_PLATFORM else "0",
+                        "currency": t.wallet.currency, "newly_held": str(shortfall)})
         return out
-    return _in_tx(store, run)
+    return in_transaction(store, run)
 
 
 def release_issue_holds(booking_id: int, ctx: Context, store: Optional[Store] = None) -> None:
@@ -281,7 +336,7 @@ def release_issue_holds(booking_id: int, ctx: Context, store: Optional[Store] = 
     def run(s: Store) -> None:
         for e in _open_hold_entries(s, booking_id=booking_id, event="ticket_issue"):
             _release_entry(s, e, "ticket_issue", "Issue not completed", ctx)
-    _in_tx(store, run)
+    in_transaction(store, run)
 
 
 def mark_issue_unknown(booking_id: int, store: Optional[Store] = None) -> None:
@@ -290,21 +345,24 @@ def mark_issue_unknown(booking_id: int, store: Optional[Store] = None) -> None:
         until = s.now() + datetime.timedelta(hours=UNKNOWN_HOLD_HOURS)
         for e in _open_hold_entries(s, booking_id=booking_id):
             extend_hold(s, int(e["wallet_hold_id"]), until)
-    _in_tx(store, run)
+    in_transaction(store, run)
 
 
 def _charged_ticket_ids(store: Store, booking_id: int) -> set:
     return {int(r["ticket_id"]) for r in store.rows(
         "SELECT DISTINCT l.ticket_id FROM fin_journal_lines l JOIN fin_accounts a ON a.id = l.account_id "
-        " WHERE l.booking_id = :b AND a.code = :acct AND l.ticket_id IS NOT NULL AND l.debit > 0",
-        b=booking_id, acct=AGENCY_WALLETS)}
+        " WHERE l.booking_id = :b AND a.code IN (:w, :r) AND l.ticket_id IS NOT NULL AND l.debit > 0 "
+        "   AND (l.component IS NULL OR l.component NOT LIKE '%_fee')",
+        b=booking_id, w=AGENCY_WALLETS, r=PAY_LATER_RECEIVABLE)}
 
 
 def settle_issue(booking_id: int, acting_agency_id: int, fare_amount: Any, fare_currency: str, ctx: Context,
-                 store: Optional[Store] = None) -> Dict[str, Any]:
+                 pay_later: Optional[Dict[str, Any]] = None, store: Optional[Store] = None) -> Dict[str, Any]:
     """
     After the supplier issued: release the holds, debit each tier and post the journal (one entry per
-    ledger, lines per ticket, invoice). Idempotent — tickets already charged are never charged again.
+    ledger, lines per ticket, invoice), then our issue fee. Idempotent — tickets already charged are never
+    charged again. `pay_later` = {mode, upfront, deadline_at, departure_at}: the platform tier pays the
+    upfront from its wallet and the rest is Dr 1210 pay-later receivable (fin_pay_later row opened).
     """
     def run(s: Store) -> Dict[str, Any]:
         b = _booking(s, booking_id)
@@ -329,46 +387,97 @@ def settle_issue(booking_id: int, acting_agency_id: int, fare_amount: Any, fare_
             _release_entry(s, e, "ticket_issue", "Released into ticket payment", ctx)
 
         supplier_id = _supplier_id(s, b)
+        account = suppliers.for_booking(s, b)
         weights = [t["total_amount"] for t in tickets]
-        result: Dict[str, Any] = {"status": "charged", "tiers": []}
-        platform_agency = next(t.agency_id for t in tiers if t.tier == TIER_PLATFORM)
+        result: Dict[str, Any] = {"status": "charged", "tiers": [],
+                                  "supplier_account": account.name if account else None}
+        platform = next(t for t in tiers if t.tier == TIER_PLATFORM)
+        platform_agency = platform.agency_id
+        issue_fee = fees.compute(s, fees.ISSUE, platform_agency, platform.amount, tickets=len(tickets))
 
         for t in tiers:
             _assert_base_currency(t)
-            tx_id = move(s, t.wallet.id, -t.amount, TX_PAYMENT, f"Ticket issued — {b['pnr_code']}", t.agency_name,
-                         ref_type=BOOKING_MODEL, ref_id=booking_id,
-                         meta={"booking_id": booking_id, "tier": t.tier}, allow_overdraft=True)
+            later = pay_later if (pay_later and t.tier == TIER_PLATFORM) else None
+            pays_now = min(q4(later["upfront"]), t.amount) if later else t.amount
+            receivable = q4(t.amount - pays_now)
+            tx_id = None
+            if pays_now > 0:
+                tx_id = move(s, t.wallet.id, -pays_now, TX_PAYMENT, f"Ticket issued — {b['pnr_code']}", t.agency_name,
+                             ref_type=BOOKING_MODEL, ref_id=booking_id,
+                             meta={"booking_id": booking_id, "tier": t.tier, "pay_later": bool(later)}, allow_overdraft=True)
             parts, fare_parts = split(t.amount, weights), split(t.fare_amount, weights)
+            now_parts, later_parts = split(pays_now, weights), split(receivable, weights)
             lines: List[Line] = []
-            for tk, part, fare_part in zip(tickets, parts, fare_parts):
-                lines.append(Line(AGENCY_WALLETS, debit=part, agency_id=t.agency_id, wallet_id=t.wallet.id,
-                                  ticket_id=tk["id"], passenger_id=tk["passenger_id"], component="fare",
-                                  original_amount=fare_part, original_currency=t.fare_currency, fx_rate=t.rate,
-                                  memo=f"Ticket {tk['ticket_number']}"))
+            for tk, part, fare_part, now_part, later_part in zip(tickets, parts, fare_parts, now_parts, later_parts):
+                ticket = dict(ticket_id=tk["id"], passenger_id=tk["passenger_id"])
+                if now_part > 0:
+                    lines.append(Line(AGENCY_WALLETS, debit=now_part, agency_id=t.agency_id, wallet_id=t.wallet.id,
+                                      component="fare", original_amount=fare_part, original_currency=t.fare_currency,
+                                      fx_rate=t.rate, memo=f"Ticket {tk['ticket_number']}", **ticket))
+                if later_part > 0:
+                    lines.append(Line(PAY_LATER_RECEIVABLE, debit=later_part, agency_id=t.agency_id, component="fare",
+                                      memo=f"Ticket {tk['ticket_number']} (pay later)", **ticket))
                 if t.tier == TIER_PLATFORM:
-                    lines.append(Line(SUPPLIER_PAYABLES, credit=part, supplier_id=supplier_id, ticket_id=tk["id"],
-                                      passenger_id=tk["passenger_id"], component="fare"))
+                    lines.append(_cost_line(account, supplier_id, credit=part, component="fare", **ticket))
                 else:
-                    lines.append(Line(SUB_AGENT_SALES, credit=part, agency_id=platform_agency, ticket_id=tk["id"],
-                                      passenger_id=tk["passenger_id"], component="fare"))
+                    lines.append(Line(SUB_AGENT_SALES, credit=part, agency_id=platform_agency, component="fare", **ticket))
+            invoice_total = t.amount + (issue_fee.amount if t.tier == TIER_PLATFORM else ZERO)
             entry = Entry(
                 event_type="ticket_issue", idempotency_key=key if t.tier == TIER_PLATFORM else f"{key}:sub",
                 lines=lines, booking_id=booking_id, description=f"Ticket issued — {b['pnr_code']}",
                 ledger=LEDGER_PLATFORM if t.tier == TIER_PLATFORM else LEDGER_SUB,
                 ledger_agency_id=None if t.tier == TIER_PLATFORM else platform_agency,
                 source_type=BOOKING_MODEL, source_id=booking_id, context=ctx,
-                document=Document("invoice", t.agency_id, t.amount, booking_id=booking_id,
-                                  lines=[{"ticket": tk["ticket_number"], "amount": str(p)} for tk, p in zip(tickets, parts)])
+                meta={"pay_later": {k: str(v) for k, v in later.items()}} if later else None,
+                document=Document("invoice", t.agency_id, invoice_total, booking_id=booking_id,
+                                  lines=[{"ticket": tk["ticket_number"], "amount": str(p)} for tk, p in zip(tickets, parts)]
+                                  + ([{"item": issue_fee.name or "Issue fee", "amount": str(issue_fee.amount)}]
+                                     if issue_fee.amount > 0 else []))
                 if t.tier == TIER_PLATFORM else None,
             )
             posted = journal.post(s, entry)
             _record(s, booking_id=booking_id, agency_id=t.agency_id, wallet_id=t.wallet.id, tier=t.tier, action=CAPTURE,
-                    amount=t.amount, fare_amount=t.fare_amount, fare_currency=t.fare_currency, rate_value=t.rate,
-                    transaction_id=tx_id, journal_entry_id=posted.entry_id, event="ticket_issue", ctx=ctx)
-            result["tiers"].append({"tier": t.tier, "agency_id": t.agency_id, "amount": str(t.amount),
-                                    "entry_no": posted.entry_no, "invoice": posted.doc_no})
+                    amount=pays_now, fare_amount=t.fare_amount, fare_currency=t.fare_currency, rate_value=t.rate,
+                    transaction_id=tx_id, journal_entry_id=posted.entry_id, event="ticket_issue", ctx=ctx,
+                    note=f"pay later: {receivable} receivable" if later else None)
+            tier_result = {"tier": t.tier, "agency_id": t.agency_id, "amount": str(t.amount),
+                           "entry_no": posted.entry_no, "invoice": posted.doc_no}
+            if t.tier == TIER_PLATFORM:
+                fee_entry = _post_fee(s, event=fees.ISSUE, b=b, agency_id=t.agency_id, wallet_id=t.wallet.id, fee=issue_fee,
+                                      ticket_ids=[tk["id"] for tk in tickets], key=f"{key}:fee", ctx=ctx)
+                tier_result["fee"] = str(issue_fee.amount) if fee_entry else "0"
+                if later:
+                    _open_pay_later(s, b, t.agency_id, later, t.amount, pays_now, receivable)
+                    tier_result.update({"pay_later": later["mode"], "upfront": str(pays_now), "outstanding": str(receivable),
+                                        "deadline_at": str(later["deadline_at"])})
+            result["tiers"].append(tier_result)
         return result
-    return _in_tx(store, run)
+    return in_transaction(store, run)
+
+
+def _open_pay_later(s: Store, b: Dict[str, Any], agency_id: int, later: Dict[str, Any], price, upfront, outstanding) -> None:
+    now = s.now()
+    values = {"agency_id": agency_id, "mode": later["mode"], "price": s4(price), "upfront": s4(upfront),
+              "outstanding": s4(outstanding), "deadline_at": later["deadline_at"], "departure_at": later.get("departure_at"),
+              "status": "open" if outstanding > 0 else "paid", "last_error": None, "updated_at": now}
+    found = s.scalar("SELECT id FROM fin_pay_later WHERE booking_id = :b", b=b["id"])
+    if found:
+        s.update("fin_pay_later", int(found), values)
+    else:
+        s.insert("fin_pay_later", {**values, "booking_id": b["id"], "extensions": 0, "created_at": now})
+
+
+def _close_pay_later(s: Store, booking_id: int, status: str) -> None:
+    """After a void / refund: settle the pay-later row when nothing is left in 1210 for the booking."""
+    row = s.row("SELECT id FROM fin_pay_later WHERE booking_id = :b AND status IN ('open', 'escalated')", b=booking_id)
+    if not row:
+        return
+    left = s.scalar("SELECT COALESCE(SUM(l.debit), 0) - COALESCE(SUM(l.credit), 0) FROM fin_journal_lines l "
+                    "JOIN fin_accounts a ON a.id = l.account_id WHERE l.booking_id = :b AND a.code = :r",
+                    b=booking_id, r=PAY_LATER_RECEIVABLE)
+    left = q4(left or 0)
+    s.update("fin_pay_later", int(row["id"]), {"outstanding": s4(max(ZERO, left)),
+                                               "status": status if left <= 0 else "open", "updated_at": s.now()})
 
 
 # ── Void: exact reversal ─────────────────────────────────────────────────────
@@ -380,14 +489,18 @@ def _mirror(nets: List[Dict[str, Any]], ledger: str, memo: str) -> List[Line]:
             continue
         amt = abs(r["net"])
         common = dict(agency_id=r["agency_id"], wallet_id=r["wallet_id"], supplier_id=r["supplier_id"],
-                      ticket_id=r["ticket_id"], passenger_id=r["passenger_id"], component=r["component"], memo=memo)
+                      supplier_account_id=r["supplier_account_id"], ticket_id=r["ticket_id"],
+                      passenger_id=r["passenger_id"], component=r["component"], memo=memo)
         lines.append(Line(r["account"], credit=amt, **common) if r["net"] > 0 else Line(r["account"], debit=amt, **common))
     return lines
 
 
 def reverse_tickets(booking_id: int, ticket_numbers: Sequence[str], release_booking_holds: bool, ctx: Context,
                     event: str = "void", store: Optional[Store] = None) -> Dict[str, Any]:
-    """Credits back everything charged for the tickets (void) with an exact reversal of their journal lines."""
+    """
+    Credits back everything charged for the tickets (void) with an exact reversal of their journal lines —
+    fare, issue fee and any pay-later receivable — then charges our void fee (capped at what was credited).
+    """
     def run(s: Store) -> Dict[str, Any]:
         b = _booking(s, booking_id)
         tickets = _tickets_by_number(s, booking_id, ticket_numbers)
@@ -398,21 +511,22 @@ def reverse_tickets(booking_id: int, ticket_numbers: Sequence[str], release_book
 
         nets = _ticket_nets(s, booking_id, [int(t["id"]) for t in tickets])
         charged = _wallet_charged(nets)
-        result: Dict[str, Any] = {"status": "credited" if charged else "nothing_charged", "tiers": []}
+        result: Dict[str, Any] = {"status": "credited" if nets else "nothing_charged", "tiers": []}
         for ledger in (LEDGER_PLATFORM, LEDGER_SUB):
             lines = _mirror(nets, ledger, f"{event.capitalize()} of {', '.join(ticket_numbers)}")
             if not lines:
                 continue
             wallets_here = {w: c for (lg, w), c in charged.items() if lg == ledger}
             first = next(iter(wallets_here.values()), None)
+            doc_agency = first["agency_id"] if first else next((r["agency_id"] for r in nets if r["ledger"] == ledger), None)
             posted = journal.post(s, Entry(
                 event_type=event, idempotency_key=key if ledger == LEDGER_PLATFORM else f"{key}:sub",
                 lines=lines, booking_id=booking_id, description=f"{event.capitalize()} — {b['pnr_code']}",
                 ledger=ledger, ledger_agency_id=first["ledger_agency_id"] if first else None,
                 source_type=BOOKING_MODEL, source_id=booking_id, context=ctx,
-                document=Document("credit_note", first["agency_id"] if first else None,
+                document=Document("credit_note", doc_agency,
                                   sum((c["net"] for c in wallets_here.values()), ZERO), booking_id=booking_id)
-                if ledger == LEDGER_PLATFORM and first else None))
+                if ledger == LEDGER_PLATFORM else None))
             for wallet_id, c in wallets_here.items():
                 tier = TIER_PLATFORM if ledger == LEDGER_PLATFORM else TIER_SUB
                 tx_id = move(s, wallet_id, c["net"], TX_REFUND, f"{event.capitalize()} — {b['pnr_code']}",
@@ -421,13 +535,20 @@ def reverse_tickets(booking_id: int, ticket_numbers: Sequence[str], release_book
                 _record(s, booking_id=booking_id, agency_id=c["agency_id"], wallet_id=wallet_id, tier=tier, action=CREDIT,
                         amount=c["net"], transaction_id=tx_id, journal_entry_id=posted.entry_id,
                         ticket_id=tickets[0]["id"] if len(tickets) == 1 else None, event=event, ctx=ctx)
-                result["tiers"].append({"tier": tier, "agency_id": c["agency_id"], "amount": str(c["net"]),
-                                        "entry_no": posted.entry_no, "credit_note": posted.doc_no})
+                tier_result = {"tier": tier, "agency_id": c["agency_id"], "amount": str(c["net"]),
+                               "entry_no": posted.entry_no, "credit_note": posted.doc_no}
+                if tier == TIER_PLATFORM and event == "void":
+                    void_fee = fees.compute(s, fees.VOID, c["agency_id"], c["net"], tickets=len(tickets), cap=c["net"])
+                    if _post_fee(s, event=fees.VOID, b=b, agency_id=c["agency_id"], wallet_id=wallet_id, fee=void_fee,
+                                 ticket_ids=[t["id"] for t in tickets], key=f"{key}:fee", ctx=ctx):
+                        tier_result["fee"] = str(void_fee.amount)
+                result["tiers"].append(tier_result)
+        _close_pay_later(s, booking_id, "voided")
         if release_booking_holds:
             for e in _open_hold_entries(s, booking_id=booking_id):
                 _release_entry(s, e, event, None, ctx)
         return result
-    return _in_tx(store, run)
+    return in_transaction(store, run)
 
 
 # ── Refund ───────────────────────────────────────────────────────────────────
@@ -435,9 +556,10 @@ def reverse_tickets(booking_id: int, ticket_numbers: Sequence[str], release_book
 def refund_tickets(booking_id: int, ticket_numbers: Sequence[str], net_refund: Any, refund_currency: str,
                    ctx: Context, store: Optional[Store] = None) -> Dict[str, Any]:
     """
-    Credits the supplier's refund for the tickets. The main agency gets the refund (never more than it
-    was charged for them); its sub agent gets the same fare amount back, never more than it paid —
-    the main agency keeps its own markup on a voluntary refund (blueprint default).
+    Credits the supplier's refund for the tickets. The main agency gets the refund — first settling any
+    pay-later receivable (1210), then crediting its wallet — never more than it was charged; then our
+    refund fee (capped at what was credited). Its sub agent gets the same fare amount back, never more than
+    it paid — the main agency keeps its own markup on a voluntary refund (blueprint default).
     """
     def run(s: Store) -> Dict[str, Any]:
         b = _booking(s, booking_id)
@@ -451,86 +573,146 @@ def refund_tickets(booking_id: int, ticket_numbers: Sequence[str], net_refund: A
         nets = _ticket_nets(s, booking_id, [int(t["id"]) for t in tickets])
         charged = _wallet_charged(nets)
         supplier_id = _supplier_id(s, b)
+        charged_to = next((r["supplier_account_id"] for r in nets
+                           if r["ledger"] == LEDGER_PLATFORM and r["supplier_account_id"]), None)
+        account = suppliers.get(s, int(charged_to)) if charged_to else suppliers.for_booking(s, b)
         result: Dict[str, Any] = {"status": "nothing_charged", "tiers": []}
         if refund_bdt <= 0:
             result["status"] = "no_refund"
             return result
 
-        platform_agency = next((c["agency_id"] for (lg, _), c in charged.items() if lg == LEDGER_PLATFORM), None)
+        # Per ticket, what the platform tier still carries: wallet charge (2100) and pay-later receivable (1210)
+        fare_only = [r for r in nets if not str(r["component"] or "").endswith("_fee")]
+        owed: Dict[Any, Dict[str, Any]] = defaultdict(lambda: {"wallet": ZERO, "receivable": ZERO})
+        platform_wallet = platform_agency = None
+        for r in fare_only:
+            if r["ledger"] != LEDGER_PLATFORM or r["net"] <= 0:
+                continue
+            if r["account"] == AGENCY_WALLETS:
+                owed[r["ticket_id"]]["wallet"] += r["net"]
+                platform_wallet, platform_agency = r["wallet_id"], r["agency_id"]
+            elif r["account"] == PAY_LATER_RECEIVABLE:
+                owed[r["ticket_id"]]["receivable"] += r["net"]
+                platform_agency = platform_agency or r["agency_id"]
+        if platform_wallet is None and platform_agency:
+            w = s.row("SELECT id FROM fin_wallets WHERE payable_type = :t AND payable_id = :a AND deleted_at IS NULL",
+                      t="App\\Modules\\Agent\\Models\\Agency", a=platform_agency)
+            platform_wallet = int(w["id"]) if w else None
+
+        total_owed = sum((v["wallet"] + v["receivable"] for v in owed.values()), ZERO)
+        if total_owed > 0 and platform_wallet:
+            amount = min(refund_bdt, q4(total_owed))
+            ticket_ids = list(owed)
+            parts = split(amount, [owed[t]["wallet"] + owed[t]["receivable"] for t in ticket_ids])
+            lines: List[Line] = []
+            to_wallet = ZERO
+            for tid, part in zip(ticket_ids, parts):
+                if part <= 0:
+                    continue
+                to_receivable = min(part, owed[tid]["receivable"])
+                to_this_wallet = q4(part - to_receivable)
+                lines.append(Line(account.refund_account if account else SUPPLIER_PAYABLES, debit=part,
+                                  supplier_id=supplier_id, supplier_account_id=account.id if account else None,
+                                  ticket_id=tid, component="refund"))
+                if to_receivable > 0:
+                    lines.append(Line(PAY_LATER_RECEIVABLE, credit=to_receivable, agency_id=platform_agency, ticket_id=tid,
+                                      component="refund", memo="Settles the pay-later receivable"))
+                if to_this_wallet > 0:
+                    lines.append(Line(AGENCY_WALLETS, credit=to_this_wallet, agency_id=platform_agency,
+                                      wallet_id=platform_wallet, ticket_id=tid, component="refund",
+                                      original_currency=refund_currency.upper()))
+                to_wallet += to_this_wallet
+            posted = journal.post(s, Entry(
+                event_type="refund", idempotency_key=key, lines=lines, booking_id=booking_id,
+                description=f"Refund — {b['pnr_code']}", source_type=BOOKING_MODEL, source_id=booking_id, context=ctx,
+                meta={"supplier_refund": str(net_refund), "currency": refund_currency.upper()},
+                document=Document("credit_note", platform_agency, amount, booking_id=booking_id)))
+            tier_result = {"tier": TIER_PLATFORM, "agency_id": platform_agency, "amount": str(amount),
+                           "to_wallet": str(to_wallet), "entry_no": posted.entry_no, "credit_note": posted.doc_no}
+            if to_wallet > 0:
+                tx_id = move(s, platform_wallet, to_wallet, TX_REFUND, f"Refund — {b['pnr_code']}", str(platform_agency),
+                             ref_type=BOOKING_MODEL, ref_id=booking_id,
+                             meta={"booking_id": booking_id, "tier": TIER_PLATFORM, "tickets": list(ticket_numbers)})
+                _record(s, booking_id=booking_id, agency_id=platform_agency, wallet_id=platform_wallet, tier=TIER_PLATFORM,
+                        action=CREDIT, amount=to_wallet, transaction_id=tx_id, journal_entry_id=posted.entry_id,
+                        ticket_id=tickets[0]["id"] if len(tickets) == 1 else None, event="refund", ctx=ctx)
+                refund_fee = fees.compute(s, fees.REFUND, platform_agency, to_wallet, tickets=len(tickets), cap=to_wallet)
+                if _post_fee(s, event=fees.REFUND, b=b, agency_id=platform_agency, wallet_id=platform_wallet,
+                             fee=refund_fee, ticket_ids=[t["id"] for t in tickets], key=f"{key}:fee", ctx=ctx):
+                    tier_result["fee"] = str(refund_fee.amount)
+            result["status"] = "credited"
+            result["tiers"].append(tier_result)
+            _close_pay_later(s, booking_id, "refunded")
+
+        # Sub ledger: the sub agent gets the same amount back, never more than it paid
         for (ledger, wallet_id), c in sorted(charged.items()):
+            if ledger != LEDGER_SUB:
+                continue
             amount = min(refund_bdt, q4(c["net"]))
             if amount <= 0:
                 continue
             ticket_ids = list(c["by_ticket"])
-            parts = split(amount, [c["by_ticket"][t] for t in ticket_ids])
-            lines: List[Line] = []
-            for tid, part in zip(ticket_ids, parts):
+            lines = []
+            for tid, part in zip(ticket_ids, split(amount, [c["by_ticket"][t] for t in ticket_ids])):
                 if part <= 0:
                     continue
-                if ledger == LEDGER_PLATFORM:
-                    lines.append(Line(SUPPLIER_PAYABLES, debit=part, supplier_id=supplier_id, ticket_id=tid, component="refund"))
-                else:
-                    lines.append(Line(SUB_AGENT_SALES, debit=part, agency_id=c["ledger_agency_id"], ticket_id=tid,
-                                      component="refund"))
-                lines.append(Line(AGENCY_WALLETS, credit=part, agency_id=c["agency_id"], wallet_id=wallet_id,
-                                  ticket_id=tid, component="refund",
-                                  original_amount=q4(D(net_refund) * part / amount) if amount else None,
-                                  original_currency=refund_currency.upper()))
+                lines.append(Line(SUB_AGENT_SALES, debit=part, agency_id=c["ledger_agency_id"], ticket_id=tid, component="refund"))
+                lines.append(Line(AGENCY_WALLETS, credit=part, agency_id=c["agency_id"], wallet_id=wallet_id, ticket_id=tid,
+                                  component="refund"))
             posted = journal.post(s, Entry(
-                event_type="refund", idempotency_key=key if ledger == LEDGER_PLATFORM else f"{key}:sub",
-                lines=lines, booking_id=booking_id, description=f"Refund — {b['pnr_code']}", ledger=ledger,
-                ledger_agency_id=None if ledger == LEDGER_PLATFORM else (c["ledger_agency_id"] or platform_agency),
-                source_type=BOOKING_MODEL, source_id=booking_id, context=ctx,
-                meta={"supplier_refund": str(net_refund), "currency": refund_currency.upper()},
-                document=Document("credit_note", c["agency_id"], amount, booking_id=booking_id)
-                if ledger == LEDGER_PLATFORM else None))
-            tier = TIER_PLATFORM if ledger == LEDGER_PLATFORM else TIER_SUB
+                event_type="refund", idempotency_key=f"{key}:sub", lines=lines, booking_id=booking_id,
+                description=f"Refund — {b['pnr_code']}", ledger=LEDGER_SUB,
+                ledger_agency_id=c["ledger_agency_id"] or platform_agency, source_type=BOOKING_MODEL, source_id=booking_id,
+                context=ctx))
             tx_id = move(s, wallet_id, amount, TX_REFUND, f"Refund — {b['pnr_code']}", str(c["agency_id"]),
                          ref_type=BOOKING_MODEL, ref_id=booking_id,
-                         meta={"booking_id": booking_id, "tier": tier, "tickets": list(ticket_numbers)})
-            _record(s, booking_id=booking_id, agency_id=c["agency_id"], wallet_id=wallet_id, tier=tier, action=CREDIT,
+                         meta={"booking_id": booking_id, "tier": TIER_SUB, "tickets": list(ticket_numbers)})
+            _record(s, booking_id=booking_id, agency_id=c["agency_id"], wallet_id=wallet_id, tier=TIER_SUB, action=CREDIT,
                     amount=amount, transaction_id=tx_id, journal_entry_id=posted.entry_id,
                     ticket_id=tickets[0]["id"] if len(tickets) == 1 else None, event="refund", ctx=ctx)
             result["status"] = "credited"
-            result["tiers"].append({"tier": tier, "agency_id": c["agency_id"], "amount": str(amount),
-                                    "entry_no": posted.entry_no, "credit_note": posted.doc_no})
+            result["tiers"].append({"tier": TIER_SUB, "agency_id": c["agency_id"], "amount": str(amount),
+                                    "entry_no": posted.entry_no})
         return result
-    return _in_tx(store, run)
+    return in_transaction(store, run)
 
 
 # ── Reissue (exchange) ───────────────────────────────────────────────────────
 
 def prepare_extra(booking_id: int, amount: Any, currency: str, ctx: Context, store: Optional[Store] = None) -> None:
-    """Holds an additional collection (reissue) on each tier before the airline is asked for it."""
+    """Holds an additional collection (reissue) plus our reissue fee on each tier before the airline is asked."""
     def run(s: Store) -> None:
         b = _booking(s, booking_id)
         if not b.get("agency_id"):
             raise WalletError("This booking is not linked to an agency, so its wallet can't be charged.", code="no_agency")
-        if q4(amount) <= 0:
+        tiers = quote(s, int(b["agency_id"]), max(D(amount), ZERO), currency, _pax_count(s, booking_id), apply_sub_rule=False)
+        platform = next(t for t in tiers if t.tier == TIER_PLATFORM)
+        reissue_fee = fees.compute(s, fees.REISSUE, platform.agency_id, platform.amount, tickets=_pax_count(s, booking_id))
+        if q4(amount) <= 0 and reissue_fee.amount <= 0:
             return
-        for t in quote(s, int(b["agency_id"]), amount, currency, _pax_count(s, booking_id), apply_sub_rule=False):
+        if q4(amount) > 0:
+            suppliers.assert_can_issue(s, suppliers.for_booking(s, b), platform.amount, f"the reissue of PNR {b['pnr_code']}")
+        held: Dict[int, Any] = defaultdict(lambda: ZERO)
+        for t in tiers:
             _assert_base_currency(t)
-            hold_id = place_hold(s, t.wallet.id, t.amount, f"Reissue hold ({b['pnr_code']})", t.agency_name,
-                                 ref_type=BOOKING_MODEL, ref_id=booking_id,
-                                 expires_at=s.now() + datetime.timedelta(minutes=ISSUE_HOLD_MINUTES))
-            _record(s, booking_id=booking_id, agency_id=t.agency_id, wallet_id=t.wallet.id, tier=t.tier, action=HOLD,
-                    amount=t.amount, fare_amount=t.fare_amount, fare_currency=t.fare_currency, rate_value=t.rate,
-                    hold_id=hold_id, event="reissue", ctx=ctx)
-    _in_tx(store, run)
+            target = t.amount + (reissue_fee.amount if t.tier == TIER_PLATFORM else ZERO)
+            if target > 0:
+                _hold_up_to(s, b, t, target, held, "reissue", "Reissue hold", ctx)
+    in_transaction(store, run)
 
 
 def release_extra_holds(booking_id: int, ctx: Context, store: Optional[Store] = None) -> None:
     def run(s: Store) -> None:
         for e in _open_hold_entries(s, booking_id=booking_id, event="reissue"):
             _release_entry(s, e, "reissue", "Reissue not completed", ctx)
-    _in_tx(store, run)
+    in_transaction(store, run)
 
 
 def charge_extra(booking_id: int, amount: Any, currency: str, old_ticket_numbers: Sequence[str], reference: str,
                  ctx: Context, store: Optional[Store] = None) -> Dict[str, Any]:
     """
-    After the airline reissued: move the old tickets' lines onto the new tickets, then debit the
-    collection (sub agent pays the same amount — the main agency has no reissue rule yet).
+    After the airline reissued: move the old tickets' lines onto the new tickets, debit the collection
+    (sub agent pays the same amount — the main agency has no reissue rule yet), then our reissue fee.
     """
     def run(s: Store) -> Dict[str, Any]:
         b = _booking(s, booking_id)
@@ -554,7 +736,8 @@ def charge_extra(booking_id: int, amount: Any, currency: str, old_ticket_numbers
             new = replaced_by[int(r["ticket_id"])]
             amt = abs(r["net"])
             common = dict(agency_id=r["agency_id"], wallet_id=r["wallet_id"], supplier_id=r["supplier_id"],
-                          passenger_id=r["passenger_id"], component=r["component"])
+                          supplier_account_id=r["supplier_account_id"], passenger_id=r["passenger_id"],
+                          component=r["component"])
             out_side, in_side = ("credit", "debit") if r["net"] > 0 else ("debit", "credit")
             transfer.append((r["ledger"], r["ledger_agency_id"],
                              Line(r["account"], **{out_side: amt}, ticket_id=r["ticket_id"], memo="Reissued", **common),
@@ -568,22 +751,24 @@ def charge_extra(booking_id: int, amount: Any, currency: str, old_ticket_numbers
                                       lines=lines, booking_id=booking_id, ledger=ledger, ledger_agency_id=ledger_agency,
                                       description=f"Reissue — {b['pnr_code']} (tickets replaced)", context=ctx))
 
-        # 2. The additional collection
+        # 2. The additional collection, then our reissue fee
         for e in _open_hold_entries(s, booking_id=booking_id, event="reissue"):
             _release_entry(s, e, "reissue", "Released into reissue payment", ctx)
         result: Dict[str, Any] = {"status": "no_collection", "tiers": []}
-        if q4(amount) <= 0:
-            return result
         if not b.get("agency_id"):
             raise WalletError("This booking is not linked to an agency, so its wallet can't be charged.", code="no_agency")
 
         targets = new_tickets or []
         weights = [t["total_amount"] for t in targets] if targets else [1]
         supplier_id = _supplier_id(s, b)
-        tiers = quote(s, int(b["agency_id"]), amount, currency, _pax_count(s, booking_id), apply_sub_rule=False)
-        platform_agency = next(t.agency_id for t in tiers if t.tier == TIER_PLATFORM)
+        account = suppliers.for_booking(s, b)
+        tiers = quote(s, int(b["agency_id"]), max(D(amount), ZERO), currency, _pax_count(s, booking_id), apply_sub_rule=False)
+        platform = next(t for t in tiers if t.tier == TIER_PLATFORM)
+        platform_agency = platform.agency_id
         for t in tiers:
             _assert_base_currency(t)
+            if t.amount <= 0:
+                continue
             tx_id = move(s, t.wallet.id, -t.amount, TX_PAYMENT, f"Reissue — {b['pnr_code']}", t.agency_name,
                          ref_type=BOOKING_MODEL, ref_id=booking_id, meta={"booking_id": booking_id, "tier": t.tier},
                          allow_overdraft=True)
@@ -594,7 +779,7 @@ def charge_extra(booking_id: int, amount: Any, currency: str, old_ticket_numbers
                 lines.append(Line(AGENCY_WALLETS, debit=part, agency_id=t.agency_id, wallet_id=t.wallet.id, ticket_id=tid,
                                   component="reissue", original_currency=t.fare_currency, fx_rate=t.rate))
                 if t.tier == TIER_PLATFORM:
-                    lines.append(Line(SUPPLIER_PAYABLES, credit=part, supplier_id=supplier_id, ticket_id=tid, component="reissue"))
+                    lines.append(_cost_line(account, supplier_id, credit=part, ticket_id=tid, component="reissue"))
                 else:
                     lines.append(Line(SUB_AGENT_SALES, credit=part, agency_id=platform_agency, ticket_id=tid, component="reissue"))
             posted = journal.post(s, Entry(
@@ -611,5 +796,11 @@ def charge_extra(booking_id: int, amount: Any, currency: str, old_ticket_numbers
             result["status"] = "charged"
             result["tiers"].append({"tier": t.tier, "agency_id": t.agency_id, "amount": str(t.amount),
                                     "entry_no": posted.entry_no, "debit_note": posted.doc_no})
+
+        reissue_fee = fees.compute(s, fees.REISSUE, platform_agency, platform.amount, tickets=len(targets) or 1)
+        if _post_fee(s, event=fees.REISSUE, b=b, agency_id=platform_agency, wallet_id=platform.wallet.id, fee=reissue_fee,
+                     ticket_ids=[t["id"] for t in targets], key=f"{key}:fee", ctx=ctx):
+            result["fee"] = str(reissue_fee.amount)
+            result["status"] = "charged"
         return result
-    return _in_tx(store, run)
+    return in_transaction(store, run)

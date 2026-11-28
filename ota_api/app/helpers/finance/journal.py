@@ -12,13 +12,16 @@ fin_journal_entries / fin_journal_lines / fin_documents.
                  journal sequence lock also serialises the idempotency check
 """
 
+import hashlib
 import json
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
+from app.helpers.finance import suppliers
 from app.helpers.finance.money import BASE_CURRENCY, ZERO, q4, s4
 from app.helpers.finance.store import Store, new_uuid
+from app.helpers.finance.wallets import WalletError
 
 # Chart of accounts codes (back office FinAccountSeeder)
 AGENCY_WALLETS = "2100"
@@ -56,6 +59,7 @@ class Line:
     agency_id: Optional[int] = None
     wallet_id: Optional[int] = None
     supplier_id: Optional[int] = None
+    supplier_account_id: Optional[int] = None
     booking_id: Optional[int] = None
     ticket_id: Optional[int] = None
     passenger_id: Optional[int] = None
@@ -165,11 +169,52 @@ def validate(entry: Entry) -> Decimal:
     return debit
 
 
+def assert_period_open(store: Store, when) -> None:
+    """A closed month is locked: nothing can be posted into it (reports for it never change)."""
+    period = when.strftime("%Y-%m")
+    if store.scalar("SELECT status FROM fin_periods WHERE period = :p", p=period) == "closed":
+        raise WalletError(f"The accounting period {period} is closed. Reopen it in Finance → Periods before posting.",
+                          code="period_closed", http_status=409)
+
+
+def wallet_lines(agency_id: Optional[int], wallet_id: int, amount: Any, counter: str, memo: str,
+                 component: str) -> List[Line]:
+    """+amount credits the wallet (Dr counter / Cr 2100), −amount debits it (Dr 2100 / Cr counter)."""
+    amt = abs(q4(amount))
+    wallet_side = dict(agency_id=agency_id, wallet_id=wallet_id, component=component, memo=memo)
+    if q4(amount) > 0:
+        return [Line(counter, debit=amt, agency_id=agency_id, component=component, memo=memo),
+                Line(AGENCY_WALLETS, credit=amt, **wallet_side)]
+    return [Line(AGENCY_WALLETS, debit=amt, **wallet_side),
+            Line(counter, credit=amt, agency_id=agency_id, component=component, memo=memo)]
+
+
+HASH_FIELDS = ("account", "debit", "credit", "agency_id", "wallet_id", "supplier_id", "supplier_account_id", "ticket_id")
+
+
+def entry_hash(prev_hash: Optional[str], entry_no: str, key: str, event_type: str, total: Any,
+               lines: List[Dict[str, Any]]) -> str:
+    """sha256 over the entry, its lines and the previous entry's hash — any later edit breaks the chain."""
+    def norm(field: str, value: Any) -> str:
+        if field in ("debit", "credit"):
+            return s4(value or 0)
+        if value is None:
+            return ""
+        text = str(value).strip()
+        return str(int(text)) if text.isdigit() else text
+
+    parts = [prev_hash or "", entry_no, key, event_type, s4(total)]
+    for line in lines:
+        parts.append("|".join(norm(f, line[f]) for f in HASH_FIELDS))
+    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+
+
 def post(store: Store, entry: Entry) -> Posted:
     """Writes the entry (and its document) inside the caller's transaction. Idempotent by key."""
     total = validate(entry)
     now = store.now()
     year = now.year
+    assert_period_open(store, now)
 
     # Taking the journal number first locks the sequence row: concurrent posts queue here,
     # so the idempotency check below can't race.
@@ -221,6 +266,7 @@ def post(store: Store, entry: Entry) -> Posted:
             "agency_id": line.agency_id,
             "wallet_id": line.wallet_id,
             "supplier_id": line.supplier_id,
+            "supplier_account_id": line.supplier_account_id,
             "booking_id": line.booking_id if line.booking_id is not None else entry.booking_id,
             "ticket_id": line.ticket_id,
             "passenger_id": line.passenger_id,
@@ -229,6 +275,17 @@ def post(store: Store, entry: Entry) -> Posted:
             "memo": (line.memo or "")[:255] or None,
             "created_at": now,
         })
+        if line.supplier_account_id:
+            # Platform books only: the supplier account's cached payable / deposit follows its lines
+            if entry.ledger == LEDGER_PLATFORM:
+                suppliers.apply_line(store, int(line.supplier_account_id), line.account, q4(line.debit), q4(line.credit))
+
+    # Tamper evidence: chain this entry to the previous one (the journal sequence lock orders them)
+    prev = store.scalar("SELECT hash FROM fin_journal_entries WHERE id < :id AND hash IS NOT NULL ORDER BY id DESC LIMIT 1",
+                        id=entry_id)
+    digest = entry_hash(prev, entry_no, entry.idempotency_key, entry.event_type, total,
+                        [{f: getattr(line, f) for f in HASH_FIELDS} for line in entry.lines])
+    store.update("fin_journal_entries", entry_id, {"hash": digest, "prev_hash": prev})
 
     doc_no = None
     if entry.document:

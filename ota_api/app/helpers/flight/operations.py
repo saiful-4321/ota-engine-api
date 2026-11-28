@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional
 from app.helpers.common import write_log
 from app.helpers.finance import booking as money
 from app.helpers.finance import hooks as money_hooks
+from app.helpers.finance import paylater as money_paylater
 from app.helpers.finance.journal import Context
 from app.helpers.finance.store import local_now
 from app.helpers.finance.wallets import WalletError
@@ -288,8 +289,14 @@ def issue_ticket(request: TicketingRequest, query_supplier: Optional[str], calle
         charge_amount, charge_currency = request.confirmed_total, request.confirmed_currency or quote["currency"]
     else:
         charge_amount, charge_currency = quote["amount"], quote["currency"]
+    pay_later = None
     try:
-        money.prepare_issue(booking_id, agency_id, charge_amount, charge_currency, ctx)
+        if request.pay_later:
+            # Rules checked before the airline is called; only the upfront part (+ fees) is held now
+            pay_later = money_paylater.plan_for(booking_id, agency_id, charge_amount, charge_currency,
+                                                request.upfront_amount, request.pay_later_mode)
+        money.prepare_issue(booking_id, agency_id, charge_amount, charge_currency, ctx,
+                            upfront=pay_later["upfront"] if pay_later else None)
     except Exception:
         svc.release_quote(quote)
         raise
@@ -316,7 +323,8 @@ def issue_ticket(request: TicketingRequest, query_supplier: Optional[str], calle
 
     # 5. Charge (or queue it — the tickets exist either way)
     if formatted.get("status") == "success":
-        formatted["wallet"] = money_hooks.issued(booking_id, agency_id, charge_amount, charge_currency, ctx)
+        formatted["wallet"] = money_hooks.issued(booking_id, agency_id, charge_amount, charge_currency, ctx,
+                                                 pay_later=pay_later)
     else:
         money_hooks.safely("Release issue hold", money.release_issue_holds, booking_id, ctx)
 
@@ -391,7 +399,11 @@ def quote_exchange(request: ExchangeQuoteRequest, query_supplier: Optional[str],
         "amount": quote["amount"],
         "currency": quote["currency"],
     })
-    return format_exchange_response(quote, quote_id=quote_id)
+    body = format_exchange_response(quote, quote_id=quote_id)
+    if isinstance(body, dict) and snapshot:
+        body["our_fee"] = money_hooks.fee_preview("reissue", snapshot.get("booking_id"), snapshot.get("agency_id"),
+                                                  quote.get("amount"), quote.get("currency") or "BDT")
+    return body
 
 
 def exchange_ticket(request: ExchangeTicketRequest, caller: Caller) -> Dict[str, Any]:
@@ -489,8 +501,15 @@ def exchange_ticket(request: ExchangeTicketRequest, caller: Caller) -> Dict[str,
 # ── Refund ───────────────────────────────────────────────────────────────────
 
 def quote_refund(request: RefundQuoteRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
-    svc = resolve_request_service(request, query_supplier, _booking(request.pnr, caller))
-    return format_refund_response(svc.quote_refund(request))
+    snapshot = _booking(request.pnr, caller)
+    svc = resolve_request_service(request, query_supplier, snapshot)
+    live = svc.quote_refund(request)
+    body = format_refund_response(live)
+    if isinstance(body, dict) and snapshot:
+        # Our refund fee, so the agent sees what reaches the wallet before confirming
+        body["our_fee"] = money_hooks.fee_preview("refund", snapshot.get("booking_id"), snapshot.get("agency_id"),
+                                                  live.get("amount"), live.get("currency") or "BDT", len(request.ticket_numbers))
+    return body
 
 
 def refund_ticket(request: RefundTicketRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
@@ -531,6 +550,47 @@ def refund_ticket(request: RefundTicketRequest, query_supplier: Optional[str], c
         formatted["wallet"] = money_hooks.refunded(int(snapshot["booking_id"]), request.ticket_numbers,
                                                    live["amount"], live["currency"] or "BDT", Context.from_caller(caller))
     return formatted
+
+
+# ── Pay later: cancel an unpaid ticket at its deadline ──────────────────────
+
+BACKGROUND = Caller(user_id=None, ids=frozenset(), is_background=True)
+
+
+def cancel_unpaid(row: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Called by the pay-later deadline job (finance.paylater.run_deadlines) when the agency didn't pay:
+    void mode voids every live ticket (and releases the seats); refund mode refunds them at the live
+    refund quote. The money postings (reversal / refund settling the receivable) follow as usual.
+    """
+    pnr = row["pnr_code"]
+    snapshot = get_booking_snapshot(pnr)
+    if not snapshot:
+        raise ValueError(f"PNR {pnr} is not in our records")
+    tickets = list(snapshot.get("issued_tickets") or [])
+    if not tickets:
+        raise ValueError(f"PNR {pnr} has no live tickets to cancel")
+
+    if row["mode"] == "void":
+        for i, number in enumerate(tickets):
+            # Cancel the itinerary with the last void only, so the PNR stays until every ticket is voided
+            last = i == len(tickets) - 1
+            body = void_ticket(VoidTicketRequest(pnr=pnr, ticket_number=number, cancel_itinerary=last), None, BACKGROUND)
+            if body.get("status") != "success":
+                raise ValueError(f"Void of {number} failed: {body.get('errors') or body.get('message')}")
+        return {"status": "voided", "tickets": tickets}
+
+    quote_request = RefundQuoteRequest(pnr=pnr, ticket_numbers=tickets)
+    svc = resolve_request_service(quote_request, None, snapshot)
+    live = svc.quote_refund(quote_request)
+    if not live.get("refundable"):
+        raise ValueError(f"Tickets {tickets} cannot be refunded: {live.get('reason') or 'not refundable'}")
+    body = refund_ticket(RefundTicketRequest(pnr=pnr, ticket_numbers=tickets, confirmed_refund_amount=float(live["amount"]),
+                                             confirmed_currency=live.get("currency"),
+                                             reason="Pay-later deadline passed without payment"), None, BACKGROUND)
+    if body.get("status") != "success":
+        raise ValueError(f"Refund of {tickets} failed: {body.get('errors') or body.get('message')}")
+    return {"status": "refunded", "tickets": tickets}
 
 
 # ── Ancillaries ──────────────────────────────────────────────────────────────

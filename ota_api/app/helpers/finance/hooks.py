@@ -31,7 +31,8 @@ def _after(event_type: str, queue_key: str, payload: Dict[str, Any], booking_id:
 # ── Retried by the posting-queue job ─────────────────────────────────────────
 
 def _issue(p: Dict[str, Any]) -> Dict[str, Any]:
-    return booking.settle_issue(p["booking_id"], p["agency_id"], p["amount"], p["currency"], Context.from_dict(p.get("ctx")))
+    return booking.settle_issue(p["booking_id"], p["agency_id"], p["amount"], p["currency"], Context.from_dict(p.get("ctx")),
+                                pay_later=p.get("pay_later"))
 
 
 def _void(p: Dict[str, Any]) -> Dict[str, Any]:
@@ -52,9 +53,11 @@ QUEUE_HANDLERS = {"ticket_issue": _issue, "void": _void, "refund": _refund, "rei
 
 # ── Called by operations ─────────────────────────────────────────────────────
 
-def issued(booking_id: int, agency_id: int, amount: Any, currency: str, ctx: Context) -> Dict[str, Any]:
+def issued(booking_id: int, agency_id: int, amount: Any, currency: str, ctx: Context,
+           pay_later: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     payload = {"booking_id": booking_id, "agency_id": agency_id, "amount": str(amount), "currency": currency,
-               "ctx": ctx.to_dict()}
+               "ctx": ctx.to_dict(),
+               "pay_later": {k: str(v) if v is not None else None for k, v in pay_later.items()} if pay_later else None}
     return _after("ticket_issue", f"ticket_issue:{booking_id}:{local_now().isoformat()}", payload, booking_id,
                   lambda: _issue(payload))
 
@@ -76,6 +79,27 @@ def reissued(booking_id: int, amount: Any, currency: str, old_tickets: Sequence[
     payload = {"booking_id": booking_id, "amount": str(amount), "currency": currency, "old_tickets": list(old_tickets),
                "reference": reference, "ctx": ctx.to_dict()}
     return _after("reissue", f"reissue:{booking_id}:{reference}", payload, booking_id, lambda: _reissue(payload))
+
+
+def fee_preview(event: str, booking_id: Optional[int], agency_id: Optional[int], amount: Any, currency: str,
+                tickets: int = 1) -> Optional[Dict[str, Any]]:
+    """Our fee for a quote screen (refund / reissue), so the agent sees the full breakdown before confirming."""
+    if not agency_id:
+        return None
+    try:
+        from app.helpers.finance import fees
+        from app.helpers.finance.money import D, q4
+        from app.helpers.finance.pricing import billing_agency, agency, rate
+        from app.helpers.finance.store import finance_transaction
+        with finance_transaction() as s:
+            payer = billing_agency(s, agency(s, int(agency_id)))
+            base = q4(D(amount or 0) * rate(s, currency or "BDT", "BDT"))
+            fee = fees.compute(s, event, int(payer["id"]), base, tickets=tickets,
+                               cap=base if event in (fees.VOID, fees.REFUND) else None)
+            return {"event": event, "amount": str(fee.amount), "currency": "BDT", "name": fee.name}
+    except Exception as exc:
+        write_log(f"Fee preview failed ({event}, booking {booking_id}): {exc}", source=_SOURCE, type="warning")
+        return None
 
 
 def is_unknown_outcome(exc: Exception) -> bool:

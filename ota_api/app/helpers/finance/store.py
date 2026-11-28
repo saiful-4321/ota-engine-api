@@ -13,7 +13,7 @@ reads and shows these rows.
 import datetime
 import uuid as uuid_lib
 from contextlib import contextmanager
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional
 
 import pytz
 from sqlalchemy import text
@@ -99,3 +99,17 @@ def finance_transaction(session_factory=None) -> Iterator[Store]:
         raise
     finally:
         db.close()
+
+
+def in_transaction(store: Optional[Store], fn: Callable[[Store], Any]) -> Any:
+    """Runs `fn` in the caller's transaction when one is given, else in a new one."""
+    if store is not None:
+        return fn(store)
+    with finance_transaction() as s:
+        return fn(s)
+
+
+def agency_name(store: Store, agency_id: Optional[int]) -> str:
+    if not agency_id:
+        return "This wallet"
+    return store.scalar("SELECT name FROM agencies WHERE id = :id", id=agency_id) or f"Agency {agency_id}"
