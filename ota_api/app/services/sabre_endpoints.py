@@ -15,6 +15,8 @@ class SabreEndpoints:
     ISSUE_TICKET = "/v1.3.0/air/ticket"
     GET_PNR_DETAILS = "/v1/trip/orders/getBooking"
     CANCEL_ITINERARY = "/v1/trip/orders/cancelBooking"
+    # Booking Management "modify": before / after views of the booking (name correction, SSR removal)
+    MODIFY_BOOKING = "/v1/trip/orders/modifyBooking"
     VOID_TICKET = "/v1/trip/orders/voidFlightTickets"
     EXCHANGE_BOOKING = "/v1.1.0/exchange/booking"
     CHECK_FLIGHT_TICKETS = "/v1/trip/orders/checkFlightTickets"

@@ -1,0 +1,225 @@
+"""
+app/helpers/flight/access.py
+
+Who may call the flight endpoints, and on whose behalf. Every flight action is made *as an agency*.
+
+  System accounts (users.users_roles = 'system': the Backoffice, Agent Portal and White-label logins)
+  speak for the person using that application, named in X-Acting-User-Id / X-Acting-Agency-Id.
+  Both are checked against the shared users / agencies tables:
+    - the acting user must exist and be active;
+    - an agency user may act as their own agency or one of its sub agencies;
+    - a user without an agency, or of the house agency (backoffice staff), may act as their own agency,
+      and as any other agency only with the `booking-act-for-agency` permission (or as Super Admin).
+  A system account call without X-Acting-User-Id is a background job: it may act on any booking
+  and run maintenance jobs, but cannot search or book.
+
+  Any other token acts as its own user and that user's agency; X-Acting-* headers are ignored.
+
+An agency may act on its own bookings and its sub agencies' bookings. Bookings recorded without an
+agency stay with the user who made them. PNRs that are not in our database are refused.
+
+Denials raise PermissionError, mapped to HTTP 403 by responses.handle_errors.
+"""
+
+from dataclasses import dataclass
+from typing import Any, Dict, FrozenSet, List, Optional
+
+from fastapi import Request
+from sqlalchemy import text
+
+from app.helpers.common import get_ota_db_session
+
+SYSTEM_ROLE = "system"
+STAFF_ROLES = frozenset({"administrator", "admin", "superadmin", "exec", "it", "associate"})
+
+ACT_FOR_AGENCY_PERMISSION = "booking-act-for-agency"
+SUPER_ADMIN_ROLE = "Super Admin"
+USER_MODEL_TYPE = "App\\Models\\User"     # spatie model_type written by the Laravel backoffice
+
+NO_AGENCY = "Flight bookings must be made on behalf of an agency"
+
+
+@dataclass(frozen=True)
+class Caller:
+    user_id: Optional[str]                      # acting user's users.id, recorded on bookings and audit events
+    ids: FrozenSet[str]                         # every id the acting user is known by (users.id, users.user_id)
+    agency_id: Optional[int] = None             # the agency this call is made as
+    agency_active: bool = False
+    agency_ids: FrozenSet[int] = frozenset()    # agencies whose bookings the caller may act on (own + sub agencies)
+    is_background: bool = False                 # system account call with no acting user
+    is_staff: bool = False                      # engine staff role
+
+
+# ── Lookups (shared database) ────────────────────────────────────────────────
+
+class Directory:
+    """Reads users, agencies and backoffice permissions. Tests replace it with an in-memory fake."""
+
+    def __init__(self, db):
+        self.db = db
+
+    def _rows(self, sql: str, **params) -> List[Dict[str, Any]]:
+        return [dict(row._mapping) for row in self.db.execute(text(sql), params)]
+
+    def user(self, user_id: int) -> Optional[Dict[str, Any]]:
+        rows = self._rows(
+            "SELECT id, user_id, agency_id, status, account_status FROM users "
+            "WHERE id = :id AND deleted_at IS NULL", id=user_id)
+        return rows[0] if rows else None
+
+    def agency(self, agency_id: int) -> Optional[Dict[str, Any]]:
+        rows = self._rows(
+            "SELECT id, parent_agency_id, is_house, status FROM agencies "
+            "WHERE id = :id AND deleted_at IS NULL", id=agency_id)
+        return rows[0] if rows else None
+
+    def sub_agency_ids(self, agency_id: int) -> List[int]:
+        rows = self._rows(
+            "SELECT id FROM agencies WHERE parent_agency_id = :id AND deleted_at IS NULL", id=agency_id)
+        return [int(r["id"]) for r in rows]
+
+    def can_act_for_any_agency(self, user_id: int) -> bool:
+        rows = self._rows(
+            "SELECT 1 FROM model_has_roles mr JOIN roles r ON r.id = mr.role_id "
+            " WHERE mr.model_id = :uid AND mr.model_type = :mt AND r.name = :super_admin "
+            "UNION SELECT 1 FROM model_has_permissions mp JOIN permissions p ON p.id = mp.permission_id "
+            " WHERE mp.model_id = :uid AND mp.model_type = :mt AND p.name = :perm "
+            "UNION SELECT 1 FROM model_has_roles mr JOIN role_has_permissions rp ON rp.role_id = mr.role_id "
+            " JOIN permissions p ON p.id = rp.permission_id "
+            " WHERE mr.model_id = :uid AND mr.model_type = :mt AND p.name = :perm",
+            uid=user_id, mt=USER_MODEL_TYPE, super_admin=SUPER_ADMIN_ROLE, perm=ACT_FOR_AGENCY_PERMISSION)
+        return bool(rows)
+
+
+# ── Caller resolution ────────────────────────────────────────────────────────
+
+def get_caller(request: Request, directory: Optional[Directory] = None) -> Caller:
+    """The verified caller of a flight endpoint. Raises PermissionError for an invalid acting user / agency."""
+    if directory is not None:
+        return _resolve(request, directory)
+    db = next(get_ota_db_session())
+    try:
+        return _resolve(request, Directory(db))
+    finally:
+        db.close()
+
+
+def _resolve(request: Request, directory: Directory) -> Caller:
+    token_user = getattr(request.state, "user", None)
+    if token_user is None:
+        raise PermissionError("Authentication required")
+    role = str(getattr(token_user, "users_roles", "") or "").strip().lower()
+
+    if role == SYSTEM_ROLE:
+        acting_id = _header(request, "X-Acting-User-Id")
+        if not acting_id:
+            return Caller(user_id=_str(getattr(token_user, "id", None)), ids=_ids(vars(token_user)),
+                          is_background=True)
+        user = _active_user(directory, _int(acting_id, "X-Acting-User-Id"))
+        agency_header = _header(request, "X-Acting-Agency-Id")
+        requested = _int(agency_header, "X-Acting-Agency-Id") if agency_header else None
+        return _agency_caller(user, requested, directory)
+
+    user = _active_user(directory, _int(getattr(token_user, "id", None), "token user id"))
+    return _agency_caller(user, None, directory, is_staff=role in STAFF_ROLES)
+
+
+def _agency_caller(user: Dict[str, Any], requested_agency_id: Optional[int], directory: Directory,
+                   is_staff: bool = False) -> Caller:
+    own = directory.agency(int(user["agency_id"])) if user.get("agency_id") else None
+    agency = own
+    if requested_agency_id is not None and (own is None or requested_agency_id != int(own["id"])):
+        agency = directory.agency(requested_agency_id)
+        if agency is None:
+            raise PermissionError(f"Agency {requested_agency_id} does not exist")
+        if own is not None and not own["is_house"]:
+            if _int_or_none(agency.get("parent_agency_id")) != int(own["id"]):
+                raise PermissionError(f"User {user['id']} cannot act for agency {requested_agency_id}")
+        elif not directory.can_act_for_any_agency(int(user["id"])):
+            raise PermissionError(f"User {user['id']} is not allowed to act for other agencies")
+
+    base = dict(user_id=str(user["id"]), ids=_ids(user), is_staff=is_staff)
+    if agency is None:
+        return Caller(**base)
+    agency_id = int(agency["id"])
+    return Caller(
+        **base,
+        agency_id=agency_id,
+        agency_active=_is_active(agency.get("status")),
+        agency_ids=frozenset([agency_id, *directory.sub_agency_ids(agency_id)]),
+    )
+
+
+def _active_user(directory: Directory, user_id: int) -> Dict[str, Any]:
+    user = directory.user(user_id)
+    if not user or not _is_active(user.get("status"), default=True) \
+            or not _is_active(user.get("account_status"), default=True):
+        raise PermissionError(f"User {user_id} does not exist or is not active")
+    return user
+
+
+# ── Checks ───────────────────────────────────────────────────────────────────
+
+def require_agency(caller: Caller) -> int:
+    """For new bookings (search, price, book): the caller must act as an active agency."""
+    if caller.agency_id is None:
+        raise PermissionError(NO_AGENCY)
+    if not caller.agency_active:
+        raise PermissionError(f"Agency {caller.agency_id} is not active, so it cannot book flights")
+    return caller.agency_id
+
+
+def authorize(caller: Caller, snapshot: Optional[Dict[str, Any]], pnr: str) -> None:
+    """Raises PermissionError unless `caller` may act on the booking described by `snapshot`."""
+    if caller.is_background:
+        return
+    if caller.agency_id is None:
+        raise PermissionError(NO_AGENCY)
+    if not snapshot:
+        raise PermissionError(f"PNR {pnr} is not a booking made through this system")
+    booking_agency = _int_or_none(snapshot.get("agency_id"))
+    if booking_agency is not None:
+        if booking_agency in caller.agency_ids:
+            return
+    elif snapshot.get("user_id") is not None and str(snapshot["user_id"]) in caller.ids:
+        return
+    raise PermissionError(f"You do not have access to PNR {pnr}")
+
+
+def can_run_jobs(caller: Caller) -> bool:
+    """Maintenance jobs (e.g. expiring holds): background system calls and engine staff."""
+    return caller.is_background or caller.is_staff
+
+
+# ── Helpers ──────────────────────────────────────────────────────────────────
+
+def _header(request: Request, name: str) -> str:
+    return str(request.headers.get(name) or "").strip()
+
+
+def _int(value: Any, label: str) -> int:
+    parsed = _int_or_none(value)
+    if parsed is None:
+        raise PermissionError(f"Invalid {label}")
+    return parsed
+
+
+def _int_or_none(value: Any) -> Optional[int]:
+    try:
+        return int(str(value).strip()) if value not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _str(value: Any) -> Optional[str]:
+    return str(value) if value not in (None, "") else None
+
+
+def _ids(record: Dict[str, Any]) -> FrozenSet[str]:
+    return frozenset(str(record[k]) for k in ("id", "user_id") if record.get(k) not in (None, ""))
+
+
+def _is_active(status: Any, default: bool = False) -> bool:
+    if status in (None, ""):
+        return default
+    return str(status).strip().lower() == "active"

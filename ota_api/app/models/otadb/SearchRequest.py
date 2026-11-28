@@ -5,7 +5,7 @@ from databases.database import OtaDbBase
 
 
 class SearchRequest(OtaDbBase):
-    __tablename__ = "flight_search_requests_log"
+    __tablename__ = "at_flight_search_requests_log"
 
     id               = Column(Integer, primary_key=True, autoincrement=True)
     search_id        = Column(String(36), nullable=False, unique=True, index=True, default=lambda: str(uuid.uuid4()))

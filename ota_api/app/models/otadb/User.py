@@ -11,6 +11,7 @@ class UserRoleEnum(Enum):
     IT = 'it'
     ASSOCIATE = 'associate'
     CLIENT = 'client'
+    SYSTEM = 'system'   # system-to-system account (Backoffice, Agent Portal, White-label) — see helpers/flight/access.py
 class UserRoleNameEnum(Enum):
     ADMINISTRATOR = 'System Admin'
     ADMIN = 'Super Admin'

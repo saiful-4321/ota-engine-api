@@ -38,23 +38,17 @@ class AtFlightTicket(OtaDbBase):
     original_ticket_id  = Column(BigInteger, ForeignKey("at_flight_tickets.id", ondelete="SET NULL"), nullable=True, index=True)
 
     # Timestamps
-    issued_at           = Column(TIMESTAMP, nullable=True, default=datetime.utcnow)
+    issued_at           = Column("issue_date", TIMESTAMP, nullable=True, default=datetime.utcnow)
     voided_at           = Column(TIMESTAMP, nullable=True)
     exchanged_at        = Column(TIMESTAMP, nullable=True)
     created_at          = Column(TIMESTAMP, nullable=False, default=datetime.utcnow)
     updated_at          = Column(TIMESTAMP, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
     deleted_at          = Column(TIMESTAMP, nullable=True)
 
-    # Legacy fields (kept for Laravel backoffice compatibility)
-    ticket_no           = Column(String(255), nullable=True, unique=True)
-    ticket_status       = Column(String(20), nullable=True)     # Legacy alias for status
-    user_id             = Column(BigInteger, nullable=True)
-    assigned_to         = Column(BigInteger, nullable=True)
-    category_id         = Column(BigInteger, nullable=True)
-    subject             = Column(String(255), nullable=True)
-    priority            = Column(String(255), default='medium', nullable=True)
+    # Backoffice columns (at_flight_tickets migration)
+    ticket_status       = Column(String(50), nullable=True)     # Mirror of status (backoffice reads this one)
     currency_id         = Column(BigInteger, nullable=True)
-    created_by          = Column(BigInteger, nullable=True)     # Missing but needed for legacy insertion
+    created_by          = Column(BigInteger, nullable=True)
 
     # Dynamic alias properties (legacy)
     @property

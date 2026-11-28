@@ -37,7 +37,7 @@ class AtRefund(OtaDbBase):
     remarks             = Column(Text, nullable=True)
     actioned_by         = Column(BigInteger, nullable=True)
 
-    completed_at        = Column(TIMESTAMP, nullable=True)
+    completed_at        = Column("processed_at", TIMESTAMP, nullable=True)
     created_at          = Column(TIMESTAMP, nullable=False, default=datetime.utcnow)
     updated_at          = Column(TIMESTAMP, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
     deleted_at          = Column(TIMESTAMP, nullable=True)

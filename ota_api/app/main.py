@@ -25,8 +25,9 @@ else:
     app = FastAPI(title=APP_NAME)
 
 
-# Define the paths to skip authentication, if route have "auth" auto spiped in middleware
-auth_skip_paths = ["/", "/docs", "/redoc", "/openapi.json", "/swg-docs", "/swg-redocs", "/system/health"]
+# Paths that need no token (exact match). The /api/<version>/auth and /public routers are open too —
+# see AuthMiddleware.OPEN_ROUTERS.
+auth_skip_paths = ["/", "/docs", "/redoc", "/openapi.json", "/swg-docs", "/swg-redocs", "/api/v1/system/health"]
 apilog_skip_paths = ["/", "/docs", "/redoc", "/openapi.json", "/swg-docs", "/swg-redocs"]
 
 app.add_middleware(APILogMiddleware, skip_paths=apilog_skip_paths)

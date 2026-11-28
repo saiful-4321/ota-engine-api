@@ -8,6 +8,7 @@ forwarded to the internal passport_ocr microservice by app/helpers/passport.py.
 from fastapi import APIRouter, File, Query, Request, UploadFile
 
 from app.helpers import passport
+from app.helpers.flight.access import get_caller
 from app.utils.request_utils import get_client_ip, get_optional_user_id
 
 router = APIRouter()
@@ -34,7 +35,13 @@ def scan_passport(
     include_warnings: bool = Query(False, description="`warnings`: expired / expiring passport …"),
     include_mrz: bool = Query(False, description="`mrz`: raw machine-readable lines"),
 ):
-    identity = get_optional_user_id(http_request) or get_client_ip(http_request)
+    # Rate-limit the person scanning, not the shared system account that a back office calls with:
+    # get_caller resolves X-Acting-User-Id for system accounts and returns the token's own user otherwise.
+    try:
+        caller_id = get_caller(http_request).user_id
+    except PermissionError as exc:
+        return passport.error_response(403, str(exc))
+    identity = caller_id or get_optional_user_id(http_request) or get_client_ip(http_request)
     sections = {
         "include_all": include_all, "include_booking_passenger": include_booking_passenger,
         "include_confidence": include_confidence, "include_visual_zone": include_visual_zone,

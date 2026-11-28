@@ -44,7 +44,7 @@ class AtPricingComponent(OtaDbBase):
     
     # What kind of charge
     component_type      = Column(String(50), nullable=False)    # BASE_FARE|TAX|FEE|MARKUP|DISCOUNT|COMMISSION|PENALTY|ANCILLARY|FARE_DIFFERENCE|TAX_DIFFERENCE|VOID_FEE
-    component_subtype   = Column(String(50), nullable=True)     # Tax code (YQ, BD), fee type (ISSUANCE), etc.
+    component_subtype   = Column("component_sub_type", String(50), nullable=True)     # Tax code (YQ, BD), fee type (ISSUANCE), etc.
     code                = Column(String(20), nullable=True)     # Specific code for this item
     scope               = Column(String(20), nullable=False)    # SUPPLIER|CUSTOMER|INTERNAL
     direction           = Column(String(10), nullable=False)    # DEBIT|CREDIT
@@ -53,7 +53,7 @@ class AtPricingComponent(OtaDbBase):
     # Amounts
     amount              = Column(DECIMAL(18, 4), nullable=False)          # In base_currency (BDT)
     original_amount     = Column(DECIMAL(18, 4), nullable=True)           # Exact amount in source currency
-    original_currency   = Column(CHAR(3), nullable=True)                  # e.g. USD
+    original_currency   = Column("original_currency_code", CHAR(3), nullable=True)                  # e.g. USD
     exchange_rate       = Column(DECIMAL(18, 6), nullable=True, default=1.000000)
     converted_amount    = Column(DECIMAL(18, 4), nullable=True)
     converted_currency  = Column(CHAR(3), nullable=True, default='BDT')

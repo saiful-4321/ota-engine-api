@@ -34,6 +34,99 @@ def _format_time(time_str: str) -> str:
     return f"{parts[0]}:{parts[1]}" if len(parts) >= 2 else time_str
 
 
+def _as_list(value: Any) -> list:
+    if value is None:
+        return []
+    return value if isinstance(value, list) else [value]
+
+
+def _tp_bag_text(detail: Dict[str, Any]) -> Any:
+    """BaggageAllowanceDetail → '23K' / '1PC' style text, or None when Travelport sent nothing usable."""
+    for item in _as_list(detail.get("BaggageItem")):
+        if item.get("Text"):
+            return item["Text"]
+        for m in _as_list(item.get("Measurement")):
+            if str(m.get("measurementType", "")).lower() == "weight" and m.get("value") is not None:
+                unit = "KG" if str(m.get("unit", "")).lower().startswith("k") else str(m.get("unit", "")).upper()
+                return f"{m['value']}{unit}"
+        if item.get("quantity") is not None:
+            return "No bag" if item["quantity"] == 0 else f"{item['quantity']}PC"
+    texts = _as_list(detail.get("Text"))
+    return texts[0] if texts else None
+
+
+def _tp_penalties(terms: Dict[str, Any]) -> list:
+    out = []
+    for block in _as_list(terms.get("Penalties")):
+        for key, kind in (("Change", "change"), ("Cancel", "refund")):
+            for rule in _as_list(block.get(key)):
+                pen = (_as_list(rule.get("Penalty")) or [{}])[0]
+                amount = pen.get("Amount") or {}
+                out.append({
+                    "type":     kind,
+                    "when":     str(rule.get("PenaltyAppliesTo") or "").lower() or None,
+                    "allowed":  None if rule.get("NotPermittedInd") is None else not rule.get("NotPermittedInd"),
+                    "amount":   amount.get("value") if isinstance(amount, dict) else amount,
+                    "currency": amount.get("code") if isinstance(amount, dict) else None,
+                    "percent":  pen.get("Percent"),
+                })
+    return out
+
+
+def _tp_offer_details(pbo: Dict[str, Any], products: Dict[str, Any], brands: Dict[str, Any],
+                      terms: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Fare facts for one ProductBrandOffering, read from the referenced Product, Brand and
+    TermsAndConditions. Anything Travelport did not send stays None.
+    """
+    product = products.get(((_as_list(pbo.get("Product")) or [{}])[0]).get("productRef"), {})
+    by_seq: Dict[int, Dict[str, Any]] = {}
+    brand_ref = (pbo.get("Brand") or {}).get("BrandRef")
+    pax_flights = _as_list(product.get("PassengerFlight"))
+    adult = next((p for p in pax_flights if p.get("passengerTypeCode") == "ADT"), pax_flights[0] if pax_flights else {})
+    for fp in _as_list(adult.get("FlightProduct")):
+        brand_ref = brand_ref or (fp.get("Brand") or {}).get("BrandRef")
+        for seq in _as_list(fp.get("segmentSequence")):
+            by_seq[seq] = {"cabin": fp.get("cabin"), "rbd": fp.get("classOfService"), "basis": fp.get("fareBasisCode")}
+
+    connections = {fs.get("sequence"): fs.get("connectionDuration") for fs in _as_list(product.get("FlightSegment"))}
+
+    brand = brands.get(brand_ref, {})
+    refund_rule = next((a for a in _as_list(brand.get("BrandAttribute"))
+                        if str(a.get("classification", "")).lower() == "refund"), None)
+    refundable = None
+    if refund_rule:
+        refundable = str(refund_rule.get("inclusion", "")).lower() != "notoffered"
+
+    term = terms.get((pbo.get("TermsAndConditions") or {}).get("termsAndConditionsRef"), {})
+    checked, cabin_bag = {}, {}
+    for detail in _as_list(term.get("BaggageAllowance")):
+        text = _tp_bag_text(detail)
+        if not text:
+            continue
+        target = cabin_bag if "carry" in str(detail.get("baggageType", "")).lower() else checked
+        for seq in _as_list(detail.get("SegmentSequenceList")) or [None]:
+            target.setdefault(seq, text)
+
+    return {
+        "by_seq":       by_seq,
+        "connections":  connections,
+        "brand":        brand.get("name"),
+        "refundable":   refundable,
+        "checked":      checked,
+        "cabin_bag":    cabin_bag,
+        "penalties":    _tp_penalties(term),
+        "ticket_limit": term.get("PaymentTimeLimit") or term.get("ExpiryDate"),
+    }
+
+
+def _merge_refundable(*values: Any) -> Any:
+    """Round trip is refundable only if every journey is; unknown if any journey is unknown."""
+    if any(v is False for v in values):
+        return False
+    return True if values and all(v is True for v in values) else None
+
+
 def format_catalog_search_response(travelport_response: Dict[str, Any]) -> Dict[str, Any]:
     """
     Parses Travelport JSON API v11 CatalogProductOfferingsResponse
@@ -119,7 +212,11 @@ def format_catalog_search_response(travelport_response: Dict[str, Any]) -> Dict[
                 taxes = price_detail.get("TotalTaxes", 0)
                 currency = price_detail.get("CurrencyCode", {}).get("value", "BDT")
 
-                baggage_summary = "20kg"
+                details = _tp_offer_details(pbo, products_dict, brands_dict, terms_dict)
+                baggage_summary = details["checked"].get(1) or details["checked"].get(None) \
+                    or next(iter(details["checked"].values()), None)
+                cabin_baggage = details["cabin_bag"].get(1) or details["cabin_bag"].get(None) \
+                    or next(iter(details["cabin_bag"].values()), None)
 
                 # Build segments
                 leg_segments = []
@@ -134,6 +231,8 @@ def format_catalog_search_response(travelport_response: Dict[str, Any]) -> Dict[
                     flight_num = f_obj.get("number", "")
                     seg_dur_mins, seg_dur_str = _parse_iso_duration(f_obj.get("duration", ""))
                     total_journey_mins += seg_dur_mins
+                    seq = s_idx + 1
+                    fare_seg = details["by_seq"].get(seq, {})
 
                     seg_dict = {
                         "flightNumber": flight_num,
@@ -165,30 +264,38 @@ def format_catalog_search_response(travelport_response: Dict[str, Any]) -> Dict[
                         },
                         "duration": seg_dur_str,
                         "durationMinutes": seg_dur_mins,
-                        "cabin": "Economy",
-                        "bookingClass": "Y",
+                        "cabinClass": fare_seg.get("cabin"),
+                        "bookingCode": fare_seg.get("rbd"),
+                        "bookingClass": fare_seg.get("rbd"),
+                        "fareBasis": fare_seg.get("basis"),
+                        "brand": details["brand"],
+                        "baggage": details["checked"].get(seq, baggage_summary),
+                        "cabinBaggage": details["cabin_bag"].get(seq, cabin_baggage),
+                        "seatsRemaining": None,
                         "aircraft": f_obj.get("equipment", ""),
                         "layover": None
                     }
 
-                    # Layover calculation between segments
+                    # Layover between segments: Travelport's own connectionDuration first, else
+                    # this arrival vs. the next departure (both local to the connecting airport).
                     if s_idx < len(flight_objs) - 1:
-                        next_f = flight_objs[s_idx + 1]
-                        next_dep = next_f.get("Departure", {})
-                        try:
-                            arr_dt = datetime.datetime.strptime(
-                                f"{arr_info.get('date')} {dep_info.get('time')[:5]}", "%Y-%m-%d %H:%M"
-                            )
-                            next_dep_dt = datetime.datetime.strptime(
-                                f"{next_dep.get('date')} {next_dep.get('time')[:5]}", "%Y-%m-%d %H:%M"
-                            )
-                            layover_mins = max(0, int((next_dep_dt - arr_dt).total_seconds() / 60))
-                            h = layover_mins // 60
-                            m = layover_mins % 60
-                            layover_str = f"{h}h {m:02d}m" if h > 0 else f"{m}m"
-                        except Exception:
-                            layover_mins = 0
-                            layover_str = "Connection"
+                        next_dep = flight_objs[s_idx + 1].get("Departure", {})
+                        layover_mins, layover_str = _parse_iso_duration(details["connections"].get(seq) or "")
+                        if not layover_mins:
+                            try:
+                                arr_dt = datetime.datetime.strptime(
+                                    f"{arr_info.get('date')} {str(arr_info.get('time'))[:5]}", "%Y-%m-%d %H:%M"
+                                )
+                                next_dep_dt = datetime.datetime.strptime(
+                                    f"{next_dep.get('date')} {str(next_dep.get('time'))[:5]}", "%Y-%m-%d %H:%M"
+                                )
+                                layover_mins = int((next_dep_dt - arr_dt).total_seconds() / 60)
+                                h, m = divmod(layover_mins, 60)
+                                layover_str = f"{h}h {m:02d}m" if h > 0 else f"{m}m"
+                            except Exception:
+                                layover_mins, layover_str = None, None
+                            if layover_mins is not None and layover_mins < 0:
+                                layover_mins, layover_str = None, None
 
                         seg_dict["layover"] = layover_str
                         leg_layovers.append({
@@ -209,6 +316,8 @@ def format_catalog_search_response(travelport_response: Dict[str, Any]) -> Dict[
                 last_arr = leg_segments[-1]["arrival"]
                 stops_list = [seg["arrival"]["code"] for seg in leg_segments[:-1]]
 
+                # Journey time is door to door: flying time plus every connection.
+                total_journey_mins += sum(l["duration_minutes"] or 0 for l in leg_layovers)
                 h_total = total_journey_mins // 60
                 m_total = total_journey_mins % 60
                 overall_duration_str = f"{h_total}h {m_total:02d}m" if h_total > 0 else f"{m_total}m"
@@ -219,14 +328,10 @@ def format_catalog_search_response(travelport_response: Dict[str, Any]) -> Dict[
                     "departure": first_dep,
                     "arrival": last_arr,
                     "duration": overall_duration_str,
+                    "durationMinutes": total_journey_mins,
                     "stops": stops_list,
                     "baggage": baggage_summary,
-                    "amenities": {
-                        "wifi": False,
-                        "meal": True,
-                        "entertainment": True,
-                        "power": True
-                    },
+                    "cabinBaggage": cabin_baggage,
                     "segments": leg_segments,
                     "layovers": leg_layovers
                 }
@@ -250,6 +355,7 @@ def format_catalog_search_response(travelport_response: Dict[str, Any]) -> Dict[
                     "top_airline_name": top_airline_name,
                     "stops_list": stops_list,
                     "baggage_summary": baggage_summary,
+                    "details": details,
                     "is_ndc": is_ndc,
                     "leg": leg
                 })
@@ -337,13 +443,18 @@ def format_catalog_search_response(travelport_response: Dict[str, Any]) -> Dict[
                         "currency": currency,
                         "stops": i1["stops_list"],
                         "journeyDate": i1["leg"]["departure"].get("date", ""),
-                        "isRefundable": True,
-                        "baggageSummary": i1["baggage_summary"] or i2["baggage_summary"] or "20kg",
-                        "seatsRemaining": 9,
+                        "isRefundable": _merge_refundable(i1["details"]["refundable"], i2["details"]["refundable"]),
+                        "baggageSummary": i1["baggage_summary"] or i2["baggage_summary"],
+                        "cabinBaggage": i1["leg"]["cabinBaggage"] or i2["leg"]["cabinBaggage"],
+                        "seatsRemaining": None,
+                        "brand": i1["details"]["brand"],
+                        "fareBasis": i1["leg"]["segments"][0].get("fareBasis"),
+                        "penalties": i1["details"]["penalties"] + i2["details"]["penalties"],
+                        "ticketTimeLimit": i1["details"]["ticket_limit"] or i2["details"]["ticket_limit"],
                         "validatingCarrier": top_c,
                         "apiProvider": "Travelport",
                         "api_provider": "travelport",
-                        "pcc": "3Q3I",
+                        "pcc": None,  # set from the supplier config by tag_flight_with_supplier
                         "isNdc": is_ndc,
                         "is_ndc": is_ndc,
                         "fareType": "NDC" if is_ndc else "GDS",
@@ -401,13 +512,18 @@ def format_catalog_search_response(travelport_response: Dict[str, Any]) -> Dict[
                     "currency": currency,
                     "stops": i1["stops_list"],
                     "journeyDate": i1["leg"]["departure"].get("date", ""),
-                    "isRefundable": True,
-                    "baggageSummary": i1["baggage_summary"] or i2["baggage_summary"] or "20kg",
-                    "seatsRemaining": 9,
+                    "isRefundable": _merge_refundable(i1["details"]["refundable"], i2["details"]["refundable"]),
+                    "baggageSummary": i1["baggage_summary"] or i2["baggage_summary"],
+                    "cabinBaggage": i1["leg"]["cabinBaggage"] or i2["leg"]["cabinBaggage"],
+                    "seatsRemaining": None,
+                    "brand": i1["details"]["brand"],
+                    "fareBasis": i1["leg"]["segments"][0].get("fareBasis"),
+                    "penalties": i1["details"]["penalties"] + i2["details"]["penalties"],
+                    "ticketTimeLimit": i1["details"]["ticket_limit"] or i2["details"]["ticket_limit"],
                     "validatingCarrier": top_c,
                     "apiProvider": "Travelport",
                     "api_provider": "travelport",
-                    "pcc": "3Q3I",
+                    "pcc": None,  # set from the supplier config by tag_flight_with_supplier
                     "isNdc": is_ndc,
                     "is_ndc": is_ndc,
                     "fareType": "NDC" if is_ndc else "GDS",
@@ -453,13 +569,18 @@ def format_catalog_search_response(travelport_response: Dict[str, Any]) -> Dict[
                 "currency": currency,
                 "stops": it["stops_list"],
                 "journeyDate": it["leg"]["departure"].get("date", ""),
-                "isRefundable": True,
+                "isRefundable": it["details"]["refundable"],
                 "baggageSummary": it["baggage_summary"],
-                "seatsRemaining": 9,
+                "cabinBaggage": it["leg"]["cabinBaggage"],
+                "seatsRemaining": None,
+                "brand": it["details"]["brand"],
+                "fareBasis": it["leg"]["segments"][0].get("fareBasis"),
+                "penalties": it["details"]["penalties"],
+                "ticketTimeLimit": it["details"]["ticket_limit"],
                 "validatingCarrier": top_c,
                 "apiProvider": "Travelport",
                 "api_provider": "travelport",
-                "pcc": "3Q3I",
+                "pcc": None,  # set from the supplier config by tag_flight_with_supplier
                 "isNdc": it["is_ndc"],
                 "is_ndc": it["is_ndc"],
                 "fareType": "NDC" if it["is_ndc"] else "GDS",

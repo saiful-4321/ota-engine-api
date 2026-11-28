@@ -24,7 +24,7 @@ class AtBookingSegment(OtaDbBase):
     segment_sequence    = Column(Integer, nullable=True)        # Order within journey (new)
 
     # Flight identity
-    carrier_code        = Column(String(3), nullable=False, index=True)   # Primary carrier (marketing)
+    carrier_code        = Column("airline_code", String(3), nullable=False, index=True)   # Primary carrier (marketing)
     marketing_carrier   = Column(String(3), nullable=True)
     operating_carrier   = Column(String(3), nullable=True)
     flight_number       = Column(String(10), nullable=False)
@@ -34,8 +34,8 @@ class AtBookingSegment(OtaDbBase):
     destination         = Column(String(3), nullable=False, index=True)
 
     # Times
-    departure_at        = Column(TIMESTAMP, nullable=False, index=True)
-    arrival_at          = Column(TIMESTAMP, nullable=False)
+    departure_at        = Column("departure_datetime", TIMESTAMP, nullable=False, index=True)
+    arrival_at          = Column("arrival_datetime", TIMESTAMP, nullable=False)
 
     # Terminal / Aircraft
     terminal_departure  = Column(String(10), nullable=True)

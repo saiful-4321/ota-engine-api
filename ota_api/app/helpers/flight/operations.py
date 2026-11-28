@@ -5,16 +5,18 @@ Pricing, booking, post-booking and ancillary workflows behind the flight endpoin
 (issue, exchange/reissue, refund) re-checks the price with the supplier through the price guard
 before anything is submitted.
 
-Each function takes the validated request, the optional `?supplier=` value and (where the action
-is recorded) the acting user id, and returns the response body. Errors are raised and mapped to
-HTTP statuses by responses.handle_errors.
+Each function takes the validated request, the optional `?supplier=` value and the caller
+(access.Caller), and returns the response body. Every operation on an existing PNR first checks that
+the caller may act on that booking (access.authorize). Errors are raised and mapped to HTTP statuses
+by responses.handle_errors.
 """
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from app.helpers.common import write_log
+from app.helpers.flight.access import Caller, authorize, require_agency
 from app.helpers.flight.logger import (
-    get_booking_snapshot, log_booking, log_refund, log_ticket, log_ticket_status_change, to_bdt,
+    get_booking_snapshot, log_booking, log_refund, log_reissue, log_ticket, log_ticket_status_change, to_bdt,
 )
 from app.helpers.flight.price_guard import (
     assert_charge_confirmed, assert_refund_confirmed, consume_quote, load_quote, save_quote,
@@ -35,6 +37,23 @@ from app.utils.flight import (
 )
 
 
+def _booking(pnr: str, caller: Caller) -> Optional[Dict[str, Any]]:
+    """Our record of the PNR (None when unknown), after checking the caller may act on it."""
+    snapshot = get_booking_snapshot(pnr)
+    authorize(caller, snapshot, pnr)
+    return snapshot
+
+
+def _live_tickets(svc: Any, pnr: str, snapshot: Optional[Dict[str, Any]]) -> List[str]:
+    """
+    Issued tickets on the PNR: what the supplier reports now, plus what our records hold as issued
+    (covers a supplier listing that came back empty), minus tickets we recorded as voided/refunded/exchanged.
+    """
+    inactive = set((snapshot or {}).get("inactive_tickets") or [])
+    live = set(svc.issued_tickets(pnr)) | set((snapshot or {}).get("issued_tickets") or [])
+    return sorted(live - inactive)
+
+
 def _public_quote(quote: Dict[str, Any]) -> Dict[str, Any]:
     return {k: v for k, v in quote.items() if k not in ("context", "raw_response")}
 
@@ -51,7 +70,8 @@ def _client_total(price_info: Dict[str, Any]) -> Optional[float]:
 
 # ── Pricing ──────────────────────────────────────────────────────────────────
 
-def price_flight(request: FlightPricingRequest, query_supplier: Optional[str]) -> Dict[str, Any]:
+def price_flight(request: FlightPricingRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
+    require_agency(caller)
     svc = resolve_request_service(request, query_supplier)
     formatted = format_pricing_response(svc.integration_provider, svc.price_flight(request))
     if isinstance(formatted, dict):
@@ -96,14 +116,16 @@ def _verified_booking_price(svc: Any, request: FlightBookingRequest, response: D
     return price_check, log_request
 
 
-def book(request: FlightBookingRequest, query_supplier: Optional[str], user_id: Optional[str]) -> Dict[str, Any]:
+def book(request: FlightBookingRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
+    """Creates the PNR and records it as a booking of the caller's agency, made by the acting user."""
+    agency_id = require_agency(caller)
     svc = resolve_request_service(request, query_supplier)
     response = svc.create_pnr(request)
     formatted = format_pnr_response(svc.integration_provider, response)
 
     price_check, log_request = _verified_booking_price(svc, request, response)
-    record_saved = log_booking(request=log_request, response=response,
-                               supplier_code=svc.supplier_code, user_id=user_id)
+    record_saved = log_booking(request=log_request, response=response, supplier_code=svc.supplier_code,
+                               user_id=caller.user_id, agency_id=agency_id)
     if not record_saved:
         write_log(f"[Book] BOOKING NOT RECORDED in DB for supplier {svc.supplier_code}: {formatted}",
                   source="flight.operations.book", type="error")
@@ -121,28 +143,31 @@ def book(request: FlightBookingRequest, query_supplier: Optional[str], user_id: 
     return formatted
 
 
-def pnr_details(request: PNRDetailsRequest, query_supplier: Optional[str]) -> Dict[str, Any]:
-    svc = resolve_request_service(request, query_supplier, get_booking_snapshot(request.pnr))
+def pnr_details(request: PNRDetailsRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
+    svc = resolve_request_service(request, query_supplier, _booking(request.pnr, caller))
     return format_pnr_details_response(svc.integration_provider, svc.get_pnr_details(request))
 
 
-def cancel_pnr(request: CancelItineraryRequest, query_supplier: Optional[str], user_id: Optional[str]) -> Dict[str, Any]:
-    snapshot = get_booking_snapshot(request.pnr)
-    if snapshot and snapshot["issued_tickets"]:
+def cancel_pnr(request: CancelItineraryRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
+    snapshot = _booking(request.pnr, caller)
+    svc = resolve_request_service(request, query_supplier, snapshot)
+    # Checked live with the supplier, so a PNR missing from our records (or tickets issued outside
+    # this system) can never be cancelled with live tickets on it.
+    tickets = _live_tickets(svc, request.pnr, snapshot)
+    if tickets:
         raise ValueError(
-            f"PNR {request.pnr} has issued tickets {snapshot['issued_tickets']}. "
+            f"PNR {request.pnr} has issued tickets {tickets}. "
             f"Void (/ticket/void) or refund (/ticket/refund) them before cancelling."
         )
-    svc = resolve_request_service(request, query_supplier, snapshot)
     formatted = format_cancel_response(svc.integration_provider, svc.cancel_itinerary(request))
     if isinstance(formatted, dict) and formatted.get("status") == "success":
         log_ticket_status_change(request.pnr, [], "CANCELLED", "CANCEL",
-                                 user_id=user_id, booking_status="CANCELLED")
+                                 user_id=caller.user_id, booking_status="CANCELLED")
     return formatted
 
 
-def reprice_pnr(request: RepricePNRRequest, query_supplier: Optional[str]) -> Dict[str, Any]:
-    snapshot = get_booking_snapshot(request.pnr)
+def reprice_pnr(request: RepricePNRRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
+    snapshot = _booking(request.pnr, caller)
     svc = resolve_request_service(request, query_supplier, snapshot)
     result = svc.reprice_pnr(
         pnr=request.pnr,
@@ -156,8 +181,8 @@ def reprice_pnr(request: RepricePNRRequest, query_supplier: Optional[str]) -> Di
     }
 
 
-def queue_pnr(request: QueueRequest, query_supplier: Optional[str]) -> Dict[str, Any]:
-    svc = resolve_request_service(request, query_supplier, get_booking_snapshot(request.pnr))
+def queue_pnr(request: QueueRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
+    svc = resolve_request_service(request, query_supplier, _booking(request.pnr, caller))
     return svc.place_in_queue(request)
 
 
@@ -178,9 +203,18 @@ def _guard_issue_price(svc: Any, request: TicketingRequest, snapshot: Optional[D
         assert_charge_confirmed(quote["amount"], quote["currency"], None, quote_extra=public_quote)
 
 
-def issue_ticket(request: TicketingRequest, query_supplier: Optional[str], user_id: Optional[str]) -> Dict[str, Any]:
-    snapshot = get_booking_snapshot(request.pnr)
+def issue_ticket(request: TicketingRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
+    user_id = caller.user_id
+    snapshot = _booking(request.pnr, caller)
     svc = resolve_request_service(request, query_supplier, snapshot)
+
+    # 0. Never ticket twice: a retried or double-clicked request would issue (and charge) duplicate tickets
+    already = _live_tickets(svc, request.pnr, snapshot)
+    if already:
+        raise ValueError(
+            f"PNR {request.pnr} already has issued tickets {already} — nothing was issued. "
+            f"Retrieve the PNR (/pnr/details) to check them; void them first if they must be re-issued."
+        )
 
     # 1. Live re-check of the fare, 2. price guard
     quote = svc.quote_issue(
@@ -209,8 +243,9 @@ def issue_ticket(request: TicketingRequest, query_supplier: Optional[str], user_
     return formatted
 
 
-def void_ticket(request: VoidTicketRequest, query_supplier: Optional[str], user_id: Optional[str]) -> Dict[str, Any]:
-    snapshot = get_booking_snapshot(request.pnr)
+def void_ticket(request: VoidTicketRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
+    user_id = caller.user_id
+    snapshot = _booking(request.pnr, caller)
     svc = resolve_request_service(request, query_supplier, snapshot)
     response = svc.void_ticket(request)
 
@@ -218,19 +253,45 @@ def void_ticket(request: VoidTicketRequest, query_supplier: Optional[str], user_
     if errors:
         return {"status": "error", "message": "Void failed", "errors": errors}
 
-    remaining = [t for t in (snapshot or {}).get("issued_tickets", []) if t != request.ticket_number]
-    record_saved = log_ticket_status_change(
+    body: Dict[str, Any] = {"status": "success", "message": f"Ticket {request.ticket_number} voided",
+                            "supplier_response": response, "itinerary_cancelled": False}
+    try:
+        remaining: Optional[List[str]] = [t for t in _live_tickets(svc, request.pnr, snapshot) if t != request.ticket_number]
+    except Exception as exc:
+        # The void itself succeeded — only the follow-up check failed; never cancel without knowing
+        remaining = None
+        write_log(f"[Void] Could not list tickets on {request.pnr} after voiding: {exc}",
+                  source="flight.operations.void_ticket", type="warning")
+
+    body["record_saved"] = log_ticket_status_change(
         request.pnr, [request.ticket_number], "VOIDED", "VOID",
-        user_id=user_id, booking_status=None if remaining else "VOIDED",
+        user_id=user_id, booking_status="VOIDED" if remaining == [] else None,
     )
-    return {"status": "success", "message": f"Ticket {request.ticket_number} voided",
-            "record_saved": record_saved, "supplier_response": response}
+    body["remaining_tickets"] = remaining
+
+    # A voided PNR still holds its seats: release them, or the airline charges a no-show (ADM)
+    if remaining == [] and request.cancel_itinerary:
+        try:
+            cancelled = format_cancel_response(
+                svc.integration_provider, svc.cancel_itinerary(CancelItineraryRequest(pnr=request.pnr)))
+            if isinstance(cancelled, dict) and cancelled.get("status") == "success":
+                body["itinerary_cancelled"] = True
+                body["message"] += "; flights cancelled"
+                log_ticket_status_change(request.pnr, [], "CANCELLED", "CANCEL", user_id=user_id,
+                                         booking_status="CANCELLED", details={"after": "VOID"})
+            else:
+                body["warning"] = f"Ticket voided but the flights could not be cancelled: {cancelled}. Cancel the PNR (/pnr/cancel)."
+        except Exception as exc:
+            body["warning"] = f"Ticket voided but the flights could not be cancelled: {exc}. Cancel the PNR (/pnr/cancel)."
+    elif remaining is None:
+        body["warning"] = "Ticket voided. The flights were left booked because the remaining tickets could not be checked."
+    return body
 
 
 # ── Exchange (reissue) ───────────────────────────────────────────────────────
 
-def quote_exchange(request: ExchangeQuoteRequest, query_supplier: Optional[str]) -> Dict[str, Any]:
-    snapshot = get_booking_snapshot(request.pnr)
+def quote_exchange(request: ExchangeQuoteRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
+    snapshot = _booking(request.pnr, caller)
     svc = resolve_request_service(request, query_supplier, snapshot)
     passenger_types = request.passenger_types or (snapshot or {}).get("passenger_types")
     quote = svc.quote_exchange(request, passenger_types)
@@ -246,7 +307,9 @@ def quote_exchange(request: ExchangeQuoteRequest, query_supplier: Optional[str])
     return format_exchange_response(quote, quote_id=quote_id)
 
 
-def exchange_ticket(request: ExchangeTicketRequest, user_id: Optional[str]) -> Dict[str, Any]:
+def exchange_ticket(request: ExchangeTicketRequest, caller: Caller) -> Dict[str, Any]:
+    user_id = caller.user_id
+    snapshot = _booking(request.pnr, caller)
     saved = load_quote(request.quote_id, "exchange", request.pnr)
     if saved["original_ticket_number"] != request.original_ticket_number:
         raise ValueError("Quote was issued for a different ticket")
@@ -294,25 +357,47 @@ def exchange_ticket(request: ExchangeTicketRequest, user_id: Optional[str]) -> D
         raise
     consume_quote(request.quote_id)
 
-    new_tickets = [t.get("TicketNumber") for t in response.get("TicketDetails", []) if isinstance(t, dict)]
-    log_ticket_status_change(
-        request.pnr, [request.original_ticket_number], "EXCHANGED", "REISSUE",
-        details={"new_tickets": new_tickets, "amount_collected": live["amount"], "currency": live["currency"],
-                 "pqr_number": response.get("pqr_number")},
-        user_id=user_id,
+    # The supplier says which tickets the exchange replaced (Travelport: every traveller on the reservation)
+    exchanged = response.get("exchanged_tickets") or [request.original_ticket_number]
+    known = (snapshot or {}).get("issued_tickets")
+    if known:
+        exchanged = [t for t in exchanged if t in known] or [request.original_ticket_number]
+    record_saved = log_reissue(
+        request.pnr, exchanged,
+        [t for t in response.get("TicketDetails", []) if isinstance(t, dict)],
+        saved["new_flight_segments"], live["amount"], live["currency"],
+        supplier_reference=response.get("pqr_number"), user_id=user_id,
     )
-    return format_exchange_response(live, response)
+    if not record_saved:
+        write_log(f"[Exchange] REISSUE NOT RECORDED in DB for PNR {request.pnr}: {response.get('TicketDetails')}",
+                  source="flight.operations.exchange_ticket", type="error")
+    formatted = format_exchange_response(live, response)
+    formatted["exchange"]["exchanged_tickets"] = exchanged
+    formatted["record_saved"] = record_saved
+    return formatted
 
 
 # ── Refund ───────────────────────────────────────────────────────────────────
 
-def quote_refund(request: RefundQuoteRequest, query_supplier: Optional[str]) -> Dict[str, Any]:
-    svc = resolve_request_service(request, query_supplier, get_booking_snapshot(request.pnr))
+def quote_refund(request: RefundQuoteRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
+    svc = resolve_request_service(request, query_supplier, _booking(request.pnr, caller))
     return format_refund_response(svc.quote_refund(request))
 
 
-def refund_ticket(request: RefundTicketRequest, query_supplier: Optional[str], user_id: Optional[str]) -> Dict[str, Any]:
-    svc = resolve_request_service(request, query_supplier, get_booking_snapshot(request.pnr))
+def refund_ticket(request: RefundTicketRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
+    user_id = caller.user_id
+    snapshot = _booking(request.pnr, caller)
+    svc = resolve_request_service(request, query_supplier, snapshot)
+
+    # Sabre refunds by ticket number alone — make sure every ticket really belongs to this PNR
+    # (our records first, then the supplier's live list for tickets issued outside this system)
+    known = set((snapshot or {}).get("issued_tickets") or []) | set((snapshot or {}).get("inactive_tickets") or [])
+    foreign = [t for t in request.ticket_numbers if t not in known]
+    if foreign:
+        on_pnr = set(svc.issued_tickets(request.pnr))
+        foreign = [t for t in foreign if t not in on_pnr]
+        if foreign:
+            raise ValueError(f"Tickets {foreign} are not live tickets on PNR {request.pnr}")
 
     # 1. Live re-quote
     live = svc.quote_refund(request)
@@ -339,25 +424,30 @@ def refund_ticket(request: RefundTicketRequest, query_supplier: Optional[str], u
 # Seat map, baggage and fare rules come back in one shape for every supplier
 # (see app/utils/flight/seat_maps.py, baggage.py, fare_rules.py).
 
-def _booking_service(request: Any, query_supplier: Optional[str]) -> Any:
-    """The supplier that made the booking when the request names a PNR, else the request / query supplier."""
+def _booking_service(request: Any, query_supplier: Optional[str], caller: Caller) -> Any:
+    """
+    The supplier that made the booking when the request names a PNR (caller checked), else the request /
+    query supplier — pre-booking data, so the caller must act as an active agency.
+    """
     pnr = getattr(request, "pnr", None)
-    return resolve_request_service(request, query_supplier, get_booking_snapshot(pnr) if pnr else None)
+    if not pnr:
+        require_agency(caller)
+    return resolve_request_service(request, query_supplier, _booking(pnr, caller) if pnr else None)
 
 
-def seat_map(request: SeatMapRequest, query_supplier: Optional[str]) -> Dict[str, Any]:
-    svc = _booking_service(request, query_supplier)
+def seat_map(request: SeatMapRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
+    svc = _booking_service(request, query_supplier, caller)
     body = format_seat_map_response(svc.integration_provider, svc.get_seat_maps(request))
     return {**body, "supplier_code": svc.supplier_code}
 
 
-def baggage_allowance(request: BaggageAllowanceRequest, query_supplier: Optional[str]) -> Dict[str, Any]:
-    svc = _booking_service(request, query_supplier)
+def baggage_allowance(request: BaggageAllowanceRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
+    svc = _booking_service(request, query_supplier, caller)
     body = format_baggage_response(svc.integration_provider, svc.get_baggage_allowance(request))
     return {**body, "pnr": request.pnr, "supplier_code": svc.supplier_code}
 
 
-def fare_rules(request: FareRulesRequest, query_supplier: Optional[str]) -> Dict[str, Any]:
-    svc = _booking_service(request, query_supplier)
+def fare_rules(request: FareRulesRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
+    svc = _booking_service(request, query_supplier, caller)
     body = format_fare_rules_response(svc.integration_provider, svc.get_fare_rules(request))
     return {**body, "source": "booking" if request.pnr else "offer", "pnr": request.pnr, "supplier_code": svc.supplier_code}

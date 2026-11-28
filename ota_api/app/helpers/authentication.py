@@ -188,6 +188,7 @@ def authenticate_user(username: str, password: str, user: UserModel | None = Non
             UserRoleEnum.ADMINISTRATOR.value,
             UserRoleEnum.IT.value,
             UserRoleEnum.EXEC.value,
+            UserRoleEnum.SYSTEM.value,
         }
 
         if user.users_roles not in allowed_roles:

@@ -13,8 +13,9 @@ from typing import Any, Dict, List, Optional
 from fastapi import BackgroundTasks, Request
 
 from app.helpers.common import write_log
-from app.utils.request_utils import get_client_ip, get_optional_user_id
+from app.utils.request_utils import get_client_ip
 from app.utils.flight.errors import SupplierError
+from app.helpers.flight.access import Caller, require_agency
 from app.helpers.flight.logger import log_search_request
 from app.helpers.flight.registry import (
     ALL_SUPPLIERS, DEFAULT_SUPPLIER, get_active_flight_suppliers, is_provider_key, resolve_supplier,
@@ -99,9 +100,30 @@ def _search_one(svc: Any, request: FlightSearchRequest) -> Dict[str, Any]:
     formatted = format_search_response(svc.integration_provider, raw)
     if not isinstance(formatted, dict):
         raise SupplierError(f"Unexpected search response from {svc.supplier_code}")
+    is_sabre = str(svc.integration_provider or "").lower() == "sabre"
     for flight in formatted.get("flights") or []:
         tag_flight_with_supplier(flight, svc.config)
+        if is_sabre:
+            # Sabre numbers itineraries 1, 2, 3… per response, so ids repeat across suppliers and cabins.
+            # Sabre never reads this id back (pricing and booking use the segments), so make it unique.
+            flight["id"] = f"{svc.supplier_code}-{request.cabin_class}-{flight.get('id', '')}"
     return formatted
+
+
+# "Any class" on Sabre: BFM prices one cabin per request, so each cabin is searched in parallel and merged.
+# Travelport takes several cabins in one request (travelport_service), so it stays a single call.
+ANY_CABIN_SEARCH = ("Y", "S", "C", "F")
+
+
+def _search_tasks(suppliers: Dict[str, Any], request: FlightSearchRequest) -> Dict[str, tuple]:
+    tasks: Dict[str, tuple] = {}
+    for code, svc in suppliers.items():
+        if request.cabin_class == "ALL" and str(svc.integration_provider or "").lower() == "sabre":
+            for cabin in ANY_CABIN_SEARCH:
+                tasks[f"{code}:{cabin}"] = (svc, request.copy(update={"cabin_class": cabin}))
+        else:
+            tasks[code] = (svc, request)
+    return tasks
 
 
 def _collect_search_results(futures: Dict[str, Any], not_done: set):
@@ -146,7 +168,8 @@ def _suppliers_for_search(supplier: str) -> Dict[str, Any]:
 def _fan_out(request: FlightSearchRequest, supplier: str) -> Dict[str, Any]:
     suppliers = _suppliers_for_search(supplier)
     t_start = time.monotonic()
-    futures = {code: _search_pool.submit(_search_one, svc, request) for code, svc in suppliers.items()}
+    tasks = _search_tasks(suppliers, request)
+    futures = {key: _search_pool.submit(_search_one, svc, req) for key, (svc, req) in tasks.items()}
     _, not_done = wait(futures.values(), timeout=SEARCH_TIMEOUT_SECONDS)
     supplier_ms = int((time.monotonic() - t_start) * 1000)
 
@@ -167,7 +190,9 @@ def _fan_out(request: FlightSearchRequest, supplier: str) -> Dict[str, Any]:
         "metadata": {
             "total_results":             len(merged_flights),
             "suppliers_queried":         list(suppliers.keys()),
-            "suppliers_succeeded":       [c for c in suppliers if c not in errors_by_supplier],
+            # A supplier succeeded when at least one of its searches (one per cabin for "Any class") did.
+            "suppliers_succeeded":       [c for c in suppliers
+                                          if any(k == c or k.startswith(f"{c}:") for k in futures if k not in errors_by_supplier)],
             "suppliers_failed":          errors_by_supplier,
             "per_supplier":              supplier_metadata,
             "supplier_response_time_ms": supplier_ms,
@@ -182,8 +207,13 @@ def run_flight_search(
     http_request: Request,
     background_tasks: BackgroundTasks,
     supplier: str,
+    caller: Caller,
 ):
-    """Runs the search and schedules the search log. Returns the response body or a JSON error response."""
+    """
+    Runs the search and schedules the search log. Returns the response body or a JSON error response.
+    The caller must act as an active agency.
+    """
+    require_agency(caller)
     search_id  = str(uuid.uuid4())
     t_start    = time.monotonic()
     client_meta = {
@@ -192,7 +222,7 @@ def run_flight_search(
     }
     log_kwargs = {
         "request": request,
-        "user_id": get_optional_user_id(http_request),
+        "user_id": caller.user_id,
         "session_id": http_request.headers.get("x-session-id"),
         "search_id": search_id,
     }

@@ -46,3 +46,10 @@ class TravelportEndpoints:
     # Void
     VOID_SINGLE = "/air/ticket/tickets/updatestatus/{id}"
     VOID_BATCH = "/documents/void"
+
+    # Booking changes on a post-commit workbench (then WORKBENCH_COMMIT).
+    # NOT yet verified against a Travelport sandbox — confirm these paths on the first test run.
+    WORKBENCH_TRAVELER = "/air/book/traveler/reservationworkbench/{id}/travelers/{traveler_id}"            # PUT
+    WORKBENCH_REMARK = "/air/book/remarks/reservationworkbench/{id}/reservationcomments/{comment_id}"     # DELETE
+    WORKBENCH_OFFER_PRODUCT = "/air/book/airoffer/reservationworkbench/{id}/offers/{offer_id}/products/{product_id}"  # DELETE
+    RESERVATION_DIVIDE = "/air/book/reservation/reservations/{locator}/divide"                          # POST

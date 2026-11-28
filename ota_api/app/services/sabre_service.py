@@ -1,3 +1,4 @@
+import copy
 import json
 import re
 import requests
@@ -12,6 +13,7 @@ from app.utils.flight.errors import (
     SupplierError, PriceChangedError, PartialExchangeError, OperationNotSupportedError,
 )
 from app.helpers.common import write_log
+from app.utils.flight.pnr_changes import match_ssrs
 import datetime
 from app.services.sabre_endpoints import SabreEndpoints
 from typing import Optional, Dict, Any
@@ -66,6 +68,21 @@ def _is_valid_airline_code(code: Any) -> bool:
     if c.isdigit():
         return False
     return bool(re.match(r"^([A-Z0-9]{2}|[A-Z]{3})$", c))
+
+
+def _add_bfm_fare_details(rq: Dict[str, Any]) -> None:
+    """
+    Ask BFM for what an agent needs on the results page; without these Sabre leaves them out:
+      • Baggage          → checked + carry-on allowance per segment (baggageAllowanceDescs)
+      • VoluntaryChanges → change / refund penalties per fare (penaltiesInfo)
+      • SingleBrandedFare → the fare family name of each priced fare (fareComponentDescs[].brand)
+    """
+    prefs = rq.setdefault("TravelPreferences", {})
+    prefs["Baggage"] = {"RequestType": "A", "Description": True, "CarryOnInfo": True}
+    # VoluntaryChanges sits directly under TravelPreferences; BFM v5 rejects it inside TPA_Extensions.
+    prefs["VoluntaryChanges"] = {"Match": "Info"}
+    price_req = rq["TravelerInfoSummary"].setdefault("PriceRequestInformation", {})
+    price_req.setdefault("TPA_Extensions", {})["BrandedFareIndicators"] = {"SingleBrandedFare": True}
 
 
 def _parse_sabre_segment(segment: Dict[str, Any]) -> Dict[str, Any]:
@@ -475,6 +492,20 @@ def _validating_carrier_qualifier(carrier: Optional[str]) -> dict:
     return {"FlightQualifiers": {"VendorPrefs": {"Airline": {"Code": code}}}}
 
 
+def _is_issued_ticket(ticket: dict) -> bool:
+    """A getBooking flightTickets entry that is still a live, issued e-ticket (not voided / refunded / exchanged)."""
+    return str(ticket.get("ticketStatusCode") or "").upper() in ("TE", "TKT", "E") or \
+        str(ticket.get("ticketStatusName") or "").lower() == "issued"
+
+
+def _open_items(ticket: dict) -> set:
+    """Booking item ids of the ticket's coupons that are still open for travel."""
+    return {
+        str(c.get("itemId")) for c in _as_list(ticket.get("flightCoupons"))
+        if str(c.get("couponStatusCode") or "I").upper() in ("I", "O", "A")
+    }
+
+
 def _sabre_ptc(ptc: Optional[str]) -> str:
     ptc = str(ptc or "ADT").upper()
     return "CNN" if ptc == "CHD" else ptc
@@ -660,7 +691,17 @@ class SabreFlightService(SabreBaseService):
         if search_params.infants > 0:
             ptq.append({"Code": "INF", "Quantity": search_params.infants})
 
-        return self._post(SabreEndpoints.BARGAIN_FINDER_MAX, payload, "Flight search", timeout=60)
+        plain_payload = copy.deepcopy(payload)
+        _add_bfm_fare_details(rq)
+        try:
+            return self._post(SabreEndpoints.BARGAIN_FINDER_MAX, payload, "Flight search", timeout=60)
+        except SupplierError as e:
+            # A PCC without these BFM options answers 400; search without them rather than fail.
+            if "HTTP 400" not in str(e):
+                raise
+            write_log(f"BFM rejected fare-detail options, retrying without them: {e}",
+                      source="sabre_service", type="warning")
+            return self._post(SabreEndpoints.BARGAIN_FINDER_MAX, plain_payload, "Flight search", timeout=60)
 
     def price_flight(self, pricing_params: FlightPricingRequest) -> dict:
         """
@@ -987,6 +1028,12 @@ class SabreFlightService(SabreBaseService):
     def get_pnr_details(self, details_params: PNRDetailsRequest) -> dict:
         return self._post(SabreEndpoints.GET_PNR_DETAILS, {"confirmationId": details_params.pnr}, "PNR retrieval")
 
+    def issued_tickets(self, pnr: str) -> list:
+        """Numbers of the live (issued, not voided/refunded/exchanged) e-tickets on the PNR, read from Sabre."""
+        booking = self.get_pnr_details(PNRDetailsRequest(pnr=pnr))
+        return [str(t["number"]) for t in _as_list(booking.get("flightTickets"))
+                if isinstance(t, dict) and t.get("number") and _is_issued_ticket(t)]
+
     def cancel_itinerary(self, cancel_params: CancelItineraryRequest) -> dict:
         payload = {
             "confirmationId": cancel_params.pnr,
@@ -1012,22 +1059,31 @@ class SabreFlightService(SabreBaseService):
     def _exchange_context(self, pnr: str, ticket_number: str) -> dict:
         """Segments covered by the ticket (by PNR segment number) and the ticket holder's name number."""
         booking = self._post(SabreEndpoints.GET_PNR_DETAILS, {"confirmationId": pnr}, "PNR retrieval")
-        ticket = next((t for t in _as_list(booking.get("flightTickets")) if t.get("number") == ticket_number), None)
+        all_tickets = [t for t in _as_list(booking.get("flightTickets")) if isinstance(t, dict)]
+        ticket = next((t for t in all_tickets if t.get("number") == ticket_number), None)
         if not ticket:
             raise ValueError(f"Ticket {ticket_number} is not on PNR {pnr}")
-        if str(ticket.get("ticketStatusCode") or "").upper() not in ("TE", "TKT", "E") and \
-                str(ticket.get("ticketStatusName") or "").lower() != "issued":
+        if not _is_issued_ticket(ticket):
             raise ValueError(f"Ticket {ticket_number} is {ticket.get('ticketStatusName')} — only an issued ticket can be exchanged")
 
         flights = [f for f in _as_list(booking.get("flights")) if isinstance(f, dict)]
         flights.sort(key=lambda f: (str(f.get("departureDate")), str(f.get("departureTime"))))
-        open_items = {
-            str(c.get("itemId")) for c in _as_list(ticket.get("flightCoupons"))
-            if str(c.get("couponStatusCode") or "I").upper() in ("I", "O", "A")
-        }
+        open_items = _open_items(ticket)
         segments = [i + 1 for i, f in enumerate(flights) if str(f.get("itemId")) in open_items]
         if not segments:
             raise ValueError(f"Ticket {ticket_number} has no open coupons left to exchange")
+
+        # The exchange cancels these segments for the whole PNR and rebooks them for every seated
+        # passenger, but only this ticket is repriced and reissued. Any other live ticket on the same
+        # flights (another passenger, or a lap infant) would be left pointing at cancelled segments.
+        sharing = [t.get("number") for t in all_tickets
+                   if t.get("number") != ticket_number and _is_issued_ticket(t) and _open_items(t) & open_items]
+        if sharing:
+            raise ValueError(
+                f"Tickets {', '.join(sharing)} on PNR {pnr} use the same flights as {ticket_number}. Exchanging one "
+                f"passenger alone would cancel those flights for everyone and leave the other tickets invalid, so "
+                f"nothing was changed. Split the PNR first, or exchange the booking in Sabre Red."
+            )
 
         traveler_index = ticket.get("travelerIndex")
         travelers = [t for t in _as_list(booking.get("travelers")) if isinstance(t, dict)]
@@ -1205,7 +1261,8 @@ class SabreFlightService(SabreBaseService):
             {"TicketNumber": str(t.get("DocumentNumber") or t.get("TicketNumber"))}
             for t in _as_list(rs.get("Summary")) if isinstance(t, dict) and (t.get("DocumentNumber") or t.get("TicketNumber"))
         ]
-        return {"status": "Success", "pnr": params.pnr, "pqr_number": pqr, "TicketDetails": tickets, "raw_response": res}
+        return {"status": "Success", "pnr": params.pnr, "pqr_number": pqr, "TicketDetails": tickets,
+                "exchanged_tickets": [params.original_ticket_number], "raw_response": res}
 
     def quote_refund(self, params: RefundQuoteRequest) -> dict:
         """
@@ -1313,6 +1370,181 @@ class SabreFlightService(SabreBaseService):
             }
         }
         return self._post(SabreEndpoints.QUEUE_PLACE, payload, "Queue placement")
+
+    # ── Booking changes (PNR kept, no reissue) ───────────────────────────────
+
+    def pnr_view(self, pnr: str) -> dict:
+        """
+        The PNR in the supplier-neutral shape the change workflows use. Passengers and segments are
+        numbered 1..n in PNR order (segments by departure), which is how the API addresses them.
+        """
+        booking = self.get_pnr_details(PNRDetailsRequest(pnr=pnr))
+        data = booking.get("trip", booking)
+        travelers = [t for t in _as_list(data.get("travelers")) if isinstance(t, dict)]
+        flights = sorted((f for f in _as_list(data.get("flights")) if isinstance(f, dict)),
+                         key=lambda f: (str(f.get("departureDate")), str(f.get("departureTime"))))
+        passengers = []
+        for i, t in enumerate(travelers):
+            assoc = t.get("nameAssociationId") or i + 1
+            passengers.append({
+                "number": i + 1, "ref": t, "name_number": f"{assoc}.1", "index": t.get("travelerIndex") or i + 1,
+                "type": _sabre_ptc(t.get("passengerCode") or t.get("type")),
+                "first_name": t.get("givenName"), "last_name": t.get("surname"),
+                "dob": t.get("birthDate"), "gender": str(t.get("gender") or "")[:1].upper() or None,
+            })
+        segments = [{
+            "number": i + 1, "ref": f.get("itemId"),
+            "origin": f.get("fromAirportCode"), "destination": f.get("toAirportCode"),
+            "date": f.get("departureDate"), "carrier": f.get("airlineCode"),
+            "flight_number": str(f.get("flightNumber") or ""), "status": f.get("flightStatusCode"),
+        } for i, f in enumerate(flights)]
+        ssrs = [{
+            "code": str(s.get("code") or "").upper(), "text": s.get("message"),
+            "passengers": [int(x) for x in _as_list(s.get("travelerIndices")) if str(x).isdigit()], "ref": s,
+        } for s in _as_list(data.get("specialServices")) if isinstance(s, dict)]
+        return {
+            "pnr": pnr, "passengers": passengers, "segments": segments, "ssrs": ssrs,
+            "issued_tickets": [str(t["number"]) for t in _as_list(data.get("flightTickets"))
+                               if isinstance(t, dict) and t.get("number") and _is_issued_ticket(t)],
+            "signature": data.get("bookingSignature"), "raw": booking,
+        }
+
+    def _update_pnr(self, pnr: str, body: dict, action: str) -> dict:
+        """UpdatePassengerNameRecordRQ with the given sections, ended (committed) in one call."""
+        payload = {"UpdatePassengerNameRecordRQ": {
+            "version": "1.1.0",
+            "Itinerary": {"id": pnr},
+            **body,
+            "PostProcessing": {"EndTransaction": {"Source": {"ReceivedFrom": f"{self.pcc} API"}}},
+        }}
+        res = self._post(SabreEndpoints.UPDATE_PNR, payload, action, timeout=60, unknown_outcome_on_timeout=True)
+        rs = res.get("UpdatePassengerNameRecordRS", {})
+        app = rs.get("ApplicationResults") or {}
+        if app.get("status") != "Complete":
+            raise SupplierError(f"{action} failed for {pnr}: {' | '.join(_sabre_messages(app)) or 'no details'}"
+                                f" | Details: {json.dumps(res)}")
+        return {"status": "success", "warnings": _sabre_messages(app), "raw_response": res}
+
+    def _modify_booking(self, view: dict, before: dict, after: dict, action: str) -> dict:
+        """Booking Management modifyBooking: Sabre applies the difference between `before` and `after`."""
+        if not view.get("signature"):
+            raise SupplierError(f"{action}: Sabre returned no booking signature for {view['pnr']}; cannot modify it")
+        payload = {"confirmationId": view["pnr"], "bookingSignature": view["signature"],
+                   "retrieveBooking": False, "before": before, "after": after}
+        res = self._post(SabreEndpoints.MODIFY_BOOKING, payload, action, timeout=60, unknown_outcome_on_timeout=True)
+        errors = [e for e in _as_list(res.get("errors")) if isinstance(e, dict)
+                  and str(e.get("type") or e.get("category") or "ERROR").upper() not in ("WARNING", "INFO", "INFORMATION")]
+        if errors:
+            text = "; ".join(str(e.get("description") or e.get("message") or e) for e in errors)
+            raise SupplierError(f"{action} failed for {view['pnr']}: {text} | Details: {json.dumps(res)}")
+        return {"status": "success", "raw_response": res}
+
+    def update_passengers(self, pnr: str, changes: list, view: dict, passengers: Dict[int, dict]) -> dict:
+        """
+        Passport (DOCS), frequent flyer, email / phone (PNR contact + CTCE / CTCM for the airline) through
+        Update PNR; name corrections through modifyBooking. `passengers` holds the stored details (DOB,
+        gender) of each passenger number, used when the GDS view lacks them.
+        """
+        docs, services, loyalty, emails, phones, renames = [], [], [], [], [], []
+        for ch in changes:
+            pax = next(p for p in view["passengers"] if p["number"] == ch.passenger)
+            stored = passengers.get(ch.passenger) or {}
+            nn = pax["name_number"]
+            if ch.document:
+                gender = (pax.get("gender") or stored.get("gender") or "M")[:1].upper()
+                if pax["type"] == "INF":
+                    gender += "I"
+                dob = pax.get("dob") or stored.get("dob")
+                if not dob:
+                    raise ValueError(f"Passenger {ch.passenger} has no date of birth on record — required for the passport (DOCS)")
+                person = {"NameNumber": nn, "GivenName": (pax.get("first_name") or stored.get("first_name") or "").upper(),
+                          "Surname": (pax.get("last_name") or stored.get("last_name") or "").upper(),
+                          "DateOfBirth": str(dob)[:10], "Gender": gender}
+                docs.append({"PersonName": person, "Document": {
+                    "Number": ch.document.number, "IssueCountry": ch.document.issue_country,
+                    "NationalityCountry": ch.document.nationality or ch.document.issue_country,
+                    "ExpirationDate": ch.document.expiry, "Type": "P"}})
+            if ch.frequent_flyer:
+                loyalty.append({"MembershipID": ch.frequent_flyer.number, "NameNumber": nn,
+                                "ProgramID": ch.frequent_flyer.airline, "TravelingCarrierCode": ch.frequent_flyer.airline})
+            if ch.email:
+                emails.append({"Address": ch.email, "NameNumber": nn, "Type": "TO"})
+                services.append({"SSR_Code": "CTCE", "PersonName": {"NameNumber": nn}, "SegmentNumber": "A",
+                                 "Text": ch.email.upper().replace("@", "//").replace("_", "..")})
+            if ch.phone:
+                phones.append({"Phone": ch.phone, "PhoneUseType": "M", "NameNumber": nn})
+                services.append({"SSR_Code": "CTCM", "PersonName": {"NameNumber": nn}, "SegmentNumber": "A",
+                                 "Text": ch.phone.lstrip("+")})
+            if ch.name:
+                renames.append((pax, ch.name))
+
+        results = []
+        body: dict = {}
+        info: dict = {}
+        if docs:
+            info["AdvancePassenger"] = docs
+        if services:
+            info["Service"] = services
+        if info:
+            body["SpecialReqDetails"] = {"SpecialService": {"SpecialServiceInfo": info}}
+        customer: dict = {}
+        if loyalty:
+            customer["CustLoyalty"] = loyalty
+        if emails:
+            customer["Email"] = emails
+        if phones:
+            customer["ContactNumbers"] = {"ContactNumber": phones}
+        if customer:
+            body["TravelItineraryAddInfo"] = {"CustomerInfo": customer}
+        if body:
+            results.append(self._update_pnr(pnr, body, "Passenger update"))
+
+        if renames:
+            before = [p["ref"] for p, _ in renames]
+            after = [{**p["ref"], "givenName": n.first_name, "surname": n.last_name} for p, n in renames]
+            results.append(self._modify_booking(self.pnr_view(pnr) if results else view,
+                                                {"travelers": before}, {"travelers": after}, "Name correction"))
+        return {"status": "success", "warnings": [w for r in results for w in r.get("warnings", [])],
+                "raw_response": [r["raw_response"] for r in results]}
+
+    def add_ssrs(self, pnr: str, services: list, view: dict) -> dict:
+        """Free SSRs (meal, wheelchair, UMNR …) through Update PNR — one per passenger and segment."""
+        out = []
+        by_number = {p["number"]: p for p in view["passengers"]}
+        for s in services:
+            base = {"SSR_Code": s.code, "PersonName": {"NameNumber": by_number[s.passenger]["name_number"]}}
+            if s.text:
+                base["Text"] = s.text
+            for seg in (s.segments or ["A"]):
+                out.append({**base, "SegmentNumber": str(seg)})
+        return self._update_pnr(pnr, {"SpecialReqDetails": {"SpecialService": {"SpecialServiceInfo": {"Service": out}}}},
+                                "Add SSR")
+
+    def remove_ssrs(self, pnr: str, services: list, view: dict) -> dict:
+        """Deletes the matching SSRs with modifyBooking (before = the SSRs, after = without them)."""
+        matched = match_ssrs(view, services)
+        before = [m["ref"] for m in matched]
+        keep = [s["ref"] for s in view["ssrs"] if s not in matched]
+        return self._modify_booking(view, {"specialServices": before + keep}, {"specialServices": keep}, "Remove SSR")
+
+    def cancel_segments(self, pnr: str, segments: list, view: dict) -> dict:
+        """cancelBooking for the listed flights only (by booking item id)."""
+        refs = [s["ref"] for s in view["segments"] if s["number"] in segments]
+        res = self._post(SabreEndpoints.CANCEL_ITINERARY,
+                         {"confirmationId": pnr, "retrieveBooking": False, "flights": [{"itemId": r} for r in refs]},
+                         "Segment cancellation", unknown_outcome_on_timeout=True)
+        errors = [e for e in _as_list(res.get("errors")) if isinstance(e, dict)
+                  and str(e.get("type") or e.get("category") or "ERROR").upper() not in ("WARNING", "INFO", "INFORMATION")]
+        if errors:
+            text = "; ".join(str(e.get("description") or e.get("message") or e) for e in errors)
+            raise SupplierError(f"Segment cancellation failed for {pnr}: {text} | Details: {json.dumps(res)}")
+        return {"status": "success", "raw_response": res}
+
+    def split_pnr(self, pnr: str, passengers: list, view: dict) -> dict:
+        raise OperationNotSupportedError(
+            "Splitting a Sabre PNR is not available through Sabre's REST booking APIs used here. Divide it in "
+            "Sabre Red (D entry), then retrieve both PNRs."
+        )
 
     def get_fare_rules(self, rules_params: FareRulesRequest) -> dict:
         """Change / refund penalties of a booked fare (getBooking → fareRules)."""

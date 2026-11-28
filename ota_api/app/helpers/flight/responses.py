@@ -3,6 +3,7 @@ app/helpers/flight/responses.py
 
 HTTP error mapping for the flight endpoints:
 
+  PermissionError             → 403  (caller may not act on this PNR — see access.py)
   ValueError                  → 400
   PriceChangedError           → 409  (body carries error_code=PRICE_CHANGED and the fresh `quote`)
   OperationNotSupportedError  → 501
@@ -24,6 +25,8 @@ def error_response(exc: Exception) -> JSONResponse:
         body = format_error_response(exc)
         body.update({"error_code": "PRICE_CHANGED", "quote": exc.quote})
         return JSONResponse(status_code=409, content=body)
+    if isinstance(exc, PermissionError):
+        return JSONResponse(status_code=403, content=format_error_response(exc))
     if isinstance(exc, ValueError):
         return JSONResponse(status_code=400, content=format_error_response(exc))
     if isinstance(exc, OperationNotSupportedError):

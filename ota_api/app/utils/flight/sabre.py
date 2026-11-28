@@ -101,6 +101,81 @@ def _get_airline_name(code: str, airline_descs: Dict[str, str], carrier_data: Di
     # Priority 4: Fallback to code
     return code
 
+# ── BFM detail helpers ───────────────────────────────────────────────────────
+# Everything below reads what Sabre returned; a value Sabre did not send stays None, never a default.
+
+def _allowance_text(desc: Dict[str, Any]) -> Any:
+    """baggageAllowanceDescs entry → '2PC', '30KG', '1PC x 23KG' or Sabre's own description."""
+    if not desc:
+        return None
+    pieces, weight = desc.get("pieceCount"), desc.get("weight")
+    unit = str(desc.get("unit") or "kg").upper().replace("KILOGRAMS", "KG").replace("POUNDS", "LB")
+    if pieces == 0 and not weight:
+        return "No bag"
+    if pieces and weight:
+        return f"{pieces}PC x {weight}{unit}"
+    if pieces is not None:
+        return f"{pieces}PC"
+    if weight is not None:
+        return f"{weight}{unit}"
+    return desc.get("description1") or None
+
+
+def _bfm_baggage(baggage_info: list, allowance_descs: Dict[Any, Dict[str, Any]]) -> tuple:
+    """Checked ('A') and carry-on ('B') allowance per itinerary segment index."""
+    checked, cabin = {}, {}
+    for item in baggage_info or []:
+        allowance = item.get("allowance") or {}
+        desc = allowance_descs.get(allowance["ref"]) if "ref" in allowance else allowance
+        text = _allowance_text(desc)
+        if text is None:
+            continue
+        target = cabin if str(item.get("provisionType") or "A").upper() == "B" else checked
+        for seg in item.get("segments") or []:
+            target.setdefault(seg.get("id"), text)
+    return checked, cabin
+
+
+def _bfm_penalties(passenger_info: Dict[str, Any]) -> list:
+    """penaltiesInfo → [{type: change|refund, when: before|after, allowed, amount, currency}]."""
+    out = []
+    for p in (passenger_info.get("penaltiesInfo") or {}).get("penalties") or []:
+        kind = str(p.get("type") or "").lower()
+        kind = "change" if kind.startswith("exch") else ("refund" if kind.startswith("ref") else kind)
+        out.append({
+            "type":            kind,
+            "when":            str(p.get("applicability") or "").lower() or None,
+            "allowed":         p.get("changeable") if kind == "change" else p.get("refundable"),
+            "amount":          p.get("amount"),
+            "currency":        p.get("currency"),
+            "conditionsApply": p.get("conditionsApply"),
+        })
+    return out
+
+
+def _bfm_fare_breakdown(pax_list: list) -> list:
+    """One row per passenger type: count, base, tax and total in the priced currency."""
+    rows = []
+    for item in pax_list or []:
+        info = item.get("passengerInfo") or {}
+        fare = info.get("passengerTotalFare") or {}
+        rows.append({
+            "type":     info.get("passengerType"),
+            "count":    info.get("passengerNumber"),
+            "base":     fare.get("equivalentAmount", fare.get("baseFareAmount")),
+            "tax":      fare.get("totalTaxAmount"),
+            "total":    fare.get("totalFare"),
+            "currency": fare.get("currency"),
+        })
+    return rows
+
+
+def _primary_passenger_info(pax_list: list) -> Dict[str, Any]:
+    """Adult fare drives the card (refund rule, baggage, fare basis); fall back to the first passenger type."""
+    infos = [(item or {}).get("passengerInfo") or {} for item in pax_list or []]
+    return next((i for i in infos if i.get("passengerType") == "ADT"), infos[0] if infos else {})
+
+
 def format_bfm_response(sabre_response: Dict[str, Any]) -> Dict[str, Any]:
     """
     Parses the Sabre Bargain Finder Max (BFM) response and formats it
@@ -148,7 +223,9 @@ def format_bfm_response(sabre_response: Dict[str, Any]) -> Dict[str, Any]:
         leg_descs         = {l["id"]: l for l in grouped.get("legDescs", [])}
         schedule_descs    = {s["id"]: s for s in grouped.get("scheduleDescs", [])}
         tax_summary_descs = {t["id"]: t for t in grouped.get("taxSummaryDescs", [])}
-        
+        allowance_descs   = {b["id"]: b for b in grouped.get("baggageAllowanceDescs", [])}
+        fare_comp_descs   = {c["id"]: c for c in grouped.get("fareComponentDescs", [])}
+
         # Extract airline names from airlineDescs if present
         airline_descs = {}
         for airline in grouped.get("airlineDescs", []):
@@ -169,11 +246,16 @@ def format_bfm_response(sabre_response: Dict[str, Any]) -> Dict[str, Any]:
                 taxes           = 0
                 currency        = "BDT"
                 validating_carrier = ""
-                is_refundable   = True
+                is_refundable   = None
                 baggage_summary = None
+                cabin_baggage   = None
                 seats_remaining = None
                 fare_components = []
                 baggage_info    = []
+                penalties       = []
+                fare_breakdown  = []
+                ticket_limit    = None
+                tax_breakdown   = []
 
                 is_ndc = False
                 itin_source = str(itin.get("source") or itin.get("providerCode") or "").upper()
@@ -194,55 +276,63 @@ def format_bfm_response(sabre_response: Dict[str, Any]) -> Dict[str, Any]:
                     fare       = pricing_info[0].get("fare", {})
                     total_fare = fare.get("totalFare", {})
                     total_price_num = total_fare.get("totalPrice", 0) or 0
-                    base_fare       = fare.get("baseFareAmount", 0) or 0
-                    taxes           = fare.get("totalTaxAmount", 0) or 0
-                    
-                    tax_summaries = fare.get("taxSummaries", [])
-                    if tax_summaries:
-                        tax_breakdown = []
-                        for ts in tax_summaries:
-                            ref = ts.get("ref")
-                            if ref and ref in tax_summary_descs:
-                                tax_breakdown.append({
-                                    "code": tax_summary_descs[ref].get("code", "TAX"),
-                                    "amount": tax_summary_descs[ref].get("amount", 0)
-                                })
-                        if tax_breakdown:
-                            taxes = tax_breakdown
-
                     currency        = total_fare.get("currency", "BDT")
+                    # Base and taxes live inside totalFare. The base is filed in the fare's own currency
+                    # (baseFareAmount); equivalentAmount is that base converted to the priced currency.
+                    if total_fare.get("equivalentAmount") is not None and \
+                            str(total_fare.get("equivalentCurrency") or currency) == currency:
+                        base_fare = total_fare.get("equivalentAmount")
+                    else:
+                        base_fare = total_fare.get("baseFareAmount", fare.get("baseFareAmount", 0)) or 0
+                    taxes = total_fare.get("totalTaxAmount", fare.get("totalTaxAmount", 0)) or 0
+                    if not base_fare and total_price_num and taxes:
+                        base_fare = round(total_price_num - taxes, 2)
+
+                    for ts in fare.get("taxSummaries", []):
+                        ref = ts.get("ref")
+                        if ref and ref in tax_summary_descs:
+                            tax_breakdown.append({
+                                "code": tax_summary_descs[ref].get("code", "TAX"),
+                                "amount": tax_summary_descs[ref].get("amount", 0)
+                            })
+
                     validating_carrier = fare.get("validatingCarrierCode", "")
 
                     total_price_str = f"${total_price_num:,.0f}" if currency == "USD" else f"{total_price_num:,.0f} {currency}"
 
                     pax_list = fare.get("passengerInfoList", [])
                     if pax_list:
-                        p_info         = pax_list[0].get("passengerInfo", {})
-                        is_refundable  = not p_info.get("nonRefundable", False)
+                        p_info          = _primary_passenger_info(pax_list)
+                        if "nonRefundable" in p_info:
+                            is_refundable = not p_info.get("nonRefundable")
                         fare_components = p_info.get("fareComponents", [])
                         baggage_info    = p_info.get("baggageInformation", [])
+                        penalties       = _bfm_penalties(p_info)
+                        fare_breakdown  = _bfm_fare_breakdown(pax_list)
+
+                    if fare.get("lastTicketDate"):
+                        ticket_limit = f"{fare['lastTicketDate']} {fare.get('lastTicketTime') or ''}".strip()
 
                 fare_segments = []
                 for fc in fare_components:
+                    fc_desc = fare_comp_descs.get(fc.get("ref"), {})
+                    brand   = fc_desc.get("brand") or fc.get("brand") or {}
                     for seg in fc.get("segments", []):
                         s = seg.get("segment", {})
                         fare_segments.append({
                             "cabin_code":      s.get("cabinCode"),
                             "seats_remaining": s.get("seatsAvailable"),
                             "booking_code":    s.get("bookingCode") or s.get("resBookDesigCode"),
+                            "fare_basis":      fc_desc.get("fareBasisCode"),
+                            "brand":           brand.get("brandName") or brand.get("code"),
                         })
-                        if seats_remaining is None:
-                            seats_remaining = s.get("seatsAvailable")
+                        seats = s.get("seatsAvailable")
+                        if seats is not None and (seats_remaining is None or seats < seats_remaining):
+                            seats_remaining = seats  # the scarcest segment limits the whole offer
 
-                if baggage_info:
-                    allowance = baggage_info[0].get("allowance", {})
-                    pieces = allowance.get("pieces")
-                    weight = allowance.get("weight")
-                    unit   = allowance.get("unit", "kg")
-                    if pieces is not None:
-                        baggage_summary = f"{pieces}PC"
-                    elif weight is not None:
-                        baggage_summary = f"{weight}{unit.upper()}"
+                checked_by_seg, cabin_by_seg = _bfm_baggage(baggage_info, allowance_descs)
+                baggage_summary = checked_by_seg.get(0) or next(iter(checked_by_seg.values()), None)
+                cabin_baggage   = cabin_by_seg.get(0) or next(iter(cabin_by_seg.values()), None)
 
                 # ── Legs ─────────────────────────────────────────────────
                 legs_out   = []
@@ -278,9 +368,8 @@ def format_bfm_response(sabre_response: Dict[str, Any]) -> Dict[str, Any]:
                         arrival       = sched_details.get("arrival", {})
                         carrier       = sched_details.get("carrier", {})
                         
-                        seg_info = {}
-                        if global_seg_idx < len(fare_segments):
-                            seg_info = fare_segments[global_seg_idx]
+                        seg_index = global_seg_idx
+                        seg_info  = fare_segments[seg_index] if seg_index < len(fare_segments) else {}
                         global_seg_idx += 1
 
                         dep_adj = sched.get("departureDateAdjustment", 0)
@@ -363,6 +452,8 @@ def format_bfm_response(sabre_response: Dict[str, Any]) -> Dict[str, Any]:
                         mktg_code = carrier.get("marketing", "")
                         mktg_name = _get_airline_name(mktg_code, airline_descs, carrier)
                         aircraft  = carrier.get("equipment", {}).get("code", "")
+                        oper_code = carrier.get("operating") or mktg_code
+                        oper_num  = carrier.get("operatingFlightNumber") or carrier.get("marketingFlightNumber")
 
                         segment = {
                             "flightNumber": str(carrier.get("marketingFlightNumber", "")),
@@ -371,6 +462,11 @@ def format_bfm_response(sabre_response: Dict[str, Any]) -> Dict[str, Any]:
                                 "name":     mktg_name,
                                 "aircraft": aircraft,
                                 "logo":     f"https://pics.avs.io/al_sha/100/100/{mktg_code}.png"
+                            },
+                            "operatingAirline": {
+                                "code":         oper_code,
+                                "name":         _get_airline_name(oper_code, airline_descs, {}),
+                                "flightNumber": str(oper_num or ""),
                             },
                             "departure": {
                                 "date":     seg_dep_date,
@@ -390,17 +486,16 @@ def format_bfm_response(sabre_response: Dict[str, Any]) -> Dict[str, Any]:
                                 "dayOffset":     day_offset if day_offset else None
                             },
                             "duration":        _minutes_to_duration(sched_details.get("elapsedTime")),
+                            "durationMinutes": sched_details.get("elapsedTime"),
                             "stops":           [],
-                            "baggage":         baggage_summary or "23kg",
+                            "baggage":         checked_by_seg.get(seg_index, baggage_summary),
+                            "cabinBaggage":    cabin_by_seg.get(seg_index, cabin_baggage),
                             "cabinClass":      seg_info.get("cabin_code"),
                             "bookingCode":     seg_info.get("booking_code"),
+                            "fareBasis":       seg_info.get("fare_basis"),
+                            "brand":           seg_info.get("brand"),
                             "seatsRemaining":  seg_info.get("seats_remaining"),
-                            "amenities": {
-                                "wifi":          False,
-                                "meal":          True,
-                                "entertainment": True,
-                                "power":         True
-                            }
+                            "layover":         None,
                         }
                         leg_segments.append(segment)
 
@@ -418,17 +513,21 @@ def format_bfm_response(sabre_response: Dict[str, Any]) -> Dict[str, Any]:
                                 except Exception:
                                     pass
 
+                            # Both times are local to the connecting airport, so plain subtraction is right.
                             layover_str  = None
-                            layover_mins = 0
+                            layover_mins = None
                             try:
                                 arr_dt = datetime.datetime.strptime(
                                     f"{seg_arr_date} {arrival.get('time','')[:5]}", "%Y-%m-%d %H:%M")
                                 dep_dt = datetime.datetime.strptime(
                                     f"{next_seg_dep_date} {next_dep.get('time','')[:5]}", "%Y-%m-%d %H:%M")
                                 layover_mins = int((dep_dt - arr_dt).total_seconds() / 60)
-                                layover_str  = _minutes_to_duration(layover_mins)
+                                layover_str  = _minutes_to_duration(layover_mins) if layover_mins >= 0 else None
+                                if layover_mins < 0:
+                                    layover_mins = None
                             except Exception:
                                 pass
+                            segment["layover"] = layover_str
                             leg_layovers.append({
                                 "airport":          arrival.get("airport"),
                                 "terminal":         arrival.get("terminal"),
@@ -451,17 +550,13 @@ def format_bfm_response(sabre_response: Dict[str, Any]) -> Dict[str, Any]:
                         "airline":      leg_segments[0]["airline"]      if leg_segments else {},
                         "departure":    leg_segments[0]["departure"]    if leg_segments else {},
                         "arrival":      leg_segments[-1]["arrival"]     if leg_segments else {},
-                        "duration":     duration_str,
-                        "stops":        leg_stops,
-                        "baggage":      baggage_summary or "23kg",
-                        "amenities": {
-                            "wifi":          False,
-                            "meal":          True,
-                            "entertainment": True,
-                            "power":         True
-                        },
-                        "segments":  leg_segments,
-                        "layovers":  leg_layovers
+                        "duration":        duration_str,
+                        "durationMinutes": elapsed,
+                        "stops":           leg_stops,
+                        "baggage":         leg_segments[0]["baggage"] if leg_segments else baggage_summary,
+                        "cabinBaggage":    leg_segments[0]["cabinBaggage"] if leg_segments else cabin_baggage,
+                        "segments":        leg_segments,
+                        "layovers":        leg_layovers
                     })
 
                 journey_date = ""
@@ -494,16 +589,23 @@ def format_bfm_response(sabre_response: Dict[str, Any]) -> Dict[str, Any]:
                     "numericPrice":   total_price_num,
                     "baseFare":       base_fare,
                     "taxes":          taxes,
+                    "taxBreakdown":   tax_breakdown,
                     "currency":       currency,
                     "stops":          all_stops,
                     "journeyDate":    journey_date,
                     "isRefundable":   is_refundable,
                     "baggageSummary": baggage_summary,
+                    "cabinBaggage":   cabin_baggage,
                     "seatsRemaining": seats_remaining,
+                    "fareBasis":      fare_segments[0]["fare_basis"] if fare_segments else None,
+                    "brand":          fare_segments[0]["brand"] if fare_segments else None,
+                    "penalties":      penalties,
+                    "fareBreakdown":  fare_breakdown,
+                    "ticketTimeLimit": ticket_limit,
                     "validatingCarrier": validating_carrier,
                     "apiProvider": "Sabre",
                     "api_provider": "sabre",
-                    "pcc": "N3SL",
+                    "pcc": None,  # set from the supplier config by tag_flight_with_supplier
                     "isNdc":          is_ndc,
                     "is_ndc":         is_ndc,
                     "fareType":       "NDC" if is_ndc else "GDS",

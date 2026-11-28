@@ -29,7 +29,7 @@ class AtBookingPassenger(OtaDbBase):
     nationality             = Column(String(2), nullable=True)                   # ISO 3166-1 alpha-2
 
     # Travel documents
-    passport_no             = Column(String(50), nullable=True, index=True)
+    passport_no             = Column("passport_number", String(50), nullable=True, index=True)
     passport_expiry         = Column(Date, nullable=True)
     issuing_country         = Column(String(2), nullable=True)
     passport_issuing_country = Column(String(2), nullable=True)                  # Legacy alias

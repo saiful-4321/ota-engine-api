@@ -417,7 +417,7 @@ def bookings(request: Request, ota_db: Session, filters: dict, start_date: Optio
         query = ota_db.query(AtBooking).outerjoin(
             AtPricingSnapshot,
             (AtBooking.id == AtPricingSnapshot.booking_id) & (AtPricingSnapshot.is_active == True)
-            & (AtPricingSnapshot.snapshot_type == 'BOOKING')
+            & (AtPricingSnapshot.snapshot_type == 'booking')
         )
         query = filter_contains(query, AtBooking.pnr, filters.get("pnr"))
         user_id = (filters.get("user_id") or "").strip()

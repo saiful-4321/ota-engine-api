@@ -12,7 +12,8 @@ from app.models.flight_schemas import (
     RefundQuoteRequest, RefundTicketRequest, SeatMapRequest,
     BaggageAllowanceRequest, QueueRequest, FareRulesRequest
 )
-from app.utils.flight.errors import SupplierError
+from app.utils.flight.errors import SupplierError, OperationNotSupportedError
+from app.utils.flight.pnr_changes import MEAL_SSR_CODES, match_ssrs
 # The Sabre segment parser understands every segment shape the frontend sends back
 # (search response, snake_case, PascalCase); reuse it for exchange matching and seat maps.
 from app.services.sabre_service import _parse_sabre_segment as _parse_any_segment
@@ -95,13 +96,16 @@ class TravelportFlightService(TravelportBaseService):
             "@type": "SearchModifiersAir"
         }
 
-        # Cabin preference
-        mapped_cabin = _map_cabin_class(search_params.cabin_class)
+        # Cabin preference ("ALL" = every cabin in one request, so "Any class" is not economy-only)
+        if str(search_params.cabin_class or "").upper() == "ALL":
+            cabins = ["Economy", "PremiumEconomy", "Business", "First"]
+        else:
+            cabins = [_map_cabin_class(search_params.cabin_class)]
         modifiers["CabinPreference"] = [
             {
                 "@type": "CabinPreference",
                 "preferenceType": "Preferred",
-                "cabins": [mapped_cabin]
+                "cabins": cabins
             }
         ]
 
@@ -618,9 +622,17 @@ class TravelportFlightService(TravelportBaseService):
                 if not isinstance(d, dict):
                     continue
                 num = d.get("Number") or d.get("number") or (d.get("DocumentNumber") or {}).get("value")
-                if num:
-                    tickets.append({"TicketNumber": str(num), "PassengerName": d.get("name") or ""})
+                if num and all(t["TicketNumber"] != str(num) for t in tickets):
+                    tickets.append({"TicketNumber": str(num), "PassengerName": d.get("name") or "",
+                                    "inactive": _is_inactive_document(d)})
         return tickets
+
+    def issued_tickets(self, pnr: str) -> List[str]:
+        """
+        Numbers of the e-tickets Travelport lists on the reservation, minus documents it marks void /
+        refunded / exchanged. Callers also drop tickets our own records know are no longer live.
+        """
+        return [t["TicketNumber"] for t in self._list_tickets(pnr) if not t["inactive"]]
 
     # ── Ticketing ────────────────────────────────────────────────────────────
 
@@ -809,6 +821,9 @@ class TravelportFlightService(TravelportBaseService):
             new_offers = [o for o in _find_all(offer_res, "Offer") for o in _as_list(o) if isinstance(o, dict)]
             if not new_offers:
                 raise SupplierError("Travelport did not return the exchanged offer")
+            # Tickets before the commit: the exchange covers every traveller on the reservation, so all of
+            # these are replaced, and anything listed afterwards that is not here is a new ticket.
+            before = [t["TicketNumber"] for t in self._list_tickets(params.pnr) if not t["inactive"]]
             self._add_cash_payment(wb_id, headers, new_offers[:1], quote["amount"], quote["currency"])
             commit = self.request(
                 "POST", TravelportEndpoints.WORKBENCH_COMMIT.format(id=wb_id),
@@ -825,7 +840,8 @@ class TravelportFlightService(TravelportBaseService):
             "status": "Success",
             "pnr": params.pnr,
             "original_ticket_number": params.original_ticket_number,
-            "TicketDetails": self._list_tickets(params.pnr),
+            "exchanged_tickets": before or [params.original_ticket_number],
+            "TicketDetails": [t for t in self._list_tickets(params.pnr) if t["TicketNumber"] not in before],
             "amount_collected": quote["amount"],
             "currency": quote["currency"],
             "raw_response": commit,
@@ -951,6 +967,155 @@ class TravelportFlightService(TravelportBaseService):
         }
         return self.request("POST", TravelportEndpoints.QUEUE_PLACE, json=payload)
 
+    # ── Booking changes (PNR kept, no reissue) ───────────────────────────────
+
+    def pnr_view(self, pnr: str) -> dict:
+        """The reservation in the supplier-neutral shape the change workflows use (see utils/flight/pnr_changes)."""
+        res = self.request("GET", TravelportEndpoints.RESERVATION_GET.format(id=pnr))
+        reservation = res.get("ReservationResponse", {}).get("Reservation", {}) or {}
+        return _reservation_view(pnr, reservation, res, self.issued_tickets(pnr))
+
+    def _change_on_workbench(self, pnr: str, apply, action: str) -> dict:
+        """Opens a workbench on the PNR, applies `apply(wb_id, headers, reservation)`, commits; discards on error."""
+        wb_id, headers, reservation = self._open_post_commit_workbench(pnr)
+        try:
+            detail = apply(wb_id, headers, reservation)
+            commit = self.request(
+                "POST", TravelportEndpoints.WORKBENCH_COMMIT.format(id=wb_id),
+                json={"@type": "ReservationQueryCommitReservation"}, custom_headers=headers,
+            )
+        except Exception as exc:
+            self._discard_workbench(wb_id, headers)
+            if isinstance(exc, (ValueError, OperationNotSupportedError, SupplierError)):
+                raise
+            raise SupplierError(f"{action} failed for {pnr}: {exc}") from exc
+        return {"status": "success", "detail": detail, "raw_response": commit}
+
+    def update_passengers(self, pnr: str, changes: list, view: dict, passengers: Dict[int, dict]) -> dict:
+        """Re-sends each changed traveller (passport, loyalty, email, phone) on a workbench, then commits."""
+        if any(ch.name for ch in changes):
+            raise OperationNotSupportedError(
+                "Name correction is not available for Travelport bookings through this API. Ask the airline "
+                "for a name change, or cancel and rebook."
+            )
+        targets = {ch.passenger: next(p for p in view["passengers"] if p["number"] == ch.passenger) for ch in changes}
+
+        def apply(wb_id, headers, reservation):
+            current = {t.get("id"): t for t in _as_list(reservation.get("Traveler")) if isinstance(t, dict)}
+            for ch in changes:
+                tid = targets[ch.passenger]["index"]
+                traveler = {k: v for k, v in (current.get(tid) or targets[ch.passenger]["ref"]).items() if not k.startswith("_")}
+                traveler.setdefault("@type", "Traveler")
+                given = (traveler.get("PersonName") or {}).get("Given")
+                surname = (traveler.get("PersonName") or {}).get("Surname")
+                if ch.document:
+                    others = [d for d in _as_list(traveler.get("TravelDocument"))
+                              if isinstance(d, dict) and str(d.get("docType") or "").lower() != "passport"]
+                    traveler["TravelDocument"] = others + [{
+                        "@type": "TravelDocumentDetail",
+                        "docNumber": ch.document.number,
+                        "docType": "Passport",
+                        "expireDate": ch.document.expiry,
+                        "issueCountry": ch.document.issue_country,
+                        "birthDate": traveler.get("birthDate"),
+                        "Gender": traveler.get("gender"),
+                        "PersonName": {"@type": "PersonName", "Given": given, "Surname": surname},
+                    }]
+                if ch.frequent_flyer:
+                    programmes = [c for c in _as_list(traveler.get("CustomerLoyalty"))
+                                  if isinstance(c, dict) and c.get("ProgramID") != ch.frequent_flyer.airline]
+                    traveler["CustomerLoyalty"] = programmes + [{
+                        "@type": "CustomerLoyalty", "ProgramID": ch.frequent_flyer.airline,
+                        "MembershipID": ch.frequent_flyer.number,
+                    }]
+                if ch.email:
+                    traveler["Email"] = [{"value": ch.email}]
+                if ch.phone:
+                    traveler["Telephone"] = [_telephone(ch.phone, tid, self.config.station_code)]
+                self.request("PUT", TravelportEndpoints.WORKBENCH_TRAVELER.format(id=wb_id, traveler_id=tid),
+                             json=traveler, custom_headers=headers)
+            return {"travelers": [targets[ch.passenger]["index"] for ch in changes]}
+
+        return self._change_on_workbench(pnr, apply, "Passenger update")
+
+    def add_ssrs(self, pnr: str, services: list, view: dict) -> dict:
+        """Adds SSR comments (ReservationCommentSSR) for each passenger / segment, then commits."""
+        by_number = {p["number"]: p for p in view["passengers"]}
+        comments = []
+        for s in services:
+            for seg in (s.segments or [None]):
+                item = {"@type": "ReservationCommentSSR", "SSRCode": s.code,
+                        "PassengerIdentifier": by_number[s.passenger]["index"], "FreeText": s.text or ""}
+                if seg:
+                    item["SegmentNumber"] = seg
+                comments.append(item)
+
+        def apply(wb_id, headers, reservation):
+            self.request("POST", TravelportEndpoints.WORKBENCH_REMARKS.format(id=wb_id),
+                         json={"ReservationComment": comments}, custom_headers=headers)
+            return {"added": len(comments)}
+
+        return self._change_on_workbench(pnr, apply, "Add SSR")
+
+    def remove_ssrs(self, pnr: str, services: list, view: dict) -> dict:
+        """Deletes special-meal SSRs. Other SSRs are kept by the airline once sent and return 501."""
+        other = sorted({s.code for s in services if s.code not in MEAL_SSR_CODES})
+        if other:
+            raise OperationNotSupportedError(
+                f"Travelport bookings can only drop special-meal requests through this API; {', '.join(other)} "
+                f"must be cancelled with the airline (or in Smartpoint)."
+            )
+        matched = match_ssrs(view, services)
+        ids = [m["comment_id"] for m in matched if m.get("comment_id")]
+        if len(ids) != len(matched):
+            raise SupplierError(f"Travelport did not return an id for every SSR to remove on {pnr}; nothing was removed")
+
+        def apply(wb_id, headers, reservation):
+            for cid in ids:
+                self.request("DELETE", TravelportEndpoints.WORKBENCH_REMARK.format(id=wb_id, comment_id=cid),
+                             custom_headers=headers)
+            return {"removed": ids}
+
+        return self._change_on_workbench(pnr, apply, "Remove SSR")
+
+    def cancel_segments(self, pnr: str, segments: list, view: dict) -> dict:
+        """Deletes whole air products (a flight, or a connection booked as one product), then commits."""
+        chosen = [s for s in view["segments"] if s["number"] in segments]
+        products: Dict[tuple, List[int]] = {}
+        for s in view["segments"]:
+            products.setdefault((s["ref"]["offer_id"], s["ref"]["product_id"]), []).append(s["number"])
+        targets = []
+        for key in {(s["ref"]["offer_id"], s["ref"]["product_id"]) for s in chosen}:
+            members = products[key]
+            if not set(members) <= set(segments):
+                raise ValueError(
+                    f"Segments {', '.join(map(str, members))} are one connection on PNR {pnr} — cancel all of them together"
+                )
+            targets.append(key)
+
+        def apply(wb_id, headers, reservation):
+            for offer_id, product_id in targets:
+                self.request("DELETE", TravelportEndpoints.WORKBENCH_OFFER_PRODUCT.format(
+                    id=wb_id, offer_id=offer_id, product_id=product_id), custom_headers=headers)
+            return {"products_removed": [p for _, p in targets]}
+
+        return self._change_on_workbench(pnr, apply, "Segment cancellation")
+
+    def split_pnr(self, pnr: str, passengers: list, view: dict) -> dict:
+        """Divides the reservation: the listed travellers move to a new locator."""
+        refs = [{"id": p["index"]} for p in view["passengers"] if p["number"] in passengers]
+        res = self.request("POST", TravelportEndpoints.RESERVATION_DIVIDE.format(locator=pnr),
+                           json={"@type": "ReservationQueryDivide", "TravelerIdentifierRef": refs})
+        locators = [v for v in _find_all(res, "Locator") for v in _as_list(v)]
+        values = [(v.get("value") if isinstance(v, dict) else v) for v in locators]
+        new_pnr = next((v for v in values if isinstance(v, str) and v and v.upper() != pnr.upper()), None)
+        if not new_pnr:
+            raise SupplierError(
+                f"Travelport accepted the split of {pnr} but returned no new locator — the outcome is UNKNOWN. "
+                f"Retrieve {pnr} before retrying. | Details: {res}"
+            )
+        return {"status": "success", "new_pnr": new_pnr.upper(), "raw_response": res}
+
     def get_fare_rules(self, rules_params: FareRulesRequest) -> dict:
         """
         Structured change / refund rules — of the booked fare when `pnr` is given, otherwise of the
@@ -984,6 +1149,68 @@ class TravelportFlightService(TravelportBaseService):
 
 
 # ── Module helpers ────────────────────────────────────────────────────────────
+
+def _telephone(phone: str, ref: Any, city_code: Optional[str]) -> Dict[str, Any]:
+    """Telephone node in the shape create_pnr sends (country code split off, national trunk 0 dropped)."""
+    digits = "".join(c for c in phone if c.isdigit() or c == "+")
+    c_code, num = "880", digits
+    if digits.startswith("+880"):
+        num = digits[4:]
+    elif digits.startswith("880"):
+        num = digits[3:]
+    elif digits.startswith("+"):
+        c_code, num = digits[1:4], digits[4:]
+    return {"@type": "Telephone", "countryAccessCode": c_code, "phoneNumber": num.lstrip("0") or num,
+            "id": f"phone_{ref}", "cityCode": city_code, "role": "Mobile"}
+
+
+def _reservation_view(pnr: str, reservation: Dict[str, Any], raw: Dict[str, Any], tickets: List[str]) -> Dict[str, Any]:
+    """Supplier-neutral view of a Travelport reservation (field paths as in utils/flight/travelport.py)."""
+    passengers = []
+    for i, t in enumerate(t for t in _as_list(reservation.get("Traveler")) if isinstance(t, dict)):
+        name = t.get("PersonName") or {}
+        passengers.append({
+            "number": i + 1, "index": t.get("id"), "ref": t,
+            "type": {"CHD": "CNN"}.get(str(t.get("passengerTypeCode") or "ADT").upper(), str(t.get("passengerTypeCode") or "ADT").upper()),
+            "first_name": name.get("Given"), "last_name": name.get("Surname"),
+            "dob": t.get("birthDate"), "gender": str(t.get("gender") or "")[:1].upper() or None,
+        })
+
+    segments = []
+    for offer in _as_list(reservation.get("Offer")):
+        offer_id = (offer.get("Identifier") or {}).get("value") or offer.get("id")
+        for product in _as_list(offer.get("Product")):
+            for fs in _as_list(product.get("FlightSegment")):
+                flight = fs.get("Flight") or {}
+                dep, arr = flight.get("Departure") or {}, flight.get("Arrival") or {}
+                segments.append({
+                    "ref": {"offer_id": offer_id, "product_id": product.get("id"), "segment_id": fs.get("id")},
+                    "origin": dep.get("location"), "destination": arr.get("location"),
+                    "date": dep.get("date"), "time": dep.get("time"), "carrier": flight.get("carrier"),
+                    "flight_number": str(flight.get("number") or ""), "status": fs.get("status") or flight.get("status"),
+                })
+    segments.sort(key=lambda s: (str(s["date"]), str(s.get("time"))))
+    for i, s in enumerate(segments):
+        s["number"] = i + 1
+
+    ssrs = []
+    for key in ("ReservationComment", "SpecialServiceRequest", "SSR", "SpecialService"):
+        for node in _find_all(reservation, key):
+            for c in _as_list(node):
+                if not isinstance(c, dict):
+                    continue
+                code = c.get("SSRCode") or c.get("ssrCode") or c.get("code") or c.get("Code")
+                if not code or "SSR" not in str(c.get("@type") or "SSR").upper():
+                    continue
+                pax = c.get("PassengerIdentifier") or (c.get("TravelerIdentifierRef") or {}).get("id") or c.get("TravelerRef")
+                ssrs.append({
+                    "code": str(code).upper(), "text": c.get("FreeText") or c.get("text"),
+                    "passengers": [p for p in _as_list(pax) if p], "ref": c,
+                    "comment_id": c.get("id") or (c.get("Identifier") or {}).get("value"),
+                })
+    return {"pnr": pnr, "passengers": passengers, "segments": segments, "ssrs": ssrs,
+            "issued_tickets": tickets, "signature": None, "raw": raw}
+
 
 def _split_offer_id(offer_id: Optional[str]) -> Dict[str, Optional[str]]:
     """
@@ -1022,6 +1249,12 @@ def _find_all(obj: Any, key: str) -> list:
         for item in obj:
             found.extend(_find_all(item, key))
     return found
+
+
+def _is_inactive_document(doc: Dict[str, Any]) -> bool:
+    """True when a receipt Document carries a status saying it is no longer a live ticket."""
+    status = " ".join(str(doc.get(k) or "") for k in ("status", "Status", "documentStatus", "DocumentStatus", "ticketStatus"))
+    return any(word in status.upper() for word in ("VOID", "REFUND", "EXCHANG", "CANCEL"))
 
 
 def _header(res: Dict[str, Any], name: str) -> Optional[str]:

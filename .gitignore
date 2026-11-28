@@ -186,5 +186,8 @@ Desktop.ini
 # Root-level ad-hoc test scripts (preserves tests inside application packages)
 /test_*.py
 
+# Local API test suite (kept on disk, not pushed)
+/ota_api/tests/
+
 # Heavy Postman reference devkit (22MB+ payload)
 /postman/

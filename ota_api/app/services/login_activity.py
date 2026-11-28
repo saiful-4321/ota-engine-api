@@ -41,7 +41,6 @@ def login_activity(
             'login_date': currentdate, 
             'username': user.username, 
             'user_role': user_role, 
-            'branch': user.branch, 
             'name': user.name, 
             'ip': user.login_ip, 
             'location': activity['location'] if activity else None, 

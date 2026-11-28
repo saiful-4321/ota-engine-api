@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 from sqlalchemy import Column, String, Integer, BigInteger, TIMESTAMP, ForeignKey, DECIMAL, Boolean, CHAR, NUMERIC
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import relationship, synonym
 from databases.database import OtaDbBase
 
 class AtPricingSnapshot(OtaDbBase):
@@ -26,7 +26,8 @@ class AtPricingSnapshot(OtaDbBase):
     supplier_transaction_id = Column(BigInteger, ForeignKey("supplier_transactions.id", ondelete="SET NULL"), nullable=True, index=True)
     supplier_id             = Column(BigInteger, ForeignKey("suppliers.id", ondelete="SET NULL"), nullable=True, index=True)
     
-    operation               = Column(String(30), nullable=False)         
+    operation               = Column("snapshot_type", String(30), nullable=False)   # PricingSnapshotTypeEnum value: booking, ticketing, …         
+    snapshot_type           = synonym("operation")   # backoffice column name (used by reports)
     source                  = Column(String(50), nullable=False, default='SYSTEM')
     created_by              = Column(String(100), nullable=False, default='SYSTEM')
     status                  = Column(String(20), nullable=False, default='ACTIVE')
@@ -35,9 +36,9 @@ class AtPricingSnapshot(OtaDbBase):
     is_active               = Column(Boolean, nullable=False, default=True)
 
     # Currency context
-    base_currency           = Column(CHAR(3), nullable=False, default='BDT')
+    base_currency           = Column("base_currency_code", CHAR(3), nullable=False, default='BDT')
     search_currency         = Column(CHAR(3), nullable=True)             # What the user searched in
-    conversion_rate         = Column(NUMERIC(18, 6), nullable=True, default=1.000000)  # search_currency → base_currency
+    conversion_rate         = Column("exchange_rate", NUMERIC(18, 6), nullable=True, default=1.000000)  # search_currency → base_currency
 
     # Totals (in base_currency)
     supplier_total          = Column(DECIMAL(18, 4), nullable=False, default=0.0000)   # Cost to OTA

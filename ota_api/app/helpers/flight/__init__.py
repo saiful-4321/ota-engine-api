@@ -39,6 +39,7 @@ from app.utils.flight import (
 from app.helpers.flight.responses import error_response, handle_errors
 from app.helpers.flight.search import run_flight_search
 from app.helpers.flight import operations
+from app.helpers.flight import changes
 
 __all__ = [
     "INTEGRATION_REGISTRY",
@@ -74,4 +75,5 @@ __all__ = [
     "handle_errors",
     "run_flight_search",
     "operations",
+    "changes",
 ]

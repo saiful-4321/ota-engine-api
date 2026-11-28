@@ -1,17 +1,18 @@
 # app/utils/password_utils.py
-# Shared bcrypt password hashing utility.
-# Uses passlib's bcrypt (rounds=12) which produces $2b$ hashes.
-# Laravel's bcrypt verifier accepts both $2b$ and $2y$ prefixes,
-# making passwords generated here fully compatible with Laravel Auth.
+# Shared bcrypt password hashing utility (rounds=12, $2b$ hashes).
+# Laravel's bcrypt verifier accepts both $2b$ and $2y$ prefixes, and the bcrypt library
+# verifies Laravel's $2y$ hashes, so passwords are interchangeable with the backoffice.
+#
+# Uses the bcrypt library directly: passlib 1.7.4's bcrypt backend self-test crashes on
+# bcrypt >= 4.1 ("password cannot be longer than 72 bytes"), which broke every login.
 
-from passlib.context import CryptContext
+import bcrypt
 
-_pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-
-# bcrypt truncates at 72 bytes; newer passlib versions raise an error instead
-# of silently truncating. We truncate explicitly to keep behaviour predictable
+# bcrypt only uses the first 72 bytes; newer versions raise an error instead of
+# silently truncating. We truncate explicitly to keep behaviour predictable
 # and consistent between hashing and verification.
 _BCRYPT_MAX_BYTES = 72
+_BCRYPT_ROUNDS = 12
 
 
 def _bcrypt_safe(plain_password: str) -> str:
@@ -29,7 +30,8 @@ def hash_password(plain_password: str) -> str:
     FastAPI application and any Laravel application using the default
     bcrypt hasher (password => 'hashed' cast or Hash::make()).
     """
-    return _pwd_context.hash(_bcrypt_safe(plain_password))
+    secret = _bcrypt_safe(plain_password).encode("utf-8")
+    return bcrypt.hashpw(secret, bcrypt.gensalt(_BCRYPT_ROUNDS)).decode("utf-8")
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
@@ -48,7 +50,10 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
         except Exception:
             return False
 
-    return _pwd_context.verify(_bcrypt_safe(plain_password), hashed_password)
+    try:
+        return bcrypt.checkpw(_bcrypt_safe(plain_password).encode("utf-8"), hashed_password.encode("utf-8"))
+    except (ValueError, TypeError):     # not a bcrypt hash
+        return False
 
 
 def password_strength_check(password: str):

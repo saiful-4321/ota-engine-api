@@ -13,6 +13,7 @@ from app.models.otadb.AtBookingJourney import AtBookingJourney
 from app.models.otadb.AtBookingSegment import AtBookingSegment
 from app.models.otadb.AtBookingPassenger import AtBookingPassenger
 from app.models.otadb.AtFlightTicket import AtFlightTicket
+from app.models.otadb.AtFlightReissue import AtFlightReissue
 from app.models.otadb.AtTicketCoupon import AtTicketCoupon
 from app.models.otadb.Supplier import Supplier
 from app.models.otadb.SupplierTransaction import SupplierTransaction
@@ -350,6 +351,75 @@ def _build_journeys(segments: List[Dict[str, Any]], trip_type: Optional[str] = N
     ]
 
 
+def _insert_journeys(db: Any, booking_id: int, journey_groups: List[Dict], journey_offset: int = 0,
+                     segment_offset: int = 0) -> List[AtBookingSegment]:
+    """
+    Adds journeys and their segments (from _build_journeys) to a booking. The offsets number them after
+    the booking's existing journeys / segments (used when an exchange adds new flights).
+    """
+    segments: List[AtBookingSegment] = []
+    for j_idx, j_data in enumerate(journey_groups):
+        journey = AtBookingJourney(
+            booking_id       = booking_id,
+            journey_sequence = journey_offset + j_idx + 1,
+            direction        = j_data["direction"],
+            origin           = j_data["origin"],
+            destination      = j_data["destination"],
+            departure_date   = j_data["departure_date"],
+        )
+        db.add(journey)
+        db.flush()
+
+        for s_idx, s_data in enumerate(j_data["segments"]):
+            orig_an, orig_cn = _get_location_names(db, s_data["origin"])
+            dest_an, dest_cn = _get_location_names(db, s_data["destination"])
+
+            segment = AtBookingSegment(
+                booking_id        = booking_id,
+                journey_id        = journey.id,
+                segment_number    = segment_offset + s_data["segment_number"],
+                segment_sequence  = s_idx + 1,
+                carrier_code      = s_data["carrier_code"],
+                marketing_carrier = s_data["marketing_carrier"],
+                operating_carrier = s_data["operating_carrier"],
+                flight_number     = s_data["flight_number"],
+                origin            = s_data["origin"],
+                destination       = s_data["destination"],
+                departure_at      = s_data["departure_at"],
+                arrival_at        = s_data["arrival_at"],
+                cabin_class       = s_data["cabin_class"],
+                booking_class     = s_data["booking_class"],
+                fare_basis        = s_data["fare_basis"],
+                aircraft_code     = s_data["aircraft_code"],
+                stop_quantity     = s_data["stop_quantity"],
+                duration_minutes  = s_data.get("duration_minutes"),
+                baggage_allowance = s_data.get("baggage_allowance"),
+                baggage_info      = s_data.get("baggage_info"),
+                terminal_departure= s_data.get("terminal_departure"),
+                terminal_arrival  = s_data.get("terminal_arrival"),
+
+                # Legacy fields
+                departure_airport = s_data["origin"],
+                arrival_airport   = s_data["destination"],
+                departure_time    = s_data["departure_at"],
+                arrival_time      = s_data["arrival_at"],
+                segment_order     = s_idx + 1,
+                status            = 'HK', # Common legacy status for confirmed
+                duration          = str(s_data.get("duration_raw")) if s_data.get("duration_raw") else None,
+
+                # Detailed Location Info
+                departure_airport_name = orig_an,
+                arrival_airport_name   = dest_an,
+                departure_city_name    = orig_cn,
+                arrival_city_name      = dest_cn,
+            )
+            db.add(segment)
+            segments.append(segment)
+
+    db.flush()
+    return segments
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # 1. LOG SEARCH REQUEST
 # ═══════════════════════════════════════════════════════════════════════════
@@ -407,10 +477,12 @@ def log_booking(
     response: Dict[str, Any],
     supplier_code: str,
     user_id: Optional[str] = None,
+    agency_id: Optional[int] = None,
 ) -> bool:
     """
     Logs a successful booking (PNR creation) to the database. Returns True when saved.
     Creates: Booking → Journeys → Segments → Passengers → PricingSnapshot → Components → AuditEvent
+    `user_id` is the acting user (also created_by), `agency_id` the agency the booking belongs to.
     """
     db = next(get_ota_db_session())
     try:
@@ -518,6 +590,8 @@ def log_booking(
             uuid              = str(uuid.uuid4()),
             booking_reference = f"SN{uuid.uuid4().hex[:8].upper()}",
             user_id           = int(user_id) if user_id and str(user_id).isdigit() else None,
+            created_by        = int(user_id) if user_id and str(user_id).isdigit() else None,
+            agency_id         = agency_id,
             supplier_id       = supplier_id,
             status            = 'CONFIRMED' if pnr else 'PENDING',
             booking_status    = 'CONFIRMED' if pnr else 'PENDING',
@@ -551,71 +625,7 @@ def log_booking(
         db.flush()
 
         # ── 6. Create Journeys & Segments ────────────────────────────────
-        journey_groups = _build_journeys(request.flight_segments, trip_type_raw)
-        journey_objects = []
-        all_segment_objects = []
-
-        for j_idx, j_data in enumerate(journey_groups):
-            journey = AtBookingJourney(
-                booking_id       = booking.id,
-                journey_sequence = j_idx + 1,
-                direction        = j_data["direction"],
-                origin           = j_data["origin"],
-                destination      = j_data["destination"],
-                departure_date   = j_data["departure_date"],
-            )
-            db.add(journey)
-            db.flush()
-            journey_objects.append(journey)
-
-            for s_idx, s_data in enumerate(j_data["segments"]):
-                
-                orig_an, orig_cn = _get_location_names(db, s_data["origin"])
-                dest_an, dest_cn = _get_location_names(db, s_data["destination"])
-                
-                segment = AtBookingSegment(
-                    booking_id        = booking.id,
-                    journey_id        = journey.id,
-                    segment_number    = s_data["segment_number"],
-                    segment_sequence  = s_idx + 1,
-                    carrier_code      = s_data["carrier_code"],
-                    marketing_carrier = s_data["marketing_carrier"],
-                    operating_carrier = s_data["operating_carrier"],
-                    flight_number     = s_data["flight_number"],
-                    origin            = s_data["origin"],
-                    destination       = s_data["destination"],
-                    departure_at      = s_data["departure_at"],
-                    arrival_at        = s_data["arrival_at"],
-                    cabin_class       = s_data["cabin_class"],
-                    booking_class     = s_data["booking_class"],
-                    fare_basis        = s_data["fare_basis"],
-                    aircraft_code     = s_data["aircraft_code"],
-                    stop_quantity     = s_data["stop_quantity"],
-                    duration_minutes  = s_data.get("duration_minutes"),
-                    baggage_allowance = s_data.get("baggage_allowance"),
-                    baggage_info      = s_data.get("baggage_info"),
-                    terminal_departure= s_data.get("terminal_departure"),
-                    terminal_arrival  = s_data.get("terminal_arrival"),
-                    
-                    # Legacy fields
-                    departure_airport = s_data["origin"],
-                    arrival_airport   = s_data["destination"],
-                    departure_time    = s_data["departure_at"],
-                    arrival_time      = s_data["arrival_at"],
-                    segment_order     = s_idx + 1,
-                    status            = 'HK', # Common legacy status for confirmed
-                    duration          = str(s_data.get("duration_raw")) if s_data.get("duration_raw") else None,
-                    
-                    # Detailed Location Info
-                    departure_airport_name = orig_an,
-                    arrival_airport_name   = dest_an,
-                    departure_city_name    = orig_cn,
-                    arrival_city_name      = dest_cn,
-                )
-                db.add(segment)
-                all_segment_objects.append(segment)
-
-        db.flush()
+        _insert_journeys(db, booking.id, _build_journeys(request.flight_segments, trip_type_raw))
 
         # ── 7. Create Passengers ─────────────────────────────────────────
         passenger_objects = []
@@ -663,7 +673,7 @@ def log_booking(
 
         snapshot = AtPricingSnapshot(
             booking_id      = booking.id,
-            operation       = 'BOOK',
+            operation       = 'booking',          # PricingSnapshotTypeEnum
             source          = supplier_code.split('-')[0].upper() if supplier_code else 'SYSTEM',
             supplier_id     = supplier_id,
             created_by      = str(user_id) if user_id else 'SYSTEM',
@@ -686,9 +696,9 @@ def log_booking(
         if base_fare > 0:
             components.append(AtPricingComponent(
                 pricing_snapshot_id = snapshot.id,
-                component_type      = 'BASE_FARE',
-                scope               = 'SUPPLIER',
-                direction           = 'DEBIT',
+                component_type      = 'base_fare',
+                scope               = 'supplier',
+                direction           = 'debit',
                 source              = 'AIRLINE',
                 amount              = base_fare,
                 original_amount     = base_fare,
@@ -707,10 +717,10 @@ def log_booking(
                 if t_amt_bdt > 0:
                     components.append(AtPricingComponent(
                         pricing_snapshot_id = snapshot.id,
-                        component_type      = 'TAX',
+                        component_type      = 'tax',
                         code                = t_item["code"],
-                        scope               = 'SUPPLIER',
-                        direction           = 'DEBIT',
+                        scope               = 'supplier',
+                        direction           = 'debit',
                         source              = 'GOVERNMENT' if t_item["code"] not in ['YQ', 'YR'] else 'AIRLINE',
                         amount              = t_amt_bdt,
                         original_amount     = Decimal(str(t_item["amount"])),
@@ -725,9 +735,9 @@ def log_booking(
         elif tax_amount > 0:
             components.append(AtPricingComponent(
                 pricing_snapshot_id = snapshot.id,
-                component_type      = 'TAX',
-                scope               = 'SUPPLIER',
-                direction           = 'DEBIT',
+                component_type      = 'tax',
+                scope               = 'supplier',
+                direction           = 'debit',
                 source              = 'AIRLINE',
                 amount              = tax_amount,
                 original_amount     = Decimal(str(prices["tax"])) if prices["tax"] else None,
@@ -743,10 +753,10 @@ def log_booking(
         if service_fee > 0:
             components.append(AtPricingComponent(
                 pricing_snapshot_id = snapshot.id,
-                component_type      = 'FEE',
-                component_subtype   = 'SERVICE',
-                scope               = 'CUSTOMER',
-                direction           = 'DEBIT',
+                component_type      = 'service_fee',
+                component_subtype   = 'service',
+                scope               = 'customer',
+                direction           = 'debit',
                 source              = 'OTA',
                 amount              = service_fee,
                 original_amount     = service_fee,
@@ -761,10 +771,10 @@ def log_booking(
         if discount_amount > 0:
             components.append(AtPricingComponent(
                 pricing_snapshot_id = snapshot.id,
-                component_type      = 'DISCOUNT',
+                component_type      = 'discount',
                 code                = 'PROMO',
-                scope               = 'CUSTOMER',
-                direction           = 'CREDIT',
+                scope               = 'customer',
+                direction           = 'credit',
                 source              = 'OTA',
                 amount              = discount_amount,
                 original_amount     = discount_amount,
@@ -780,10 +790,10 @@ def log_booking(
                 if comm_item["amount"] > 0:
                     components.append(AtPricingComponent(
                         pricing_snapshot_id = snapshot.id,
-                        component_type      = 'COMMISSION',
+                        component_type      = 'commission',
                         code                = comm_item["code"],
-                        scope               = 'INTERNAL',
-                        direction           = 'CREDIT',
+                        scope               = 'internal',
+                        direction           = 'credit',
                         source              = 'AIRLINE',
                         amount              = comm_item["amount"],
                         original_amount     = comm_item["amount"],
@@ -917,7 +927,7 @@ def log_ticket(
 
             if existing_ticket:
                 existing_ticket.ticket_number = ticket_number
-                existing_ticket.status = 'ISSUED'
+                existing_ticket.status = existing_ticket.ticket_status = 'ISSUED'
                 existing_ticket.pnr = request.pnr
                 existing_ticket.issued_at = datetime.datetime.utcnow()
                 existing_ticket.validating_carrier = request.validating_carrier
@@ -928,6 +938,7 @@ def log_ticket(
                     passenger_id       = passenger.id,
                     ticket_number      = ticket_number,
                     status             = 'ISSUED',
+                    ticket_status      = 'ISSUED',
                     pnr                = request.pnr,
                     validating_carrier = request.validating_carrier,
                     issued_at          = datetime.datetime.utcnow(),
@@ -980,7 +991,7 @@ def log_ticket(
 
             new_snapshot = AtPricingSnapshot(
                 booking_id       = booking.id,
-                operation        = 'TICKET',
+                operation        = 'ticketing',       # PricingSnapshotTypeEnum
                 source           = supplier_code.split('-')[0].upper() if supplier_code else 'SYSTEM',
                 supplier_id      = supplier_id,
                 created_by       = str(user_id) if user_id else 'SYSTEM',
@@ -1421,12 +1432,16 @@ def get_booking_snapshot(pnr: str) -> Optional[Dict[str, Any]]:
         tickets = db.query(AtFlightTicket).filter(AtFlightTicket.booking_id == booking.id).all()
         return {
             "booking_id": booking.id,
+            "user_id": booking.user_id,
+            "agency_id": booking.agency_id,
             "supplier_code": booking.gds_source,
             "status": booking.status,
             # Supplier fare (base + taxes) — our fees/discounts are not part of what the airline charges
             "booked_fare_bdt": Decimal(str(booking.base_fare or 0)) + Decimal(str(booking.tax_amount or 0)),
             "passenger_types": [{"Code": c, "Quantity": str(n)} for c, n in ptc_counts.items()],
             "issued_tickets": [t.ticket_number for t in tickets if t.ticket_number and t.status == "ISSUED"],
+            # Tickets we know are no longer live — filters stale supplier ticket lists (see operations._live_tickets)
+            "inactive_tickets": [t.ticket_number for t in tickets if t.ticket_number and t.status != "ISSUED"],
         }
     except Exception as exc:
         write_log(exc, source="flight.logger.get_booking_snapshot", type="error")
@@ -1503,6 +1518,161 @@ def log_ticket_status_change(
     except Exception as exc:
         db.rollback()
         write_log(exc, source=f"flight.logger.{action}", type="error")
+        return False
+    finally:
+        db.close()
+
+
+def log_reissue(
+    pnr: str,
+    old_ticket_numbers: List[str],
+    new_tickets: List[Dict[str, Any]],
+    new_segments: List[Dict[str, Any]],
+    amount: Any,
+    currency: Optional[str],
+    supplier_reference: Optional[Any] = None,
+    user_id: Optional[str] = None,
+) -> bool:
+    """
+    Records a completed exchange (reissue):
+      - old tickets → EXCHANGED, their open coupons → EXCHANGED
+      - the booking's unflown segments → EXCHANGED (status XX); the new flights are added as segments
+      - one new ISSUED ticket per passenger (original_ticket_id → the ticket it replaces) with coupons
+      - an AtFlightReissue row per old → new pair, and an audit event with the amount collected
+    `new_tickets` items: {"TicketNumber": ..., "PassengerName": ...}. Returns True when saved.
+    """
+    db = next(get_ota_db_session())
+    try:
+        booking = _find_booking(db, pnr)
+        if not booking:
+            write_log(f"[REISSUE] Booking not found for PNR {pnr}", source="flight.logger", type="warning")
+            return False
+
+        now = datetime.datetime.utcnow()
+        actor = int(user_id) if user_id and str(user_id).isdigit() else None
+
+        # ── Old tickets and their open coupons ───────────────────────────
+        old_rows = db.query(AtFlightTicket).filter(
+            AtFlightTicket.booking_id == booking.id,
+            AtFlightTicket.ticket_number.in_(old_ticket_numbers),
+        ).all() if old_ticket_numbers else []
+        for t in old_rows:
+            t.status = t.ticket_status = "EXCHANGED"
+            t.exchanged_at = now
+            for c in t.coupons:
+                if c.coupon_status == "OPEN":
+                    c.coupon_status = "EXCHANGED"
+
+        # ── Itinerary: retire unflown segments, add the new flights ──────
+        existing = db.query(AtBookingSegment).filter(AtBookingSegment.booking_id == booking.id).all()
+        for seg in existing:
+            if seg.departure_at and seg.departure_at > now and seg.segment_status != "EXCHANGED":
+                seg.segment_status = "EXCHANGED"
+                seg.status = "XX"
+        journey_offset = max((j.journey_sequence or 0 for j in db.query(AtBookingJourney).filter(
+            AtBookingJourney.booking_id == booking.id).all()), default=0)
+        segment_offset = max((s.segment_number or 0 for s in existing), default=0)
+        added_segments = _insert_journeys(db, booking.id, _build_journeys(new_segments or []),
+                                          journey_offset=journey_offset, segment_offset=segment_offset)
+
+        # ── New tickets, paired with the ticket each one replaces ────────
+        parsed = [{"ticket_number": str(t.get("TicketNumber")), "passenger_name": t.get("PassengerName") or ""}
+                  for t in new_tickets if t.get("TicketNumber")]
+        if len(parsed) == 1 and len(old_rows) == 1:
+            pairs = [(parsed[0]["ticket_number"], old_rows[0])]
+        else:
+            by_pax = {t.passenger_id: t for t in old_rows if t.passenger_id}
+            pax = [p for p in db.query(AtBookingPassenger).filter(
+                AtBookingPassenger.booking_id == booking.id).order_by(AtBookingPassenger.id).all() if p.id in by_pax]
+            mapping = _match_tickets_to_passengers(parsed, pax)
+            pairs = [(p["ticket_number"], by_pax.get(mapping[p["ticket_number"]].id) if p["ticket_number"] in mapping else None)
+                     for p in parsed]
+            # Anything still unpaired takes the remaining old tickets in order
+            spare = [t for t in old_rows if t not in {o for _, o in pairs if o}]
+            pairs = [(n, o or (spare.pop(0) if spare else None)) for n, o in pairs]
+
+        # The backoffice schema requires the passenger and the replaced ticket on every row
+        unpaired = [n for n, o in pairs if not (o and o.passenger_id)]
+        if unpaired:
+            write_log(f"[REISSUE] PNR {pnr}: no replaced ticket / passenger found for new tickets {unpaired}; "
+                      f"they are listed in the audit event only", source="flight.logger", type="warning")
+        pairs = [(n, o) for n, o in pairs if o and o.passenger_id]
+        share = (Decimal(str(amount or 0)) / len(pairs)).quantize(Decimal("0.01")) if pairs else Decimal("0")
+
+        new_numbers = []
+        for number, old in pairs:
+            if db.query(AtFlightTicket).filter(AtFlightTicket.ticket_number == number).first():
+                continue   # already recorded (retried confirm)
+            ticket = AtFlightTicket(
+                booking_id         = booking.id,
+                passenger_id       = old.passenger_id,
+                ticket_number      = number,
+                pnr                = pnr,
+                validating_carrier = old.validating_carrier,
+                status             = "ISSUED",
+                ticket_status      = "ISSUED",
+                original_ticket_id = old.id,
+                issued_at          = now,
+                created_by         = actor,
+            )
+            db.add(ticket)
+            db.flush()
+            new_numbers.append(number)
+            for coupon_num, seg in enumerate(added_segments, start=1):
+                db.add(AtTicketCoupon(
+                    ticket_id         = ticket.id,
+                    segment_id        = seg.id,
+                    coupon_number     = coupon_num,
+                    coupon_status     = "OPEN",
+                    departure_airport = seg.origin,
+                    arrival_airport   = seg.destination,
+                    departure_time    = seg.departure_at,
+                    carrier           = seg.marketing_carrier or seg.carrier_code,
+                    flight_number     = seg.flight_number,
+                    fare_basis        = seg.fare_basis,
+                    booking_class     = seg.booking_class,
+                ))
+            db.add(AtFlightReissue(
+                booking_id             = booking.id,
+                original_ticket_id     = old.id,
+                new_ticket_id          = ticket.id,
+                original_ticket_number = old.ticket_number,
+                new_ticket_number      = number,
+                new_segments           = new_segments or None,
+                total_payable          = share,
+                currency               = (currency or DEFAULT_CURRENCY).upper()[:3],
+                status                 = "completed",
+                supplier_reference     = str(supplier_reference) if supplier_reference else None,
+                actioned_by            = actor,
+                processed_at           = now,
+            ))
+
+        if not new_numbers and parsed:
+            write_log(f"[REISSUE] New tickets for PNR {pnr} were already recorded", source="flight.logger", type="info")
+        elif not parsed:
+            write_log(f"[REISSUE] Supplier returned no new ticket numbers for PNR {pnr}", source="flight.logger", type="warning")
+
+        db.add(AtAuditEvent(
+            booking_id=booking.id,
+            event_type="REISSUE",
+            old_value=",".join(old_ticket_numbers),
+            new_value=",".join(t["ticket_number"] for t in parsed),
+            details={"pnr": pnr, "old_tickets": old_ticket_numbers, "new_tickets": [t["ticket_number"] for t in parsed],
+                     "amount_collected": str(amount), "currency": currency,
+                     "supplier_reference": str(supplier_reference) if supplier_reference else None},
+            actor_type="USER" if user_id else "SYSTEM",
+            actor_id=str(user_id) if user_id else None,
+        ))
+        db.add(AtBookingStatusHistory(
+            booking_id=booking.id, old_status=booking.status, new_status=booking.status,
+            remarks=f"Reissued {', '.join(old_ticket_numbers)} → {', '.join(t['ticket_number'] for t in parsed) or 'n/a'} "
+                    f"(collected {currency} {amount})",
+        ))
+        db.commit()
+        return True
+    except Exception as exc:
+        db.rollback()
+        write_log(exc, source="flight.logger.log_reissue", type="error")
         return False
     finally:
         db.close()

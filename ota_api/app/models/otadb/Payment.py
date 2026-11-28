@@ -29,7 +29,7 @@ class Payment(OtaDbBase):
     payment_type     = Column(String(20), nullable=True, default='COLLECTION')  # COLLECTION|ADDITIONAL_COLLECTION|REFUND_RETURN
     payment_method   = Column(String(50), nullable=True)      # CASH|BKASH|CARD|BANK_TRANSFER|...
     payment_gateway  = Column(String(50), nullable=True)
-    gateway_transaction_id = Column(String(255), nullable=True, unique=True)
+    gateway_transaction_id = Column("transaction_id", String(255), nullable=True, unique=True)
     
     payment_status   = Column(Enum(
                          'PENDING',

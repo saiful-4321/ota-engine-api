@@ -331,16 +331,29 @@ class PNRDetailsRequest(BaseModel):
 
 class CancelItineraryRequest(BaseModel):
     pnr: str = Field(..., description="Passenger Name Record (PNR) locator to cancel")
-    cancel_segments: Optional[bool] = Field(True, description="Cancel all flight segments")
+    cancel_segments: Optional[bool] = Field(True, description="Cancel all flight segments (partial cancellation is not supported yet)")
     supplier: Optional[str] = Field(None, description=_SUPPLIER_DESC)
 
     @validator("pnr")
     def _check_pnr(cls, v):
         return _pnr(v)
 
+    @validator("cancel_segments", pre=True, always=True)
+    def _whole_itinerary_only(cls, v):
+        if v is False:
+            raise ValueError("partial cancellation is not supported yet — send cancel_segments=true to cancel the whole itinerary")
+        return True
+
 class VoidTicketRequest(BaseModel):
     ticket_number: str = Field(..., description="The electronic ticket number to void")
     pnr: str = Field(..., description="The associated PNR")
+    cancel_itinerary: bool = Field(
+        True,
+        description=(
+            "When the voided ticket was the last live ticket on the PNR, also cancel the flights so the seats are "
+            "released (avoids airline no-show charges). Set false to keep the booking to re-ticket it."
+        ),
+    )
     supplier: Optional[str] = Field(None, description=_SUPPLIER_DESC)
 
     @validator("ticket_number")
@@ -455,3 +468,249 @@ class FareRulesRequest(BaseModel):
     def search_offer_id(self) -> Optional[str]:
         segment = self.flight_segment or {}
         return self.offer_id or segment.get("offer_id") or segment.get("offerId") or segment.get("id")
+
+
+# ===========================================================================
+# Booking changes (the PNR is kept and the ticket is not reissued)
+# Passengers and segments are addressed by their 1-based position in the PNR, as listed by
+# /pnr/details. Errors that depend only on the request are 422; errors that depend on the
+# PNR (passenger 5 of a 2-passenger booking) are 400.
+# ===========================================================================
+
+_SSR_CODE_RE = re.compile(r"^[A-Z]{4}$")
+_SSR_TEXT_RE = re.compile(r"^[A-Z0-9 ./\-*()]*$")
+_COUNTRY_RE  = re.compile(r"^[A-Z]{2}$")
+_EMAIL_RE    = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+# Managed by the booking itself or by /pnr/passengers/update — never added or removed as free SSRs
+SYSTEM_SSR_CODES = frozenset({
+    "DOCS", "DOCA", "DOCO", "FOID", "FQTV", "FQTR", "FQTU", "CTCE", "CTCM", "CTCR",
+    "INFT", "TKNE", "TKNA", "TKNM", "TKNC", "ADTK", "ASVC", "SEAT", "RQST",
+})
+
+
+def _country(value: Optional[str], field: str) -> Optional[str]:
+    if value is None:
+        return value
+    v = str(value).strip().upper()
+    if not _COUNTRY_RE.match(v):
+        raise ValueError(f"'{field}' must be a 2-letter ISO country code")
+    return v
+
+
+def _unique_positions(values: List[int], field: str) -> List[int]:
+    if len(set(values)) != len(values):
+        raise ValueError(f"'{field}' lists the same position more than once")
+    return values
+
+
+class TravelDocumentUpdate(BaseModel):
+    number: str = Field(..., min_length=3, max_length=20, description="Passport number")
+    expiry: str = Field(..., description="Expiry date YYYY-MM-DD (must be in the future)")
+    issue_country: str = Field(..., description="Issuing country, ISO 3166-1 alpha-2")
+    nationality: Optional[str] = Field(None, description="Nationality, ISO alpha-2. Defaults to issue_country")
+    type: str = Field("P", description="Document type: P = passport")
+
+    @validator("number")
+    def _check_number(cls, v):
+        v = re.sub(r"\s", "", v).upper()
+        if not v.isalnum():
+            raise ValueError("'number' may contain letters and digits only")
+        return v
+
+    @validator("expiry")
+    def _check_expiry(cls, v):
+        if _parse_date(v, "expiry") <= datetime.date.today():
+            raise ValueError("travel document is expired")
+        return str(v)[:10]
+
+    @validator("issue_country")
+    def _check_issue_country(cls, v):
+        return _country(v, "issue_country")
+
+    @validator("nationality")
+    def _check_nationality(cls, v):
+        return _country(v, "nationality")
+
+    @validator("type")
+    def _check_type(cls, v):
+        v = str(v or "P").strip().upper()
+        if v != "P":
+            raise ValueError("only passports (type 'P') are supported")
+        return v
+
+
+class FrequentFlyerUpdate(BaseModel):
+    airline: str = Field(..., description="Programme airline, 2-character IATA code")
+    number: str = Field(..., min_length=2, max_length=25, description="Membership number")
+
+    @validator("airline")
+    def _check_airline(cls, v):
+        if not _AIRLINE_RE.match(str(v).strip()):
+            raise ValueError("'airline' must be a 2-character IATA code")
+        return str(v).strip().upper()
+
+    @validator("number")
+    def _check_number(cls, v):
+        v = re.sub(r"\s", "", v).upper()
+        if not v.isalnum():
+            raise ValueError("'number' may contain letters and digits only")
+        return v
+
+
+class NameCorrection(BaseModel):
+    first_name: str = Field(..., min_length=1, max_length=60)
+    last_name: str = Field(..., min_length=2, max_length=60)
+
+    @validator("first_name", "last_name")
+    def _check_name(cls, v):
+        v = " ".join(str(v).split()).upper()
+        if not re.match(r"^[A-Z][A-Z \-']*$", v):
+            raise ValueError("names may contain letters, spaces, hyphens and apostrophes only")
+        return v
+
+
+class PassengerChange(BaseModel):
+    passenger: int = Field(..., ge=1, le=9, description="Passenger position in the PNR (1 = first)")
+    document: Optional[TravelDocumentUpdate] = Field(None, description="Add or replace the passport (DOCS)")
+    frequent_flyer: Optional[FrequentFlyerUpdate] = Field(None, description="Add a frequent-flyer number (FQTV)")
+    email: Optional[str] = Field(None, max_length=120, description="Passenger email (airline contact, CTCE)")
+    phone: Optional[str] = Field(None, max_length=20, description="Passenger mobile (airline contact, CTCM)")
+    name: Optional[NameCorrection] = Field(None, description="Name correction — Sabre only, before ticketing; the airline may refuse")
+
+    @validator("email")
+    def _check_email(cls, v):
+        if v is not None and not _EMAIL_RE.match(v.strip()):
+            raise ValueError("'email' is not a valid email address")
+        return v.strip().lower() if v else v
+
+    @validator("phone")
+    def _check_phone(cls, v):
+        if v is None:
+            return v
+        digits = re.sub(r"[\s\-()]", "", v)
+        if not re.match(r"^\+?\d{7,15}$", digits):
+            raise ValueError("'phone' must be 7-15 digits, optionally starting with +")
+        return digits
+
+    @root_validator(skip_on_failure=True)
+    def _something_to_change(cls, values):
+        if not any(values.get(k) for k in ("document", "frequent_flyer", "email", "phone", "name")):
+            raise ValueError("send at least one of document, frequent_flyer, email, phone, name")
+        return values
+
+
+class PassengerUpdateRequest(BaseModel):
+    pnr: str = Field(..., description="PNR locator")
+    passengers: List[PassengerChange] = Field(..., min_items=1, max_items=9)
+    supplier: Optional[str] = Field(None, description=_SUPPLIER_DESC)
+
+    @validator("pnr")
+    def _check_pnr(cls, v):
+        return _pnr(v)
+
+    @validator("passengers")
+    def _one_change_per_passenger(cls, v):
+        _unique_positions([p.passenger for p in v], "passengers")
+        return v
+
+
+class SSRItem(BaseModel):
+    passenger: int = Field(..., ge=1, le=9, description="Passenger position in the PNR (1 = first)")
+    code: str = Field(..., description="4-letter IATA SSR code, e.g. WCHR, VGML, UMNR")
+    text: Optional[str] = Field(None, max_length=70, description="Free text for the airline (A-Z, 0-9, space . / - * ( ))")
+    segments: Optional[List[int]] = Field(None, description="Segment positions it applies to. Default: every segment")
+
+    @validator("code")
+    def _check_code(cls, v):
+        v = str(v).strip().upper()
+        if not _SSR_CODE_RE.match(v):
+            raise ValueError("'code' must be a 4-letter SSR code")
+        if v in SYSTEM_SSR_CODES:
+            raise ValueError(f"{v} is managed by the booking or by /pnr/passengers/update and cannot be sent as an SSR")
+        return v
+
+    @validator("text")
+    def _check_text(cls, v):
+        if v is None:
+            return v
+        v = " ".join(str(v).split()).upper()
+        if not _SSR_TEXT_RE.match(v):
+            raise ValueError("'text' may contain A-Z, 0-9, space and . / - * ( ) only")
+        return v or None
+
+    @validator("segments")
+    def _check_segments(cls, v):
+        if v is None:
+            return v
+        if not v or any(s < 1 for s in v):
+            raise ValueError("'segments' must be positive segment positions")
+        return _unique_positions(v, "segments")
+
+
+class SSRRequest(BaseModel):
+    pnr: str = Field(..., description="PNR locator")
+    services: List[SSRItem] = Field(..., min_items=1, max_items=20)
+    supplier: Optional[str] = Field(None, description=_SUPPLIER_DESC)
+
+    @validator("pnr")
+    def _check_pnr(cls, v):
+        return _pnr(v)
+
+    @validator("services")
+    def _no_duplicates(cls, v):
+        keys = [(s.passenger, s.code) for s in v]
+        if len(set(keys)) != len(keys):
+            raise ValueError("the same SSR code is listed twice for one passenger")
+        return v
+
+
+class SegmentCancelRequest(BaseModel):
+    pnr: str = Field(..., description="PNR locator")
+    segments: List[int] = Field(..., min_items=1, max_items=16, description="Segment positions to cancel (1 = first flight)")
+    supplier: Optional[str] = Field(None, description=_SUPPLIER_DESC)
+
+    @validator("pnr")
+    def _check_pnr(cls, v):
+        return _pnr(v)
+
+    @validator("segments")
+    def _check_segments(cls, v):
+        if any(s < 1 for s in v):
+            raise ValueError("'segments' must be positive segment positions")
+        return sorted(_unique_positions(v, "segments"))
+
+
+class SplitPNRRequest(BaseModel):
+    pnr: str = Field(..., description="PNR locator")
+    passengers: List[int] = Field(..., min_items=1, max_items=8, description="Passenger positions to move to the new PNR")
+    supplier: Optional[str] = Field(None, description=_SUPPLIER_DESC)
+
+    @validator("pnr")
+    def _check_pnr(cls, v):
+        return _pnr(v)
+
+    @validator("passengers")
+    def _check_passengers(cls, v):
+        if any(p < 1 for p in v):
+            raise ValueError("'passengers' must be positive passenger positions")
+        return sorted(_unique_positions(v, "passengers"))
+
+
+class TicketingDeadlineRequest(BaseModel):
+    pnr: str = Field(..., description="PNR locator")
+    supplier: Optional[str] = Field(None, description=_SUPPLIER_DESC)
+
+    @validator("pnr")
+    def _check_pnr(cls, v):
+        return _pnr(v)
+
+
+class HoldExpireRequest(BaseModel):
+    dry_run: bool = Field(False, description="List the holds that would be cancelled without cancelling anything")
+    grace_minutes: int = Field(0, ge=0, le=1440, description="Also treat holds expiring within this many minutes as expired")
+    pnr: Optional[str] = Field(None, description="Only this booking (default: every unticketed hold)")
+    limit: int = Field(50, ge=1, le=200, description="Maximum bookings processed in one call")
+
+    @validator("pnr")
+    def _check_pnr(cls, v):
+        return _pnr(v) if v else v

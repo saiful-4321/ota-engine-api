@@ -5,13 +5,15 @@ from app.models.flight_schemas import (
     PNRDetailsRequest, CancelItineraryRequest, VoidTicketRequest, ExchangeTicketRequest,
     ExchangeQuoteRequest, RefundQuoteRequest, RefundTicketRequest,
     SeatMapRequest, BaggageAllowanceRequest, QueueRequest, FareRulesRequest,
-    RepricePNRRequest,
+    RepricePNRRequest, PassengerUpdateRequest, SSRRequest, SegmentCancelRequest, SplitPNRRequest,
+    TicketingDeadlineRequest, HoldExpireRequest,
 )
-from app.helpers.flight import ALL_SUPPLIERS, operations, handle_errors, run_flight_search
-from app.utils.request_utils import get_optional_user_id
+from app.helpers.flight import ALL_SUPPLIERS, operations, changes, handle_errors, run_flight_search
+from app.helpers.flight.access import get_caller
 
 # Endpoints are plain `def`: FastAPI runs them in its threadpool, so blocking supplier HTTP calls
 # never stall the event loop. Workflows live in app/helpers/flight (search, operations).
+# Every endpoint resolves the caller (acting user + agency, see access.py) — 403 when it is not allowed.
 router = APIRouter()
 
 _S = Query(
@@ -41,16 +43,17 @@ _SEARCH_S = Query(
         "Supplier-agnostic search. By default (`?supplier=all`) every active supplier is searched in "
         "parallel and results are merged by price. `?supplier=sabre` / `?supplier=travelport` limits the "
         "fan-out to one provider; a supplier code like `?supplier=SABRE-BD-DAC` queries one supplier. "
-        "Every search is logged asynchronously to `flight_search_requests_log`."
+        "Every search is logged asynchronously to `at_flight_search_requests_log`."
     )
 )
+@handle_errors
 def search_flights(
     request: FlightSearchRequest,
     http_request: Request,
     background_tasks: BackgroundTasks,
     supplier: str = _SEARCH_S,
 ):
-    return run_flight_search(request, http_request, background_tasks, supplier)
+    return run_flight_search(request, http_request, background_tasks, supplier, get_caller(http_request))
 
 
 # ===========================================================================
@@ -60,8 +63,8 @@ def search_flights(
 @router.post("/price", summary="Price / Revalidate Itinerary",
              description="Verifies live pricing for a given flight itinerary.")
 @handle_errors
-def price_flight(request: FlightPricingRequest, supplier: str = _S):
-    return operations.price_flight(request, supplier)
+def price_flight(request: FlightPricingRequest, http_request: Request, supplier: str = _S):
+    return operations.price_flight(request, supplier, get_caller(http_request))
 
 
 # ===========================================================================
@@ -76,14 +79,14 @@ def price_flight(request: FlightPricingRequest, supplier: str = _S):
              ))
 @handle_errors
 def book_flight(request: FlightBookingRequest, http_request: Request, supplier: str = _S):
-    return operations.book(request, supplier, get_optional_user_id(http_request))
+    return operations.book(request, supplier, get_caller(http_request))
 
 
 @router.post("/pnr/details", summary="Get PNR Details",
              description="Retrieves full details of an existing booking / PNR.")
 @handle_errors
-def pnr_details(request: PNRDetailsRequest, supplier: str = _S):
-    return operations.pnr_details(request, supplier)
+def pnr_details(request: PNRDetailsRequest, http_request: Request, supplier: str = _S):
+    return operations.pnr_details(request, supplier, get_caller(http_request))
 
 
 @router.post("/pnr/cancel", summary="Cancel Itinerary",
@@ -93,7 +96,7 @@ def pnr_details(request: PNRDetailsRequest, supplier: str = _S):
              ))
 @handle_errors
 def pnr_cancel(request: CancelItineraryRequest, http_request: Request, supplier: str = _S):
-    return operations.cancel_pnr(request, supplier, get_optional_user_id(http_request))
+    return operations.cancel_pnr(request, supplier, get_caller(http_request))
 
 
 @router.post(
@@ -105,15 +108,117 @@ def pnr_cancel(request: CancelItineraryRequest, http_request: Request, supplier:
     )
 )
 @handle_errors
-def pnr_reprice(request: RepricePNRRequest, supplier: str = _S):
-    return operations.reprice_pnr(request, supplier)
+def pnr_reprice(request: RepricePNRRequest, http_request: Request, supplier: str = _S):
+    return operations.reprice_pnr(request, supplier, get_caller(http_request))
+
+
+# ===========================================================================
+# Booking changes — the PNR is kept and tickets are not reissued.
+# Passengers and segments are addressed by position (1 = first), as listed by /pnr/details.
+# 422 = invalid request, 400 = does not fit this PNR, 501 = not available for this supplier.
+# ===========================================================================
+
+@router.post(
+    "/pnr/passengers/update",
+    summary="Update Passenger Details",
+    description=(
+        "Adds or replaces a passenger's passport (DOCS), frequent-flyer number, email and phone (also sent to "
+        "the airline as CTCE / CTCM). Several passengers per call. `name` corrects a name — Sabre only, before "
+        "ticketing, and the airline may still refuse it."
+    ),
+)
+@handle_errors
+def pnr_passengers_update(request: PassengerUpdateRequest, http_request: Request, supplier: str = _S):
+    return changes.update_passengers(request, supplier, get_caller(http_request))
+
+
+@router.post(
+    "/pnr/ssr/add",
+    summary="Add SSR",
+    description=(
+        "Adds special service requests: meals (VGML, MOML …), wheelchair (WCHR / WCHS / WCHC), UMNR, pets, "
+        "bassinet (BSCT), medical (MEDA) … for all segments or the listed ones. SSRs already on the PNR are "
+        "skipped. System SSRs (DOCS, FQTV, CTCE …) are rejected — use /pnr/passengers/update."
+    ),
+)
+@handle_errors
+def pnr_ssr_add(request: SSRRequest, http_request: Request, supplier: str = _S):
+    return changes.add_ssrs(request, supplier, get_caller(http_request))
+
+
+@router.post(
+    "/pnr/ssr/remove",
+    summary="Remove SSR",
+    description=(
+        "Removes SSRs by passenger and code. Nothing is removed unless every listed SSR exists. "
+        "Travelport: special meals only (other SSRs return 501)."
+    ),
+)
+@handle_errors
+def pnr_ssr_remove(request: SSRRequest, http_request: Request, supplier: str = _S):
+    return changes.remove_ssrs(request, supplier, get_caller(http_request))
+
+
+@router.post(
+    "/pnr/segments/cancel",
+    summary="Cancel Segments",
+    description=(
+        "Cancels some flights of an unticketed PNR (e.g. the return of a round trip) and keeps the rest. "
+        "Reprice (/pnr/reprice) before ticketing. Cancelling every segment → use /pnr/cancel; ticketed PNRs "
+        "need /ticket/exchange or /ticket/refund."
+    ),
+)
+@handle_errors
+def pnr_segments_cancel(request: SegmentCancelRequest, http_request: Request, supplier: str = _S):
+    return changes.cancel_segments(request, supplier, get_caller(http_request))
+
+
+@router.post(
+    "/pnr/split",
+    summary="Split PNR",
+    description=(
+        "Moves the listed passengers to a new PNR (returned as `new_pnr`) so they can be changed, cancelled or "
+        "refunded on their own. At least one passenger stays; lap infants stay with an adult. Travelport only "
+        "(Sabre returns 501)."
+    ),
+)
+@handle_errors
+def pnr_split(request: SplitPNRRequest, http_request: Request, supplier: str = _S):
+    return changes.split_pnr(request, supplier, get_caller(http_request))
+
+
+@router.post(
+    "/pnr/ticketing-deadline",
+    summary="Ticketing Deadline",
+    description=(
+        "Live ticketing deadline: the airline's (supplier field or airline message such as 'TKT BY 12NOV 2359') "
+        "and our hold limit (supplier hold_time_limit), whichever is earlier, with minutes left. "
+        "The airline deadline is saved on the booking."
+    ),
+)
+@handle_errors
+def pnr_ticketing_deadline(request: TicketingDeadlineRequest, http_request: Request, supplier: str = _S):
+    return changes.ticketing_deadline(request, supplier, get_caller(http_request))
+
+
+@router.post(
+    "/holds/expire",
+    summary="Expire Unticketed Holds",
+    description=(
+        "Staff / scheduler job: cancels unticketed bookings whose deadline has passed (or passes within "
+        "`grace_minutes`), after re-checking each PNR live. `dry_run` lists them without cancelling."
+    ),
+)
+@handle_errors
+def holds_expire(request: HoldExpireRequest, http_request: Request):
+    return changes.expire_holds(request, get_caller(http_request))
 
 
 @router.post("/pnr/queue", summary="Place PNR on Queue",
              description="Places a PNR on a specific agency queue.")
 @handle_errors
-def queue_place(request: QueueRequest, supplier: str = _S):
-    return operations.queue_pnr(request, supplier)
+def queue_place(request: QueueRequest, http_request: Request, supplier: str = _S):
+    return operations.queue_pnr(request, supplier, get_caller(http_request))
 
 
 # ===========================================================================
@@ -128,14 +233,14 @@ def queue_place(request: QueueRequest, supplier: str = _S):
              ))
 @handle_errors
 def ticket_issue(request: TicketingRequest, http_request: Request, supplier: str = _S):
-    return operations.issue_ticket(request, supplier, get_optional_user_id(http_request))
+    return operations.issue_ticket(request, supplier, get_caller(http_request))
 
 
 @router.post("/ticket/void", summary="Void Flight Ticket",
              description="Voids a previously issued electronic ticket (typically same day as issue).")
 @handle_errors
 def ticket_void(request: VoidTicketRequest, http_request: Request, supplier: str = _S):
-    return operations.void_ticket(request, supplier, get_optional_user_id(http_request))
+    return operations.void_ticket(request, supplier, get_caller(http_request))
 
 
 @router.post("/ticket/exchange/quote", summary="Quote Ticket Exchange (Reissue)",
@@ -144,8 +249,8 @@ def ticket_void(request: VoidTicketRequest, http_request: Request, supplier: str
                  "amount to collect and a `quote_id` for /ticket/exchange."
              ))
 @handle_errors
-def ticket_exchange_quote(request: ExchangeQuoteRequest, supplier: str = _S):
-    return operations.quote_exchange(request, supplier)
+def ticket_exchange_quote(request: ExchangeQuoteRequest, http_request: Request, supplier: str = _S):
+    return operations.quote_exchange(request, supplier, get_caller(http_request))
 
 
 @router.post("/ticket/exchange", summary="Exchange Ticket (Reissue)",
@@ -156,14 +261,14 @@ def ticket_exchange_quote(request: ExchangeQuoteRequest, supplier: str = _S):
              ))
 @handle_errors
 def ticket_exchange(request: ExchangeTicketRequest, http_request: Request):
-    return operations.exchange_ticket(request, get_optional_user_id(http_request))
+    return operations.exchange_ticket(request, get_caller(http_request))
 
 
 @router.post("/ticket/refund/quote", summary="Quote Ticket Refund",
              description="Prices a refund (refundable amount and penalty) without changing anything.")
 @handle_errors
-def ticket_refund_quote(request: RefundQuoteRequest, supplier: str = _S):
-    return operations.quote_refund(request, supplier)
+def ticket_refund_quote(request: RefundQuoteRequest, http_request: Request, supplier: str = _S):
+    return operations.quote_refund(request, supplier, get_caller(http_request))
 
 
 @router.post("/ticket/refund", summary="Refund Ticket",
@@ -173,7 +278,7 @@ def ticket_refund_quote(request: RefundQuoteRequest, supplier: str = _S):
              ))
 @handle_errors
 def ticket_refund(request: RefundTicketRequest, http_request: Request, supplier: str = _S):
-    return operations.refund_ticket(request, supplier, get_optional_user_id(http_request))
+    return operations.refund_ticket(request, supplier, get_caller(http_request))
 
 
 # ===========================================================================
@@ -187,8 +292,8 @@ def ticket_refund(request: RefundTicketRequest, http_request: Request, supplier:
                  "Some airlines do not publish seat maps through the GDS; those return 502 with the airline's message."
              ))
 @handle_errors
-def seat_map(request: SeatMapRequest, supplier: str = _S):
-    return operations.seat_map(request, supplier)
+def seat_map(request: SeatMapRequest, http_request: Request, supplier: str = _S):
+    return operations.seat_map(request, supplier, get_caller(http_request))
 
 
 @router.post(
@@ -200,8 +305,8 @@ def seat_map(request: SeatMapRequest, supplier: str = _S):
     )
 )
 @handle_errors
-def baggage_allowance(request: BaggageAllowanceRequest, supplier: str = _S):
-    return operations.baggage_allowance(request, supplier)
+def baggage_allowance(request: BaggageAllowanceRequest, http_request: Request, supplier: str = _S):
+    return operations.baggage_allowance(request, supplier, get_caller(http_request))
 
 
 @router.post(
@@ -214,5 +319,5 @@ def baggage_allowance(request: BaggageAllowanceRequest, supplier: str = _S):
     )
 )
 @handle_errors
-def fare_rules(request: FareRulesRequest, supplier: str = _S):
-    return operations.fare_rules(request, supplier)
+def fare_rules(request: FareRulesRequest, http_request: Request, supplier: str = _S):
+    return operations.fare_rules(request, supplier, get_caller(http_request))
