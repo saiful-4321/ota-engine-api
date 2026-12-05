@@ -139,8 +139,10 @@ def collect(booking_id: int, ctx: Context, store: Optional[Store] = None) -> Dic
         wallet = for_agency(s, int(row["agency_id"]))
         if wallet is None:
             raise WalletError("The agency has no wallet.", code="no_wallet")
+        # What each ticket still owes, with its passenger (so the lines group with the issue lines they settle)
         per_ticket = s.rows(
-            "SELECT l.ticket_id, COALESCE(SUM(l.debit), 0) - COALESCE(SUM(l.credit), 0) AS net FROM fin_journal_lines l "
+            "SELECT l.ticket_id, MAX(l.passenger_id) AS passenger_id, "
+            "       COALESCE(SUM(l.debit), 0) - COALESCE(SUM(l.credit), 0) AS net FROM fin_journal_lines l "
             "JOIN fin_accounts a ON a.id = l.account_id WHERE l.booking_id = :b AND a.code = :r GROUP BY l.ticket_id",
             b=booking_id, r=PAY_LATER_RECEIVABLE)
         per_ticket = [r for r in per_ticket if q4(r["net"]) > 0]
@@ -148,12 +150,11 @@ def collect(booking_id: int, ctx: Context, store: Optional[Store] = None) -> Dic
                      agency_name(s, int(row["agency_id"])), ref_type=BOOKING_MODEL, ref_id=booking_id,
                      meta={"booking_id": booking_id, "pay_later": True})
         lines: List[Line] = []
-        for r, part in zip(per_ticket or [{"ticket_id": None}],
+        for r, part in zip(per_ticket or [{"ticket_id": None, "passenger_id": None}],
                            split(outstanding, [r["net"] for r in per_ticket] or [1])):
-            lines.append(Line(AGENCY_WALLETS, debit=part, agency_id=row["agency_id"], wallet_id=wallet.id,
-                              ticket_id=r["ticket_id"], component="fare", memo="Pay-later payment"))
-            lines.append(Line(PAY_LATER_RECEIVABLE, credit=part, agency_id=row["agency_id"], ticket_id=r["ticket_id"],
-                              component="fare", memo="Pay-later payment"))
+            ticket = dict(ticket_id=r["ticket_id"], passenger_id=r["passenger_id"], component="fare", memo="Pay-later payment")
+            lines.append(Line(AGENCY_WALLETS, debit=part, agency_id=row["agency_id"], wallet_id=wallet.id, **ticket))
+            lines.append(Line(PAY_LATER_RECEIVABLE, credit=part, agency_id=row["agency_id"], **ticket))
         posted = journal.post(s, Entry(event_type="pay_later_payment", idempotency_key=f"pay_later_payment:{booking_id}",
                                        lines=lines, booking_id=booking_id, description=f"Pay-later payment — {pnr}",
                                        source_type=BOOKING_MODEL, source_id=booking_id,

@@ -585,15 +585,19 @@ def refund_tickets(booking_id: int, ticket_numbers: Sequence[str], net_refund: A
         fare_only = [r for r in nets if not str(r["component"] or "").endswith("_fee")]
         owed: Dict[Any, Dict[str, Any]] = defaultdict(lambda: {"wallet": ZERO, "receivable": ZERO})
         platform_wallet = platform_agency = None
+        # Net every line of a ticket first (a later payment may sit in another group), then keep what is positive
         for r in fare_only:
-            if r["ledger"] != LEDGER_PLATFORM or r["net"] <= 0:
+            if r["ledger"] != LEDGER_PLATFORM:
                 continue
             if r["account"] == AGENCY_WALLETS:
                 owed[r["ticket_id"]]["wallet"] += r["net"]
-                platform_wallet, platform_agency = r["wallet_id"], r["agency_id"]
+                if r["wallet_id"] is not None:
+                    platform_wallet, platform_agency = r["wallet_id"], r["agency_id"]
             elif r["account"] == PAY_LATER_RECEIVABLE:
                 owed[r["ticket_id"]]["receivable"] += r["net"]
                 platform_agency = platform_agency or r["agency_id"]
+        for v in owed.values():
+            v["wallet"], v["receivable"] = max(ZERO, v["wallet"]), max(ZERO, v["receivable"])
         if platform_wallet is None and platform_agency:
             w = s.row("SELECT id FROM fin_wallets WHERE payable_type = :t AND payable_id = :a AND deleted_at IS NULL",
                       t="App\\Modules\\Agent\\Models\\Agency", a=platform_agency)
