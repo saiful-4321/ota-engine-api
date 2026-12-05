@@ -679,7 +679,8 @@ def refund_tickets(booking_id: int, ticket_numbers: Sequence[str], net_refund: A
 
 # ── Reissue (exchange) ───────────────────────────────────────────────────────
 
-def prepare_extra(booking_id: int, amount: Any, currency: str, ctx: Context, store: Optional[Store] = None) -> None:
+def prepare_extra(booking_id: int, amount: Any, currency: str, ctx: Context, tickets: Optional[int] = None,
+                  store: Optional[Store] = None) -> None:
     """Holds an additional collection (reissue) plus our reissue fee on each tier before the airline is asked."""
     def run(s: Store) -> None:
         b = _booking(s, booking_id)
@@ -687,7 +688,8 @@ def prepare_extra(booking_id: int, amount: Any, currency: str, ctx: Context, sto
             raise WalletError("This booking is not linked to an agency, so its wallet can't be charged.", code="no_agency")
         tiers = quote(s, int(b["agency_id"]), max(D(amount), ZERO), currency, _pax_count(s, booking_id), apply_sub_rule=False)
         platform = next(t for t in tiers if t.tier == TIER_PLATFORM)
-        reissue_fee = fees.compute(s, fees.REISSUE, platform.agency_id, platform.amount, tickets=_pax_count(s, booking_id))
+        reissue_fee = fees.compute(s, fees.REISSUE, platform.agency_id, platform.amount,
+                                   tickets=tickets or _pax_count(s, booking_id))
         if q4(amount) <= 0 and reissue_fee.amount <= 0:
             return
         if q4(amount) > 0:

@@ -40,19 +40,58 @@ def _as_list(value: Any) -> list:
     return value if isinstance(value, list) else [value]
 
 
-def _tp_bag_text(detail: Dict[str, Any]) -> Any:
-    """BaggageAllowanceDetail → '23K' / '1PC' style text, or None when Travelport sent nothing usable."""
-    for item in _as_list(detail.get("BaggageItem")):
-        if item.get("Text"):
-            return item["Text"]
-        for m in _as_list(item.get("Measurement")):
-            if str(m.get("measurementType", "")).lower() == "weight" and m.get("value") is not None:
-                unit = "KG" if str(m.get("unit", "")).lower().startswith("k") else str(m.get("unit", "")).upper()
-                return f"{m['value']}{unit}"
-        if item.get("quantity") is not None:
-            return "No bag" if item["quantity"] == 0 else f"{item['quantity']}PC"
-    texts = _as_list(detail.get("Text"))
-    return texts[0] if texts else None
+_TP_KG_IN_TEXT = re.compile(r"(\d+(?:\.\d+)?)\s*KG", re.IGNORECASE)
+
+
+def _tp_bag_item(item: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    One Travelport BaggageItem → its facts. The structured fields win: `Text` is often only
+    a boilerplate note ("CHGS MAY APPLY IF BAGS EXCEED TTL WT ALLOWANCE") and is kept as the note.
+    Piece-concept items carry the per-piece weight only in Text ("UPTO50LB/23KG ..."), so it is read from there.
+    """
+    note = str(item.get("Text") or "").strip() or None
+    weight = None
+    for m in _as_list(item.get("Measurement")):
+        if str(m.get("measurementType", "")).lower() == "weight" and m.get("value") is not None:
+            unit = str(m.get("unit", "")).lower()
+            weight = f"{m['value']}{'LB' if unit.startswith(('lb', 'pound')) else 'KG'}"
+            break
+    if weight is None and note:
+        found = _TP_KG_IN_TEXT.search(note)
+        weight = f"{found.group(1)}KG" if found else None
+    pieces = item.get("quantity")
+    return {
+        "included":  str(item.get("includedInOfferPrice") or "Yes").strip().lower() != "no" and pieces != 0,
+        "pieces":    pieces,
+        "weight":    weight,
+        "by_weight": bool(item.get("soldByWeightInd")) or (pieces is None and weight is not None),
+        "note":      note,
+    }
+
+
+def _tp_bag_summary(items: list) -> tuple:
+    """
+    All BaggageItems of one kind (checked or carry-on) for one segment → (short text, note), in the
+    same style as the Sabre parser: '30KG', '2PC x 23KG', '1PC', 'No bag'. (None, None) when Travelport sent nothing.
+    Bags not included in the fare (e.g. PRE PAID BAGGAGE) do not count towards the allowance.
+    """
+    if not items:
+        return None, None
+    included = [i for i in items if i["included"]]
+    notes = list(dict.fromkeys(i["note"] for i in (included or items) if i["note"]))
+    note = " · ".join(notes) or None
+    if not included:
+        return "No bag", note
+    # Only items with a quantity or a weight are facts; a Text-only item (often just boilerplate such as
+    # "CHGS MAY APPLY ...") says nothing about the allowance and must not become an invented "1PC".
+    included = [i for i in included if i["pieces"] is not None or i["weight"] is not None]
+    if not included:
+        return None, note   # caller shows the note text itself
+    weight = next((i["weight"] for i in included if i["weight"]), None)
+    if all(i["by_weight"] for i in included):
+        return weight, note
+    pieces = sum(i["pieces"] if isinstance(i["pieces"], int) else 1 for i in included)
+    return (f"{pieces}PC x {weight}" if weight else f"{pieces}PC"), note
 
 
 def _tp_penalties(terms: Dict[str, Any]) -> list:
@@ -71,6 +110,37 @@ def _tp_penalties(terms: Dict[str, Any]) -> list:
                     "percent":  pen.get("Percent"),
                 })
     return out
+
+
+_VALIDATING_KEYS = ("ValidatingAirline", "validatingAirline", "PlatingCarrier", "platingCarrier",
+                    "ValidatingCarrier", "validatingCarrier")
+
+
+def _tp_validating(*nodes: Any) -> str:
+    """
+    The offer's validating (plating) carrier as Travelport states it (TermsAndConditions `ValidatingAirline`,
+    or a plating / validating carrier on the offering or product). "" when not stated — never guessed from
+    the marketing carrier of the first flight (a codeshare is often plated by another airline).
+    """
+    stack = list(nodes)
+    while stack:
+        node = stack.pop(0)
+        if isinstance(node, list):
+            stack.extend(node)
+            continue
+        if not isinstance(node, dict):
+            continue
+        for key in _VALIDATING_KEYS:
+            value = node.get(key)
+            if isinstance(value, str) and len(value.strip()) in (2, 3):
+                return value.strip().upper()
+            if isinstance(value, (dict, list)):
+                stack.append(value)
+        for key, value in node.items():
+            if key not in _VALIDATING_KEYS and isinstance(value, (dict, list)) and key not in (
+                    "BaggageAllowance", "Penalties", "PassengerFlight", "FlightSegment"):
+                stack.append(value)
+    return ""
 
 
 def _tp_offer_details(pbo: Dict[str, Any], products: Dict[str, Any], brands: Dict[str, Any],
@@ -99,14 +169,28 @@ def _tp_offer_details(pbo: Dict[str, Any], products: Dict[str, Any], brands: Dic
         refundable = str(refund_rule.get("inclusion", "")).lower() != "notoffered"
 
     term = terms.get((pbo.get("TermsAndConditions") or {}).get("termsAndConditionsRef"), {})
-    checked, cabin_bag = {}, {}
+    # Collect every bag (first, second checked bag, carry-on) per kind and segment, then summarise.
+    items_by_kind: Dict[str, Dict[Any, list]] = {"checked": {}, "cabin": {}}
     for detail in _as_list(term.get("BaggageAllowance")):
-        text = _tp_bag_text(detail)
-        if not text:
-            continue
-        target = cabin_bag if "carry" in str(detail.get("baggageType", "")).lower() else checked
+        kind = "cabin" if "carry" in str(detail.get("baggageType", "")).lower() else "checked"
+        bag_items = [_tp_bag_item(i) for i in _as_list(detail.get("BaggageItem"))]
+        if not bag_items:
+            texts = _as_list(detail.get("Text"))
+            if not texts:
+                continue
+            bag_items = [{"included": True, "pieces": None, "weight": None, "by_weight": True, "note": texts[0]}]
         for seq in _as_list(detail.get("SegmentSequenceList")) or [None]:
-            target.setdefault(seq, text)
+            items_by_kind[kind].setdefault(seq, []).extend(bag_items)
+
+    checked, cabin_bag, checked_note, cabin_note = {}, {}, {}, {}
+    for kind, texts, notes in (("checked", checked, checked_note), ("cabin", cabin_bag, cabin_note)):
+        for seq, bag_items in items_by_kind[kind].items():
+            text, note = _tp_bag_summary(bag_items)
+            if text is None and note:
+                text = note  # nothing structured at all: the airline's own words are all we have
+            if text is not None:
+                texts[seq] = text
+                notes[seq] = note
 
     return {
         "by_seq":       by_seq,
@@ -115,8 +199,11 @@ def _tp_offer_details(pbo: Dict[str, Any], products: Dict[str, Any], brands: Dic
         "refundable":   refundable,
         "checked":      checked,
         "cabin_bag":    cabin_bag,
+        "checked_note": checked_note,
+        "cabin_note":   cabin_note,
         "penalties":    _tp_penalties(term),
         "ticket_limit": term.get("PaymentTimeLimit") or term.get("ExpiryDate"),
+        "validating":   _tp_validating(term, pbo, product),
     }
 
 
@@ -217,6 +304,10 @@ def format_catalog_search_response(travelport_response: Dict[str, Any]) -> Dict[
                     or next(iter(details["checked"].values()), None)
                 cabin_baggage = details["cabin_bag"].get(1) or details["cabin_bag"].get(None) \
                     or next(iter(details["cabin_bag"].values()), None)
+                baggage_note = details["checked_note"].get(1) or details["checked_note"].get(None) \
+                    or next(iter(details["checked_note"].values()), None)
+                cabin_note = details["cabin_note"].get(1) or details["cabin_note"].get(None) \
+                    or next(iter(details["cabin_note"].values()), None)
 
                 # Build segments
                 leg_segments = []
@@ -231,8 +322,10 @@ def format_catalog_search_response(travelport_response: Dict[str, Any]) -> Dict[
                     flight_num = f_obj.get("number", "")
                     seg_dur_mins, seg_dur_str = _parse_iso_duration(f_obj.get("duration", ""))
                     total_journey_mins += seg_dur_mins
-                    seq = s_idx + 1
-                    fare_seg = details["by_seq"].get(seq, {})
+                    # Segment position inside this leg. Must not reuse `seq` (the offering's
+                    # journey sequence): that made one-stop options look like a return leg.
+                    seg_seq = s_idx + 1
+                    fare_seg = details["by_seq"].get(seg_seq, {})
 
                     seg_dict = {
                         "flightNumber": flight_num,
@@ -269,8 +362,10 @@ def format_catalog_search_response(travelport_response: Dict[str, Any]) -> Dict[
                         "bookingClass": fare_seg.get("rbd"),
                         "fareBasis": fare_seg.get("basis"),
                         "brand": details["brand"],
-                        "baggage": details["checked"].get(seq, baggage_summary),
-                        "cabinBaggage": details["cabin_bag"].get(seq, cabin_baggage),
+                        "baggage": details["checked"].get(seg_seq, baggage_summary),
+                        "cabinBaggage": details["cabin_bag"].get(seg_seq, cabin_baggage),
+                        "baggageNote": details["checked_note"].get(seg_seq, baggage_note),
+                        "cabinBaggageNote": details["cabin_note"].get(seg_seq, cabin_note),
                         "seatsRemaining": None,
                         "aircraft": f_obj.get("equipment", ""),
                         "layover": None
@@ -280,7 +375,7 @@ def format_catalog_search_response(travelport_response: Dict[str, Any]) -> Dict[
                     # this arrival vs. the next departure (both local to the connecting airport).
                     if s_idx < len(flight_objs) - 1:
                         next_dep = flight_objs[s_idx + 1].get("Departure", {})
-                        layover_mins, layover_str = _parse_iso_duration(details["connections"].get(seq) or "")
+                        layover_mins, layover_str = _parse_iso_duration(details["connections"].get(seg_seq) or "")
                         if not layover_mins:
                             try:
                                 arr_dt = datetime.datetime.strptime(
@@ -332,6 +427,8 @@ def format_catalog_search_response(travelport_response: Dict[str, Any]) -> Dict[
                     "stops": stops_list,
                     "baggage": baggage_summary,
                     "cabinBaggage": cabin_baggage,
+                    "baggageNote": baggage_note,
+                    "cabinBaggageNote": cabin_note,
                     "segments": leg_segments,
                     "layovers": leg_layovers
                 }
@@ -446,12 +543,14 @@ def format_catalog_search_response(travelport_response: Dict[str, Any]) -> Dict[
                         "isRefundable": _merge_refundable(i1["details"]["refundable"], i2["details"]["refundable"]),
                         "baggageSummary": i1["baggage_summary"] or i2["baggage_summary"],
                         "cabinBaggage": i1["leg"]["cabinBaggage"] or i2["leg"]["cabinBaggage"],
+                        "baggageNote": i1["leg"]["baggageNote"] or i2["leg"]["baggageNote"],
+                        "cabinBaggageNote": i1["leg"]["cabinBaggageNote"] or i2["leg"]["cabinBaggageNote"],
                         "seatsRemaining": None,
                         "brand": i1["details"]["brand"],
                         "fareBasis": i1["leg"]["segments"][0].get("fareBasis"),
                         "penalties": i1["details"]["penalties"] + i2["details"]["penalties"],
                         "ticketTimeLimit": i1["details"]["ticket_limit"] or i2["details"]["ticket_limit"],
-                        "validatingCarrier": top_c,
+                        "validatingCarrier": i1["details"]["validating"] or i2["details"]["validating"],
                         "apiProvider": "Travelport",
                         "api_provider": "travelport",
                         "pcc": None,  # set from the supplier config by tag_flight_with_supplier
@@ -515,12 +614,14 @@ def format_catalog_search_response(travelport_response: Dict[str, Any]) -> Dict[
                     "isRefundable": _merge_refundable(i1["details"]["refundable"], i2["details"]["refundable"]),
                     "baggageSummary": i1["baggage_summary"] or i2["baggage_summary"],
                     "cabinBaggage": i1["leg"]["cabinBaggage"] or i2["leg"]["cabinBaggage"],
+                    "baggageNote": i1["leg"]["baggageNote"] or i2["leg"]["baggageNote"],
+                    "cabinBaggageNote": i1["leg"]["cabinBaggageNote"] or i2["leg"]["cabinBaggageNote"],
                     "seatsRemaining": None,
                     "brand": i1["details"]["brand"],
                     "fareBasis": i1["leg"]["segments"][0].get("fareBasis"),
                     "penalties": i1["details"]["penalties"] + i2["details"]["penalties"],
                     "ticketTimeLimit": i1["details"]["ticket_limit"] or i2["details"]["ticket_limit"],
-                    "validatingCarrier": top_c,
+                    "validatingCarrier": i1["details"]["validating"] or i2["details"]["validating"],
                     "apiProvider": "Travelport",
                     "api_provider": "travelport",
                     "pcc": None,  # set from the supplier config by tag_flight_with_supplier
@@ -572,12 +673,14 @@ def format_catalog_search_response(travelport_response: Dict[str, Any]) -> Dict[
                 "isRefundable": it["details"]["refundable"],
                 "baggageSummary": it["baggage_summary"],
                 "cabinBaggage": it["leg"]["cabinBaggage"],
+                "baggageNote": it["leg"]["baggageNote"],
+                "cabinBaggageNote": it["leg"]["cabinBaggageNote"],
                 "seatsRemaining": None,
                 "brand": it["details"]["brand"],
                 "fareBasis": it["leg"]["segments"][0].get("fareBasis"),
                 "penalties": it["details"]["penalties"],
                 "ticketTimeLimit": it["details"]["ticket_limit"],
-                "validatingCarrier": top_c,
+                "validatingCarrier": it["details"]["validating"],
                 "apiProvider": "Travelport",
                 "api_provider": "travelport",
                 "pcc": None,  # set from the supplier config by tag_flight_with_supplier

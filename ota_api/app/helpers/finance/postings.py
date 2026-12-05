@@ -9,6 +9,12 @@ Money events that start in the back office, posted by the engine (the only write
   supplier_remittance  we paid a BSP / consolidator account        (approved in the back office)
   supplier_topup       we topped up an airline deposit             (approved in the back office)
   supplier_refund_received  the airline credited a refund to its deposit
+  residual_settlement  the accounts team's split of a frozen reissue residual (residuals.py; approved in the
+                       back office): Dr 2150 / Cr 2100 agent share / Cr 4310 company share
+  residual_confirm     staff answer for an awaiting_confirmation residual (direct, finance-residual):
+                       returned -> Dr 2200 (1310) / Cr 2150 hold, row held; kept -> forfeited, no entry
+  residual_reversal    a held residual the airline kept (direct, with a reason): Dr 2150 / Cr 2200 (1310),
+                       reversal_of_id = the hold entry; row forfeited
 
 Journal:
   Deposit     Dr 1100 bank          / Cr 2100 agency wallet   (receipt)
@@ -28,7 +34,7 @@ import datetime
 import json
 from typing import Any, Dict, Optional
 
-from app.helpers.finance import approvals, journal, limits, memos, paylater, suppliers
+from app.helpers.finance import approvals, journal, limits, memos, paylater, residuals, suppliers
 from app.helpers.finance.journal import Context, Document, Entry, Line, wallet_lines
 from app.helpers.finance.money import D, q4, s4
 from app.helpers.finance.store import Store, agency_name, in_transaction
@@ -45,6 +51,20 @@ HOLD_MODEL = "App\\Modules\\Finance\\Models\\WalletHold"
 COUNTER_ACCOUNT = {"Deposit": BANK, "Withdrawal": BANK}
 
 
+
+
+SUPER_ADMIN_ROLE = "Super Admin"
+USER_MODEL_TYPE = "App\\Models\\User"  # spatie model_type written by the Laravel backoffice
+
+
+def _is_super_admin(s: Store, user_id: int) -> bool:
+    """Super Admin is the only role exempt from maker-checker (they may approve their own transaction)."""
+    try:
+        return s.row("SELECT 1 AS ok FROM model_has_roles mr JOIN roles r ON r.id = mr.role_id "
+                     "WHERE mr.model_id = :uid AND mr.model_type = :mt AND r.name = :role",
+                     uid=int(user_id), mt=USER_MODEL_TYPE, role=SUPER_ADMIN_ROLE) is not None
+    except Exception:
+        return False  # no role tables (or DB error): no exemption
 
 
 def _doc_type(tx_type: str, amount) -> Optional[str]:
@@ -69,7 +89,8 @@ def approve_transaction(transaction_id: int, checker_id: Optional[int], note: Op
             raise WalletError(f"Transaction {transaction_id} does not exist", code="no_transaction", http_status=404)
         if tx["status"] not in ("pending", "on_hold"):
             raise WalletError("Only pending or on-hold transactions can be approved.", code="not_pending", http_status=409)
-        if checker_id and tx["maker_id"] and int(tx["maker_id"]) == int(checker_id):
+        if checker_id and tx["maker_id"] and int(tx["maker_id"]) == int(checker_id) \
+                and not _is_super_admin(s, checker_id):
             raise WalletError("Maker and checker cannot be the same user. Another authorised staff member must approve "
                               "this transaction.", code="maker_checker", http_status=403)
 
@@ -220,6 +241,44 @@ def supplier_event(event: str, supplier_account_id: int, amount: Any, approval_r
     return in_transaction(store, run)
 
 
+def opening_key(wallet_id: int) -> str:
+    """One opening balance per wallet, whether it came from the agency form or a seeder."""
+    return f"opening:wallet:{wallet_id}"
+
+
+def opening_balance(wallet_id: int, amount: Any, note: Optional[str], approval_request_id: Optional[int], ctx: Context,
+                    store: Optional[Store] = None) -> Dict[str, Any]:
+    """
+    A main agency's balance carried over from before (approved in the back office):
+      + money it holds with us   Dr 3000 opening balances / Cr 2100 agency wallet
+      − what it already owes us  Dr 2100 / Cr 3000 (the wallet starts negative)
+    Posted once per wallet; sub agents' balances belong to their main agency's books.
+    """
+    def run(s: Store) -> Dict[str, Any]:
+        key = opening_key(wallet_id)
+        done = journal.find(s, key)
+        if done:
+            return {"status": "already_posted", "entry_no": done.entry_no}
+        approvals.require(s, approval_request_id, "opening_balance", "An opening balance needs its approval.")
+        amt = q4(amount)
+        if amt == 0:
+            raise WalletError("The opening balance must not be zero.", code="zero_amount")
+        w = lock(s, wallet_id)
+        if w.agency_id is None or s.scalar("SELECT parent_agency_id FROM agencies WHERE id = :a", a=w.agency_id):
+            raise WalletError("Opening balances are for main agencies only.", code="not_main_agency", http_status=409)
+        name = agency_name(s, w.agency_id)
+        memo = "Opening balance" + (f" — {note}" if note else "")
+        tx_id = move(s, w.id, amt, "Adjustment", memo[:255], name, ref_type="App\\Modules\\Approval\\Models\\ApprovalRequest",
+                     ref_id=approval_request_id, meta={"opening_balance": True}, allow_overdraft=True)
+        posted = journal.post(s, Entry(
+            event_type="opening_balance", idempotency_key=key,
+            lines=wallet_lines(w.agency_id, w.id, amt, OPENING_BALANCES, memo[:255], "opening_balance"),
+            description=f"Opening balance — {name}", source_type="App\\Modules\\Approval\\Models\\ApprovalRequest",
+            source_id=approval_request_id, context=ctx, meta={"note": note} if note else None))
+        return {"status": "posted", "transaction_id": tx_id, "entry_no": posted.entry_no, "balance_after": str(lock(s, w.id).balance)}
+    return in_transaction(store, run)
+
+
 EVENTS = {"approve_transaction", "wallet_movement", "hold_place", "hold_release"}
 
 
@@ -256,8 +315,18 @@ def post_event(event: str, data: Dict[str, Any], ctx: Context) -> Dict[str, Any]
         return memos.settle(int(data["memo_id"]), str(data["decision"]), data.get("approval_request_id"), ctx)
     if event == "pay_later_collect":
         return paylater.collect(int(data["booking_id"]), ctx)
+    if event == "residual_settlement":
+        return residuals.settle(int(data["residual_id"]), data["agent_amount"], data.get("approval_request_id"), ctx,
+                                reason=data.get("reason"))
+    if event == "residual_confirm":
+        return residuals.confirm(int(data["residual_id"]), str(data.get("outcome") or ""), ctx, reason=data.get("reason"))
+    if event == "residual_reversal":
+        return residuals.reverse(int(data["residual_id"]), str(data.get("reason") or ""), ctx)
+    if event == "opening_balance":
+        return opening_balance(int(data["wallet_id"]), data["amount"], data.get("note"), data.get("approval_request_id"), ctx)
     raise ValueError(f"Unknown finance event '{event}'. Expected one of {sorted(EVENTS | set(SUPPLIER_EVENTS) | MORE_EVENTS)}")
 
 
 MORE_EVENTS = {"loan_disburse", "deposit_clearing_credit", "deposit_cleared", "deposit_bounced", "memo_record",
-               "memo_settle", "pay_later_collect"}
+               "memo_settle", "pay_later_collect", "opening_balance", "residual_settlement", "residual_confirm",
+               "residual_reversal"}

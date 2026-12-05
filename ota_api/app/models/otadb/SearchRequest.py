@@ -12,7 +12,7 @@ class SearchRequest(OtaDbBase):
     user_id          = Column(String(36), nullable=True,  index=True)
     session_id       = Column(String(100), nullable=True)
 
-    supplier         = Column(String(20), nullable=False, default="sabre")
+    supplier         = Column(String(255), nullable=False, default="sabre")  # comma-separated codes for multi-supplier searches
 
     trip_type        = Column(String(20), nullable=False)          # ONE_WAY | ROUND_TRIP
     cabin_class      = Column(String(20), nullable=False)          # Y | C | F

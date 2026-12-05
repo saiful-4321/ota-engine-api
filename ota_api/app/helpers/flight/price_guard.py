@@ -159,3 +159,64 @@ def update_quote(quote_id: str, data: Dict[str, Any], ttl_minutes: int = QUOTE_T
     key = _QUOTE_KEY.format(quote_id=quote_id)
     current = redis_helper.get_data(key) or {}
     redis_helper.set_data_ttl(key, {**current, **data}, ttl_minutes=ttl_minutes)
+
+
+def quote_exists(quote_id: str) -> bool:
+    """True while the stored quote is still there (update_quote on a missing key would create a stub)."""
+    try:
+        data = redis_helper.get_data(_QUOTE_KEY.format(quote_id=quote_id)) if quote_id else None
+    except Exception:
+        return False
+    return bool(data and data.get("kind"))
+
+
+# ── Confirm lock and result (one confirm per quote) ─────────────────────────────
+
+# At least as long as the quote itself lives (+ margin): a lock that expired while the quote is still
+# valid would let a second confirm re-run an exchange the first one may still be finishing. It is also
+# longer than the slowest confirm chain (re-quote + exchange commit + reissue, each up to 120 s + retries).
+CONFIRM_LOCK_MARGIN_SECONDS = 5 * 60
+CONFIRM_LOCK_SECONDS = QUOTE_TTL_MINUTES * 60 + CONFIRM_LOCK_MARGIN_SECONDS
+# An unknown outcome (supplier timeout) keeps the quote locked until the resolver job settles it
+UNKNOWN_LOCK_MINUTES = 24 * 60
+CONFIRM_RESULT_TTL_MINUTES = 24 * 60
+_LOCK_KEY   = "flight_quote_lock:{quote_id}"
+_RESULT_KEY = "flight_quote_done:{quote_id}"
+
+
+def lock_quote(quote_id: str, ttl_seconds: int = CONFIRM_LOCK_SECONDS) -> bool:
+    """Takes the confirm lock on a quote (Redis SET NX EX). False when another request holds it."""
+    return redis_helper.set_if_absent(_LOCK_KEY.format(quote_id=quote_id), 1, ttl_seconds)
+
+
+def hold_unknown(quote_id: str) -> None:
+    """
+    The supplier's answer is unknown: keep the confirm lock (and the quote, flagged) for a day, so the same
+    quote can't be executed again until the resolver job (outcomes.resolve_pending) has asked the supplier.
+    """
+    redis_helper.set_data_ttl(_LOCK_KEY.format(quote_id=quote_id), 1, ttl_minutes=UNKNOWN_LOCK_MINUTES)
+    if redis_helper.get_data(_QUOTE_KEY.format(quote_id=quote_id)):
+        update_quote(quote_id, {"outcome_unknown": True}, ttl_minutes=UNKNOWN_LOCK_MINUTES)
+
+
+def unlock_quote(quote_id: str) -> None:
+    try:
+        redis_helper.delete_key(_LOCK_KEY.format(quote_id=quote_id))
+    except Exception:
+        pass
+
+
+def save_quote_result(quote_id: str, pnr: str, result: Dict[str, Any]) -> None:
+    """Keeps the response of a completed confirm so a repeat of the same quote returns it instead of 'not found'."""
+    try:
+        redis_helper.set_data_ttl(_RESULT_KEY.format(quote_id=quote_id), {"pnr": pnr, "result": result},
+                                  ttl_minutes=CONFIRM_RESULT_TTL_MINUTES)
+    except Exception:
+        pass
+
+
+def load_quote_result(quote_id: str, pnr: str) -> Optional[Dict[str, Any]]:
+    data = redis_helper.get_data(_RESULT_KEY.format(quote_id=quote_id)) if quote_id else None
+    if not data or str(data.get("pnr", "")).upper() != str(pnr or "").upper():
+        return None
+    return data.get("result")

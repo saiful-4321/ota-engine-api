@@ -57,14 +57,19 @@ class Store:
     def execute(self, sql: str, **params) -> Any:
         return self.db.execute(text(sql), params)
 
+    def q(self, name: str) -> str:
+        """Quoted identifier. Column names like `lines` are reserved words in MySQL (LOAD DATA … LINES)."""
+        return f"`{name}`" if self.is_mysql else f'"{name}"'
+
     def insert(self, table: str, values: Dict[str, Any]) -> int:
         cols = list(values)
-        sql = f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join(':' + c for c in cols)})"
+        sql = (f"INSERT INTO {self.q(table)} ({', '.join(self.q(c) for c in cols)}) "
+               f"VALUES ({', '.join(':' + c for c in cols)})")
         return int(self.db.execute(text(sql), values).lastrowid)
 
     def update(self, table: str, row_id: int, values: Dict[str, Any]) -> None:
-        sets = ", ".join(f"{c} = :{c}" for c in values)
-        self.db.execute(text(f"UPDATE {table} SET {sets} WHERE id = :_id"), {**values, "_id": row_id})
+        sets = ", ".join(f"{self.q(c)} = :{c}" for c in values)
+        self.db.execute(text(f"UPDATE {self.q(table)} SET {sets} WHERE id = :_id"), {**values, "_id": row_id})
 
     # ── Chart of accounts ────────────────────────────────────────────────
     def account_id(self, code: str) -> int:

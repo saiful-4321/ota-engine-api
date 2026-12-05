@@ -1,4 +1,6 @@
-from fastapi import APIRouter, BackgroundTasks, Query, Request
+from typing import Any, Dict
+
+from fastapi import APIRouter, BackgroundTasks, Body, Query, Request
 
 from app.models.flight_schemas import (
     FlightSearchRequest, FlightPricingRequest, FlightBookingRequest, TicketingRequest,
@@ -262,6 +264,54 @@ def ticket_exchange_quote(request: ExchangeQuoteRequest, http_request: Request, 
 @handle_errors
 def ticket_exchange(request: ExchangeTicketRequest, http_request: Request):
     return operations.exchange_ticket(request, get_caller(http_request))
+
+
+@router.post("/jobs/resolve-unknown", summary="Settle unknown issue / reissue outcomes",
+             description=(
+                 "Background job (back office scheduler, `flight:job resolve-unknown`): for every ticket issue or "
+                 "reissue whose supplier answer was unknown, asks the supplier and records + charges the tickets, "
+                 "or releases the wallet hold. Only system jobs and engine staff may run it."
+             ))
+@handle_errors
+def resolve_unknown_outcomes(http_request: Request, limit: int = Query(25, ge=1, le=200)):
+    from app.helpers.flight import outcomes
+    from app.helpers.flight.access import can_run_jobs
+    if not can_run_jobs(get_caller(http_request)):
+        raise PermissionError("Only a system job or engine staff can run flight jobs")
+    return {"status": "success", **outcomes.resolve_pending(limit)}
+
+
+def _outcome_desk(http_request: Request):
+    """
+    Pending-outcome follow-up (back office Flight → Pending outcomes): the back office system account (the
+    staff member as acting user, recorded on the row), a background job or engine staff.
+    """
+    from app.helpers.flight.access import SYSTEM_ROLE, can_run_jobs
+    caller = get_caller(http_request)
+    token_user = getattr(http_request.state, "user", None)
+    role = str(getattr(token_user, "users_roles", "") or "").strip().lower()
+    channel = str(http_request.headers.get("X-Channel") or "").strip().lower()
+    if can_run_jobs(caller) or (role == SYSTEM_ROLE and channel == "backoffice"):
+        return caller
+    raise PermissionError("Only the back office, a system job or engine staff can work pending outcomes")
+
+
+@router.post("/outcomes/{outcome_id}/check", summary="Check one pending outcome again",
+             description="Asks the supplier about one unknown / manual issue or reissue outcome now (same resolver as the job).")
+@handle_errors
+def check_pending_outcome(outcome_id: int, http_request: Request):
+    from app.helpers.flight import outcomes
+    _outcome_desk(http_request)
+    return {"status": "success", **outcomes.check_one(outcome_id)}
+
+
+@router.post("/outcomes/{outcome_id}/resolve", summary="Mark a pending outcome resolved",
+             description="A person settled the case outside the system; closes it with their note. No money moves.")
+@handle_errors
+def resolve_pending_outcome(outcome_id: int, http_request: Request, body: Dict[str, Any] = Body(...)):
+    from app.helpers.flight import outcomes
+    caller = _outcome_desk(http_request)
+    return {"status": "success", **outcomes.mark_resolved(outcome_id, str(body.get("note") or ""), caller.user_id)}
 
 
 @router.post("/ticket/refund/quote", summary="Quote Ticket Refund",

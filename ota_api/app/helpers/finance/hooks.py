@@ -11,7 +11,7 @@ happened under "wallet".
 from typing import Any, Dict, Optional, Sequence
 
 from app.helpers.common import write_log
-from app.helpers.finance import booking, queue
+from app.helpers.finance import booking, queue, residuals
 from app.helpers.finance.journal import Context
 from app.helpers.finance.store import local_now
 
@@ -48,7 +48,8 @@ def _reissue(p: Dict[str, Any]) -> Dict[str, Any]:
                                 Context.from_dict(p.get("ctx")))
 
 
-QUEUE_HANDLERS = {"ticket_issue": _issue, "void": _void, "refund": _refund, "reissue": _reissue}
+QUEUE_HANDLERS = {"ticket_issue": _issue, "void": _void, "refund": _refund, "reissue": _reissue,
+                  residuals.QUEUE_EVENT: residuals.retry_from_queue}
 
 
 # ── Called by operations ─────────────────────────────────────────────────────

@@ -104,9 +104,13 @@ def format_refund_response(quote: Dict[str, Any], response: Dict[str, Any] = Non
 
 
 def format_exchange_response(quote: Dict[str, Any], response: Dict[str, Any] = None, quote_id: str = None) -> Dict[str, Any]:
+    amount = quote.get("amount")
     body = {
-        "amount_due": quote.get("amount"),
+        # Never negative: value given back by a downgrade is reported as `residual`, not as a credit here
+        "amount_due": max(float(amount), 0.0) if isinstance(amount, (int, float)) else amount,
         "currency": quote.get("currency"),
+        # {amount, currency, refundable, refundable_source} when the exchange gives value back, else None
+        "residual": quote.get("residual"),
         "breakdown": quote.get("breakdown"),
     }
     if response is None:

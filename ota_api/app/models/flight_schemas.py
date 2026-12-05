@@ -379,6 +379,14 @@ class ExchangeQuoteRequest(BaseModel):
     pnr: str = Field(..., description="The PNR containing the ticket to be exchanged")
     original_ticket_number: str = Field(..., description="The ticket number being exchanged")
     new_flight_segments: List[Dict[str, Any]] = Field(..., min_items=1, description="The new flight segments (same shape as search segments)")
+    replaced_segments: Optional[List[Dict[str, Any]]] = Field(
+        None,
+        description=(
+            "Segment-wise exchange: the booked flights the new segments replace, each "
+            "{origin, destination, departure_date (YYYY-MM-DD), carrier?, flight_number?}. Only these are cancelled; "
+            "the other flights on the ticket are kept. Omit to replace every unflown flight on the ticket."
+        ),
+    )
     passenger_types: Optional[List[Dict[str, Any]]] = Field(None, description="e.g. [{\"Code\": \"ADT\", \"Quantity\": 1}]. Defaults to the booking record.")
     supplier: Optional[str] = Field(None, description=_SUPPLIER_DESC)
 
@@ -389,6 +397,16 @@ class ExchangeQuoteRequest(BaseModel):
     @validator("original_ticket_number")
     def _check_ticket(cls, v):
         return _ticket(v, "original_ticket_number")
+
+    @validator("replaced_segments")
+    def _check_replaced(cls, v):
+        if not v:
+            return None
+        for i, seg in enumerate(v, start=1):
+            if not isinstance(seg, dict) or not all(str(seg.get(k) or "").strip()
+                                                    for k in ("origin", "destination", "departure_date")):
+                raise ValueError(f"replaced_segments[{i}] needs origin, destination and departure_date")
+        return v
 
 class ExchangeTicketRequest(BaseModel):
     pnr: str = Field(..., description="The PNR containing the ticket to be exchanged")

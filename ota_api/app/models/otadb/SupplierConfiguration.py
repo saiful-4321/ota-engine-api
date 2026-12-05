@@ -5,13 +5,14 @@ from datetime import datetime
 
 class SupplierConfiguration(OtaDbBase):
     """
-    Supplier operational configuration, API credentials, endpoints, and booking rules.
+    Supplier operational configuration, API credentials and booking rules.
+    API endpoints are not stored here: the engine resolves them by provider and environment
+    (app/services/supplier_endpoints.py).
     """
     __tablename__ = "supplier_configurations"
 
     id                                  = Column(BigInteger, primary_key=True, autoincrement=True)
     supplier_id                         = Column(BigInteger, ForeignKey("suppliers.id", ondelete="CASCADE"), nullable=False, index=True)
-    api_endpoints                       = Column(JSON, nullable=True)
     api_credentials                     = Column(JSON, nullable=True)
     api_settings                        = Column(JSON, nullable=True)
     hold_option                         = Column(String(50), nullable=True)

@@ -18,7 +18,7 @@ from app.utils.flight.errors import SupplierError
 from app.helpers.flight.access import Caller, require_agency
 from app.helpers.flight.logger import log_search_request
 from app.helpers.flight.registry import (
-    ALL_SUPPLIERS, DEFAULT_SUPPLIER, get_active_flight_suppliers, is_provider_key, resolve_supplier,
+    ALL_SUPPLIERS, get_active_flight_suppliers, is_provider_key, resolve_supplier,
 )
 from app.helpers.flight.responses import error_response
 from app.models.flight_schemas import FlightSearchRequest
@@ -158,15 +158,24 @@ def _suppliers_for_search(supplier: str) -> Dict[str, Any]:
     else:
         svc = resolve_supplier(ident)
         return {svc.supplier_code: svc}
-    if not suppliers:
-        # No supplier links configured — fall back to the provider's default supplier
-        svc = resolve_supplier(DEFAULT_SUPPLIER if ident.lower() == ALL_SUPPLIERS else ident)
-        suppliers = {svc.supplier_code: svc}
-    return suppliers
+    # No active supplier (for this provider): call nobody. Never fall back to a guessed or
+    # blank-credential supplier - _fan_out answers "no active supplier" instead.
+    return suppliers or {}
 
 
 def _fan_out(request: FlightSearchRequest, supplier: str) -> Dict[str, Any]:
     suppliers = _suppliers_for_search(supplier)
+    if not suppliers:
+        return {
+            "status":  "no_results",
+            "message": f"No active supplier is available for '{supplier or ALL_SUPPLIERS}'.",
+            "metadata": {
+                "total_results": 0, "suppliers_queried": [], "suppliers_succeeded": [],
+                "suppliers_failed": {}, "per_supplier": {}, "supplier_response_time_ms": 0,
+            },
+            "filters": build_search_filters([]),
+            "flights": [],
+        }
     t_start = time.monotonic()
     tasks = _search_tasks(suppliers, request)
     futures = {key: _search_pool.submit(_search_one, svc, req) for key, (svc, req) in tasks.items()}
@@ -251,4 +260,4 @@ def run_flight_search(
             status="error",
             **log_kwargs,
         )
-        return error_response(exc)
+        return error_response(exc, "search")

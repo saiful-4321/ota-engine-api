@@ -1,5 +1,5 @@
 import uuid
-from sqlalchemy import Column, String, Integer, BigInteger, TIMESTAMP, Text, DECIMAL
+from sqlalchemy import Column, String, Integer, BigInteger, TIMESTAMP, DECIMAL
 from sqlalchemy.orm import relationship
 from databases.database import OtaDbBase
 from datetime import datetime
@@ -25,7 +25,6 @@ class Supplier(OtaDbBase):
     integration_provider = Column(String(50), nullable=True)
     logo                 = Column(String(255), nullable=True)
     environment          = Column(String(255), nullable=True)
-    configuration        = Column(Text, nullable=True)
     is_healthy           = Column(Integer, default=1)
     circuit_status       = Column(String(255), nullable=True)
     failure_count        = Column(Integer, default=0)

@@ -26,7 +26,7 @@ from app.models.otadb.AtBookingStatusHistory import AtBookingStatusHistory
 from app.models.otadb.AtAuditEvent import AtAuditEvent
 from app.helpers.common import get_ota_db_session, write_log
 from app.utils.currency import convert_to_bdt, normalize_rate, DEFAULT_CURRENCY
-from app.helpers.flight.registry import resolve_supplier
+from app.utils.flight import departures, exchange_segments
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -175,6 +175,12 @@ def _get_conversion_rate(db, search_currency: str) -> Decimal:
 # Helper: Segment field extraction (handles all supplier response formats)
 # ═══════════════════════════════════════════════════════════════════════════
 
+_CABIN_NAMES = {
+    "ECONOMY": "Y", "ECONOMY CLASS": "Y", "PREMIUM ECONOMY": "S", "PREMIUM_ECONOMY": "S", "PREMIUMECONOMY": "S",
+    "BUSINESS": "C", "BUSINESS CLASS": "C", "FIRST": "F", "FIRST CLASS": "F",
+}
+
+
 def _extract_segment_fields(seg: Dict[str, Any], index: int) -> Dict[str, Any]:
     """
     Parse a segment dict from the booking request into normalised fields.
@@ -197,6 +203,18 @@ def _extract_segment_fields(seg: Dict[str, Any], index: int) -> Dict[str, Any]:
         arr_str = f"{arr_val.get('date', '')}T{arr_val.get('time', '')}"
     elif isinstance(arr_val, str):
         arr_str = arr_val
+
+    # Back office / reissue shape: "departure": "DAC" (airport) with departureDate + departureTime
+    def _split_dt(date_keys, time_keys, current):
+        if any(ch.isdigit() for ch in current):
+            return current
+        d = next((seg.get(k) for k in date_keys if seg.get(k)), None)
+        t = next((seg.get(k) for k in time_keys if seg.get(k)), None)
+        return f"{d}T{str(t)[:8]}" if d and t else (str(d) if d else current)
+    dep_str = _split_dt(("departureDate", "departure_date"), ("departureTime", "departure_time"), dep_str)
+    arr_str = _split_dt(("arrivalDate", "arrival_date"), ("arrivalTime", "arrival_time"), arr_str)
+    if arr_str and not any(ch.isdigit() for ch in arr_str):
+        arr_str = ""   # an airport code ("CXB"), not a time
 
     # Marketing airline code — prefer direct snake_case fields first
     air_code = seg.get("carrier_code") or seg.get("marketing_carrier") or "XX"
@@ -244,17 +262,38 @@ def _extract_segment_fields(seg: Dict[str, Any], index: int) -> Dict[str, Any]:
         if isinstance(raw, str):
             dest_code = raw
 
-    # Cabin / booking class
-    cabin = (seg.get("cabin_class") or seg.get("ResBookDesigCode")
-             or seg.get("bookingClass") or seg.get("bookingCode")
-             or seg.get("CabinCode") or seg.get("Cabin") or seg.get("cabinClass") or "Y")
+    # Cabin: the cabin keys first — a booking class (RBD "K") is not a cabin; the RBD is only the last resort
+    cabin = (seg.get("cabin_class") or seg.get("cabinClass") or seg.get("cabin")
+             or seg.get("CabinCode") or seg.get("Cabin")
+             or seg.get("ResBookDesigCode") or seg.get("bookingClass") or seg.get("bookingCode") or "Y")
     if isinstance(cabin, dict):
-        cabin = cabin.get("code") or "Y"
+        cabin = cabin.get("code") or cabin.get("name") or "Y"
+    cabin = _CABIN_NAMES.get(str(cabin).strip().upper(), cabin)
 
     booking_class = (seg.get("booking_class") or seg.get("ResBookDesigCode")
-                     or seg.get("BookingCode") or seg.get("bookingClass") or None)
+                     or seg.get("BookingCode") or seg.get("bookingClass") or seg.get("bookingCode") or None)
 
-    raw_duration = seg.get("duration_minutes") or seg.get("ElapsedTime") or seg.get("duration") or None
+    raw_duration = (seg.get("duration_minutes") or seg.get("durationMinutes") or seg.get("ElapsedTime")
+                    or seg.get("duration") or None)
+
+    # Arrival: parsed, else departure + duration, else the departure itself — never "now"
+    departure_at = _parse_dt(dep_str) if any(ch.isdigit() for ch in dep_str) else None
+    arrival_at = _parse_dt(arr_str) if any(ch.isdigit() for ch in arr_str) else None
+    if arrival_at is None and departure_at is not None:
+        minutes = _parse_duration(raw_duration)
+        arr_time = next((seg.get(k) for k in ("arrivalTime", "arrival_time") if seg.get(k)), None)
+        if minutes:
+            arrival_at = departure_at + datetime.timedelta(minutes=minutes)
+        elif arr_time:
+            try:
+                t = datetime.time.fromisoformat(str(arr_time)[:8])
+                arrival_at = datetime.datetime.combine(departure_at.date(), t)
+                if arrival_at < departure_at:
+                    arrival_at += datetime.timedelta(days=1)   # overnight flight
+            except ValueError:
+                arrival_at = departure_at
+        else:
+            arrival_at = departure_at
 
     equip = seg.get("Equipment") or {}
     aircraft = (seg.get("aircraft_code") or seg.get("aircraftCode")
@@ -273,8 +312,8 @@ def _extract_segment_fields(seg: Dict[str, Any], index: int) -> Dict[str, Any]:
         "flight_number": str(seg.get("flight_number") or seg.get("flightNumber") or seg.get("FlightNumber") or ""),
         "origin": str(orig_code)[:3].upper() if orig_code else "",
         "destination": str(dest_code)[:3].upper() if dest_code else "",
-        "departure_at": _parse_dt(dep_str),
-        "arrival_at": _parse_dt(arr_str),
+        "departure_at": departure_at or _parse_dt(dep_str),
+        "arrival_at": arrival_at or _parse_dt(arr_str),
         "cabin_class": str(cabin)[:20].upper(),
         "booking_class": str(booking_class)[:10].upper() if booking_class else None,
         "fare_basis": seg.get("fare_basis") or seg.get("fareBasis") or seg.get("FareBasis") or seg.get("FareBasisCode") or None,
@@ -450,7 +489,7 @@ def log_search_request(
             search_id    = search_id or str(uuid.uuid4()),
             user_id      = user_id,
             session_id   = session_id,
-            supplier     = supplier,
+            supplier     = (supplier or "")[:255],  # column is 255; many suppliers must not drop the log row
             trip_type    = trip_type,
             cabin_class  = (request.cabin_class or "Y").upper(),
             adults       = request.adults,
@@ -995,8 +1034,9 @@ def log_ticket(
             old_snapshot.is_active = False
             old_snapshot.status = 'SUPERSEDED'
 
-            supplier = resolve_supplier(supplier_code)
-            supplier_id = supplier.provider_id if hasattr(supplier, 'provider_id') else None
+            # The supplier that owns the booking. (Was resolve_supplier(...).provider_id, an attribute no
+            # service has - always None - and a needless supplier lookup while logging an issued ticket.)
+            supplier_id = booking.supplier_id
 
             new_snapshot = AtPricingSnapshot(
                 booking_id       = booking.id,
@@ -1439,24 +1479,68 @@ def get_booking_snapshot(pnr: str) -> Optional[Dict[str, Any]]:
             ptc_counts[code] = ptc_counts.get(code, 0) + 1
 
         tickets = db.query(AtFlightTicket).filter(AtFlightTicket.booking_id == booking.id).all()
+        # A REISSUE_PENDING ticket is still a live ticket at the airline (the reissue didn't complete)
+        live_statuses = ("ISSUED", "REISSUE_PENDING")
+        segments = db.query(AtBookingSegment).filter(AtBookingSegment.booking_id == booking.id).all()
+        # Departures are airport-local times: compared in UTC through the airport's time zone
+        zones = departures.airport_timezones(db, [s.origin for s in segments])
+        unflown = sum(1 for s in segments if s.departure_at
+                      and not departures.has_departed(s.departure_at, zones.get(str(s.origin or "").upper()))
+                      and str(s.segment_status or "").upper() != "EXCHANGED" and str(s.status or "").upper() != "XX")
         return {
             "booking_id": booking.id,
             "user_id": booking.user_id,
             "agency_id": booking.agency_id,
             "supplier_code": booking.gds_source,
+            "supplier_id": booking.supplier_id,       # owner of the booking (post-booking resolution)
             "status": booking.status,
             # Supplier fare (base + taxes) — our fees/discounts are not part of what the airline charges
             "booked_fare_bdt": Decimal(str(booking.base_fare or 0)) + Decimal(str(booking.tax_amount or 0)),
             "passenger_types": [{"Code": c, "Quantity": str(n)} for c, n in ptc_counts.items()],
-            "issued_tickets": [t.ticket_number for t in tickets if t.ticket_number and t.status == "ISSUED"],
+            "issued_tickets": [t.ticket_number for t in tickets
+                               if t.ticket_number and str(t.status or "").upper() in live_statuses],
             # Tickets we know are no longer live — filters stale supplier ticket lists (see operations._live_tickets)
-            "inactive_tickets": [t.ticket_number for t in tickets if t.ticket_number and t.status != "ISSUED"],
+            "inactive_tickets": [t.ticket_number for t in tickets
+                                 if t.ticket_number and str(t.status or "").upper() not in live_statuses],
+            # Reissue eligibility (operations.assert_reissuable)
+            "ticket_statuses": {t.ticket_number: str(t.status or "").upper() for t in tickets if t.ticket_number},
+            "unflown_segments": unflown if segments else None,
+            "pay_later_unpaid": _pay_later_unpaid(db, booking.id),
         }
     except Exception as exc:
         write_log(exc, source="flight.logger.get_booking_snapshot", type="error")
         return None
     finally:
         db.close()
+
+
+def ticket_fares(booking_id: int, ticket_numbers: List[str]) -> Dict[str, Decimal]:
+    """Ticket number → the fare recorded on it (at_flight_tickets.total_amount). Read only; {} on any error."""
+    if not ticket_numbers:
+        return {}
+    db = next(get_ota_db_session())
+    try:
+        out: Dict[str, Decimal] = {}
+        for number in ticket_numbers:
+            row = db.execute(text("SELECT total_amount FROM at_flight_tickets WHERE booking_id = :b AND ticket_number = :t"),
+                             {"b": booking_id, "t": str(number)}).fetchone()
+            if row is not None and row[0] is not None:
+                out[str(number)] = Decimal(str(row[0]))
+        return out
+    except Exception as exc:
+        write_log(exc, source="flight.logger.ticket_fares", type="warning")
+        return {}
+    finally:
+        db.close()
+
+
+def _pay_later_unpaid(db: Any, booking_id: int) -> Optional[bool]:
+    """True when the booking's pay-later ticket is not paid yet (fin_pay_later open / escalated). Read only."""
+    try:
+        row = db.execute(text("SELECT status FROM fin_pay_later WHERE booking_id = :b"), {"b": booking_id}).fetchone()
+    except Exception:
+        return None
+    return bool(row) and str(row[0] or "").lower() in ("open", "escalated")
 
 
 def to_bdt(amount: Any, currency: Optional[str]) -> Decimal:
@@ -1541,14 +1625,20 @@ def log_reissue(
     currency: Optional[str],
     supplier_reference: Optional[Any] = None,
     user_id: Optional[str] = None,
+    replaced_segments: Optional[List[Dict[str, Any]]] = None,
+    out: Optional[Dict[str, Any]] = None,
 ) -> bool:
     """
-    Records a completed exchange (reissue):
+    Records a completed exchange (reissue). The engine is the only writer of these rows:
       - old tickets → EXCHANGED, their open coupons → EXCHANGED
-      - the booking's unflown segments → EXCHANGED (status XX); the new flights are added as segments
-      - one new ISSUED ticket per passenger (original_ticket_id → the ticket it replaces) with coupons
-      - an AtFlightReissue row per old → new pair, and an audit event with the amount collected
-    `new_tickets` items: {"TicketNumber": ..., "PassengerName": ...}. Returns True when saved.
+      - the replaced unflown segments → EXCHANGED (status XX) — all unflown ones when `replaced_segments`
+        is not given (whole-itinerary exchange); kept flights stay; the new flights are added as segments
+      - one new ISSUED ticket per passenger (original_ticket_id → the ticket it replaces) with coupons for
+        the kept and the new flights
+      - an AtFlightReissue row per old → new pair, an audit event with the amount collected, and the
+        booking status REISSUED (with a status history row)
+    `new_tickets` items: {"TicketNumber": ..., "PassengerName": ...}. `out`, when given, receives
+    "tickets": [{original_ticket_number, new_ticket_number, passenger_id}]. Returns True when saved.
     """
     db = next(get_ota_db_session())
     try:
@@ -1574,15 +1664,28 @@ def log_reissue(
 
         # ── Itinerary: retire unflown segments, add the new flights ──────
         existing = db.query(AtBookingSegment).filter(AtBookingSegment.booking_id == booking.id).all()
+        # Airport-local departures vs now, in UTC (same rule as get_booking_snapshot's unflown count)
+        zones = departures.airport_timezones(db, [s.origin for s in existing])
+        kept_segments = []
         for seg in existing:
-            if seg.departure_at and seg.departure_at > now and seg.segment_status != "EXCHANGED":
-                seg.segment_status = "EXCHANGED"
-                seg.status = "XX"
+            if not (seg.departure_at and not departures.has_departed(seg.departure_at, zones.get(str(seg.origin or "").upper()))
+                    and seg.segment_status != "EXCHANGED"):
+                continue
+            if replaced_segments and not exchange_segments.any_match(
+                    replaced_segments, origin=seg.origin, destination=seg.destination,
+                    departure_date=seg.departure_at.date().isoformat(), carrier=seg.carrier_code,
+                    flight_number=seg.flight_number):
+                kept_segments.append(seg)       # segment-wise exchange: this flight stays on the new ticket
+                continue
+            seg.segment_status = "EXCHANGED"
+            seg.status = "XX"
         journey_offset = max((j.journey_sequence or 0 for j in db.query(AtBookingJourney).filter(
             AtBookingJourney.booking_id == booking.id).all()), default=0)
         segment_offset = max((s.segment_number or 0 for s in existing), default=0)
         added_segments = _insert_journeys(db, booking.id, _build_journeys(new_segments or []),
                                           journey_offset=journey_offset, segment_offset=segment_offset)
+        coupon_segments = sorted(kept_segments + list(added_segments),
+                                 key=lambda s: s.departure_at or datetime.datetime.max)
 
         # ── New tickets, paired with the ticket each one replaces ────────
         parsed = [{"ticket_number": str(t.get("TicketNumber")), "passenger_name": t.get("PassengerName") or ""}
@@ -1627,7 +1730,7 @@ def log_reissue(
             db.add(ticket)
             db.flush()
             new_numbers.append(number)
-            for coupon_num, seg in enumerate(added_segments, start=1):
+            for coupon_num, seg in enumerate(coupon_segments, start=1):
                 db.add(AtTicketCoupon(
                     ticket_id         = ticket.id,
                     segment_id        = seg.id,
@@ -1672,12 +1775,27 @@ def log_reissue(
             actor_type="USER" if user_id else "SYSTEM",
             actor_id=str(user_id) if user_id else None,
         ))
+        old_status = booking.status
+        # REISSUED only when every live ticket has been through a reissue. A partial exchange (one
+        # passenger of several) keeps the booking status; each ticket shows its own (EXCHANGED / ISSUED).
+        db.flush()
+        replaced_ids = {o.id for _, o in pairs}
+        untouched = [t for t in db.query(AtFlightTicket).filter(AtFlightTicket.booking_id == booking.id).all()
+                     if str(t.status or "").upper() in ("ISSUED", "REISSUE_PENDING")
+                     and not t.original_ticket_id and t.id not in replaced_ids]
+        if pairs and not untouched:
+            booking.status = "REISSUED"
+            if hasattr(booking, "booking_status"):
+                booking.booking_status = "REISSUED"
         db.add(AtBookingStatusHistory(
-            booking_id=booking.id, old_status=booking.status, new_status=booking.status,
+            booking_id=booking.id, old_status=old_status, new_status=booking.status,
             remarks=f"Reissued {', '.join(old_ticket_numbers)} → {', '.join(t['ticket_number'] for t in parsed) or 'n/a'} "
                     f"(collected {currency} {amount})",
         ))
         db.commit()
+        if out is not None:
+            out["tickets"] = [{"original_ticket_number": o.ticket_number, "new_ticket_number": n,
+                               "passenger_id": o.passenger_id} for n, o in pairs]
         return True
     except Exception as exc:
         db.rollback()

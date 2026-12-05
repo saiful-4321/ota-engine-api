@@ -4,8 +4,7 @@ class TravelportEndpoints:
     Most Air APIs live under /air; a few (batch void, GDS exchange search) do not.
     Reference: support.travelport.com → JSON APIs → Air v11 → Air Endpoints.
     """
-    # Auth
-    AUTH_TOKEN = "/oauth/token"
+    # Auth: no path here - the OAuth token URL is the full `auth_url` from supplier_endpoints.py
 
     # Search and Price
     CATALOG_SEARCH = "/air/catalog/search/catalogproductofferings"

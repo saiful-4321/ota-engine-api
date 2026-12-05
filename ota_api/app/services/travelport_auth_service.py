@@ -42,11 +42,19 @@ class TravelportAuthService:
         self.config = config or SupplierConfigService.get_supplier_config("travelport", "flight")
         self.client_id     = self.config.client_id
         self.client_secret = self.config.client_secret
-        self.auth_url      = self.config.endpoints.get("auth_url", "https://oauth.travelport.com")
+        self.auth_url      = self.config.auth_url   # from the endpoint registry (provider + environment)
         self.session       = create_http_session()
 
     def get_access_token(self) -> Dict:
         url = self.auth_url
+        if not url:
+            raise Exception(
+                f"Travelport Auth Failed | no auth_url for supplier '{self.config.supplier_code}' "
+                f"(environment '{self.config.environment}') - see app/services/supplier_endpoints.py"
+            )
+        missing = self.config.missing_credentials()
+        if missing:   # never log in with blank credentials (names only, no values)
+            raise Exception(f"Travelport Auth Failed | supplier '{self.config.supplier_code}' is missing {', '.join(missing)}")
 
         headers = {
             "Content-Type": "application/x-www-form-urlencoded",
@@ -94,7 +102,7 @@ class TravelportBaseService:
         self.integration_provider = self.config.integration_provider
 
         # Access Group is specifically required for Travelport API
-        self.access_group        = self.config.credentials.get("access_group", "")
+        self.access_group        = self.config.access_group
         self.token_expiry_days   = self.config.token_expiry_days
         self.session             = create_http_session()
 
@@ -103,7 +111,9 @@ class TravelportBaseService:
 
     @property
     def token_cache_key(self) -> str:
-        return f"travelport_access_token:{self.supplier_id}:{self.access_group}"
+        # environment + credential fingerprint (Redis and supplier_api_tokens): a sandbox/production
+        # switch or new client/username/access group never reuses an old token (no secrets in the key)
+        return f"travelport_access_token:{self.supplier_id}:{self.config.environment}:{self.config.token_fingerprint()}"
 
     def _refresh_token(self):
         token_data = self.auth_service.get_access_token()
@@ -169,7 +179,7 @@ class TravelportBaseService:
         }
         if self.access_group:
             headers["XAUTH_TRAVELPORT_ACCESSGROUP"] = self.access_group
-        elif self.config.pcc:
+        elif self.config.pcc:   # pcc is normalised (strip + upper) in SupplierConfig
             # Fallback for Flight APIs when Access Group is missing
             headers["TVP-PCC-CORE"] = f"{self.config.pcc}_1G"
             

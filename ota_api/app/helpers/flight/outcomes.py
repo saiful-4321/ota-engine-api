@@ -1,0 +1,398 @@
+"""
+app/helpers/flight/outcomes.py
+
+Unknown outcomes of ticket issue / reissue, and the job that settles them.
+
+When the supplier times out (or a commit went through but its tickets can't be read back) we don't
+know whether tickets exist. operations.py then keeps every wallet hold, keeps the quote locked and
+records the case here (`at_flight_pending_outcomes`, created by the back office migration). The
+resolver job (`POST /flights/jobs/resolve-unknown`, run by the back office scheduler through
+`flight:job resolve-unknown`) asks the supplier and then either:
+
+  ticketed  new tickets are on the PNR → record them (log_ticket / log_reissue) and charge through
+            the usual finance hooks (capture; a failed posting is queued as always), residuals too
+  released  no new tickets and nothing changed → release the hold (and the quote lock)
+  partial   reissue only (Sabre): the itinerary changed but the ticket was not reissued → the stored
+            reissue record (PQR) is read from the PNR and kept on the quote (hold_placed, no longer
+            flagged unknown), ticket marked REISSUE_PENDING, hold extended, the quote unlocked so
+            "Retry reissue" tickets that PQR only (never a second exchange)
+  unknown   the supplier couldn't be read → stays unknown, retried next run; after MAX_ATTEMPTS it
+            becomes `manual` and is logged as critical
+  manual    a person must decide (no PQR on the PNR, the stored quote is gone, or the supplier never
+            answered). The wallet hold and the quote lock are kept alive while the row is manual
+            (keep_manual_alive, every run) — money is never released or charged by a timer. Staff work
+            these rows on Flight → Pending outcomes: "Check again now" (check_one) or "Mark resolved"
+            (mark_resolved, with a note; the hold then lapses at its time limit).
+
+Travelport: its document (ticket) list can lag behind a commit, so "original ticket still live, no new
+ticket" never releases the hold on its own. Release needs the reservation's itinerary to be read and
+still show the old flights (none of the new ones) AND the attempt to be at least SETTLE_MINUTES old;
+new flights on the reservation without new tickets mean the tickets aren't listed yet → ask again.
+
+The row is the audit trail of what was decided and why (resolution + last_error).
+"""
+
+import datetime
+import json
+from typing import Any, Callable, Dict, List, Optional
+
+from app.helpers.common import write_log
+from app.helpers.finance.journal import Context
+from app.helpers.finance.store import finance_transaction, new_uuid
+
+TABLE = "at_flight_pending_outcomes"
+MAX_ATTEMPTS = 12          # every 10 minutes → about two hours of asking before a person must look
+SETTLE_MINUTES = 30        # Travelport: the document list must have had this long to show new tickets
+KEEPALIVE_HOURS = 6        # manual rows: holds / quote lock re-extended (to +24 h) at most this often
+_SOURCE = "flight.outcomes"
+
+UNKNOWN, TICKETED, RELEASED, PARTIAL, MANUAL = "unknown", "ticketed", "released", "partial", "manual"
+RESOLVED = "resolved"      # closed by a person (mark_resolved)
+OPEN_STATUSES = (UNKNOWN, MANUAL)
+
+
+def _json(data: Any) -> str:
+    return json.dumps(data, default=str)
+
+
+def record_unknown(operation: str, *, pnr: str, booking_id: Optional[int], agency_id: Optional[int],
+                   supplier_code: Optional[str], supplier_id: Optional[int], payload: Dict[str, Any],
+                   error: Any, quote_id: Optional[str] = None) -> Optional[int]:
+    """Writes the case for the resolver. Never raises: the request is already failing with 'unknown'."""
+    try:
+        with finance_transaction() as s:
+            now = s.now()
+            return s.insert(TABLE, {
+                "uuid": new_uuid(), "operation": operation, "pnr": pnr, "booking_id": booking_id,
+                "agency_id": agency_id, "supplier_code": supplier_code, "supplier_id": supplier_id,
+                "quote_id": quote_id, "payload": _json(payload), "status": UNKNOWN, "attempts": 0,
+                "last_error": str(error)[:2000], "created_at": now, "updated_at": now,
+            })
+    except Exception as exc:
+        write_log(f"UNKNOWN {operation.upper()} OUTCOME NOT RECORDED for PNR {pnr} (booking {booking_id}): {exc}. "
+                  f"Holds are kept; check the PNR by hand.", source=_SOURCE, type="critical")
+        return None
+
+
+def _open_rows(limit: int) -> List[Dict[str, Any]]:
+    with finance_transaction() as s:
+        return s.rows(f"SELECT * FROM {TABLE} WHERE status = :st ORDER BY id LIMIT :lim", st=UNKNOWN, lim=limit)
+
+
+def _close(row: Dict[str, Any], status: str, resolution: Dict[str, Any]) -> None:
+    with finance_transaction() as s:
+        now = s.now()
+        s.update(TABLE, int(row["id"]), {"status": status, "resolution": _json(resolution),
+                                         "resolved_at": now, "updated_at": now})
+
+
+def _to_manual(row: Dict[str, Any], result: Dict[str, Any]) -> None:
+    """A person must decide: the row stays open (no resolved_at), the reason is the last error."""
+    with finance_transaction() as s:
+        s.update(TABLE, int(row["id"]), {"status": MANUAL, "resolution": _json(result),
+                                         "last_error": str(result.get("reason") or "")[:2000], "updated_at": s.now()})
+    write_log(f"{str(row['operation']).upper()} OUTCOME NEEDS A PERSON — PNR {row['pnr']} (booking {row['booking_id']}): "
+              f"{str(result.get('reason') or '').rstrip('.')}. The wallet hold is kept.", source=_SOURCE, type="critical")
+
+
+def _when(value: Any) -> Optional[datetime.datetime]:
+    if isinstance(value, datetime.datetime):
+        return value
+    try:
+        return datetime.datetime.fromisoformat(str(value)[:19]) if value else None
+    except ValueError:
+        return None
+
+
+def _age_minutes(row: Dict[str, Any]) -> float:
+    """Minutes since the attempt was recorded (created_at is written with the same clock, s.now())."""
+    created = _when(row.get("created_at"))
+    if created is None:
+        return 0.0
+    with finance_transaction() as s:
+        now = s.now()
+    return (now - created).total_seconds() / 60
+
+
+def _int_or_none(value: Any) -> Optional[int]:
+    try:
+        number = int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
+
+
+def _failed_attempt(row: Dict[str, Any], exc: Exception) -> str:
+    attempts = int(row.get("attempts") or 0) + 1
+    # A manual row checked again by a person stays manual; an unknown one becomes manual after MAX_ATTEMPTS
+    status = MANUAL if attempts >= MAX_ATTEMPTS or row.get("status") == MANUAL else UNKNOWN
+    with finance_transaction() as s:
+        s.update(TABLE, int(row["id"]), {"attempts": attempts, "last_error": str(exc)[:2000],
+                                         "status": status, "updated_at": s.now()})
+    if status == MANUAL and row.get("status") != MANUAL:
+        write_log(f"UNKNOWN {str(row['operation']).upper()} OUTCOME NOT SETTLED — PNR {row['pnr']} (booking "
+                  f"{row['booking_id']}) after {attempts} tries: {exc}. Check the PNR at the ticketing desk; the "
+                  f"wallet hold is still on.", source=_SOURCE, type="critical")
+    return status
+
+
+def _service(row: Dict[str, Any]) -> Any:
+    from app.helpers.flight.registry import resolve_booking_supplier
+    return resolve_booking_supplier(row.get("supplier_code"), row.get("supplier_id"), system_job=True)
+
+
+# ── Issue ────────────────────────────────────────────────────────────────────
+
+def _resolve_issue(row: Dict[str, Any], p: Dict[str, Any], svc: Any) -> Dict[str, Any]:
+    from app.helpers.finance import booking as money
+    from app.helpers.finance import hooks as money_hooks
+    from app.helpers.flight.logger import log_ticket
+    from app.models.flight_schemas import TicketingRequest
+
+    pnr, booking_id = row["pnr"], int(row["booking_id"])
+    ctx = Context.from_dict(p.get("ctx"))
+    live = [str(t) for t in svc.issued_tickets(pnr)]          # raises → stays unknown
+    before = set(p.get("tickets_before") or [])
+    new = [t for t in live if t not in before]
+    if not new:
+        money.release_issue_holds(booking_id, ctx)
+        return {"status": RELEASED, "reason": "The supplier lists no tickets issued by this request.", "live": live}
+
+    request = TicketingRequest(**(p.get("request") or {"pnr": pnr}))
+    recorded = log_ticket(request=request, response={"status": "Success", "pnr": pnr,
+                                                     "TicketDetails": [{"TicketNumber": t} for t in new]},
+                          supplier_code=row.get("supplier_code"), user_id=ctx.actor_id)
+    wallet = money_hooks.issued(booking_id, int(row["agency_id"]), p["amount"], p["currency"], ctx,
+                                pay_later=p.get("pay_later"))
+    return {"status": TICKETED, "tickets": new, "record_saved": recorded, "wallet": wallet}
+
+
+# ── Reissue ──────────────────────────────────────────────────────────────────
+
+def _resolve_reissue(row: Dict[str, Any], p: Dict[str, Any], svc: Any) -> Dict[str, Any]:
+    from app.helpers.finance import booking as money
+    from app.helpers.finance import hooks as money_hooks
+    from app.helpers.flight import operations, price_guard
+    from app.helpers.flight.logger import log_reissue
+
+    pnr, booking_id, quote_id = row["pnr"], int(row["booking_id"]), row.get("quote_id")
+    ctx = Context.from_dict(p.get("ctx"))
+    original = p["original_ticket_number"]
+    live = set(str(t) for t in svc.issued_tickets(pnr))       # raises → stays unknown
+    before = set(p.get("tickets_before") or [original])
+    new = sorted(live - before)
+
+    if original not in live and new:
+        exchanged = sorted(before - live) or [original]
+        recorded: Dict[str, Any] = {}
+        saved = log_reissue(pnr, exchanged, [{"TicketNumber": t} for t in new], p.get("new_flight_segments") or [],
+                            p["amount"], p["currency"], supplier_reference=p.get("pqr_number"),
+                            user_id=ctx.actor_id, replaced_segments=p.get("replaced_segments"), out=recorded)
+        wallet = money_hooks.reissued(booking_id, p["amount"], p["currency"], exchanged, quote_id, ctx)
+        residuals = operations.record_residuals(
+            booking_id=booking_id, agency_id=row.get("agency_id"), quote_id=quote_id,
+            residual=p.get("residual"), pairs=recorded.get("tickets") or [], exchanged=exchanged,
+            actor=ctx)
+        if quote_id:
+            price_guard.save_quote_result(quote_id, pnr, {
+                "status": "success", "message": "Ticket exchanged (settled by the resolver job)", "pnr": pnr,
+                "exchange": {"amount_due": p["amount"], "currency": p["currency"], "residual": p.get("residual"),
+                             "new_ticket_numbers": new, "exchanged_tickets": exchanged,
+                             "tickets": recorded.get("tickets") or []},
+                "record_saved": saved, "wallet": wallet})
+            price_guard.consume_quote(quote_id)
+            price_guard.unlock_quote(quote_id)
+        return {"status": TICKETED, "tickets": new, "exchanged": exchanged, "record_saved": saved,
+                "wallet": wallet, "residuals": residuals}
+
+    if original in live:
+        applied = getattr(svc, "flights_on_pnr", lambda *_: None)(pnr, p.get("new_flight_segments") or [])
+        lags = getattr(svc, "TICKET_LIST_LAGS", False) is True
+        if applied is False:
+            if lags and (new or _age_minutes(row) < SETTLE_MINUTES):
+                # Travelport: no new ticket listed may only mean the document list hasn't caught up yet
+                raise RuntimeError("The reservation still shows the old flights, but the ticket list may lag behind a "
+                                   f"commit; releasing only after {SETTLE_MINUTES} minutes with no new ticket.")
+            money.release_extra_holds(booking_id, ctx)
+            if quote_id:
+                price_guard.consume_quote(quote_id)
+                price_guard.unlock_quote(quote_id)
+            return {"status": RELEASED, "reason": "The original ticket is still live and the itinerary is unchanged.",
+                    "signal": "itinerary read: old flights only; original ticket open"
+                              + (f"; no new ticket after {SETTLE_MINUTES} min" if lags else "")}
+        if applied is True:
+            if lags:
+                # Travelport commits flights and tickets together: new flights mean the tickets exist
+                raise RuntimeError("The reservation shows the new flights but their tickets are not listed yet "
+                                   "(Travelport's ticket list can lag) — checking again.")
+            return _partial(row, p, svc, ctx, original)
+    raise RuntimeError("The supplier's ticket list doesn't settle the outcome yet "
+                       f"(original {'live' if original in live else 'not live'}, {len(new)} new ticket(s)).")
+
+
+def _partial(row: Dict[str, Any], p: Dict[str, Any], svc: Any, ctx: Context, original: str) -> Dict[str, Any]:
+    """
+    Sabre: the exchange changed the itinerary and stored a reissue record (PQR), but no new ticket exists.
+    The retry must ticket that PQR — never run the exchange again — so the PQR goes onto the stored quote
+    (with hold_placed: the hold is already there) and the unknown flag is cleared. Without a PQR, or without
+    the stored quote, nobody can retry safely: a person finishes it (manual).
+    """
+    from app.helpers.finance import booking as money
+    from app.helpers.flight import price_guard
+    from app.helpers.flight.logger import log_ticket_status_change
+
+    pnr, booking_id, quote_id = row["pnr"], int(row["booking_id"]), row.get("quote_id")
+    pqr = _int_or_none(p.get("pqr_number"))
+    if pqr is None:
+        reader = getattr(svc, "stored_reissue_record", None)
+        try:
+            pqr = _int_or_none(reader(pnr, original)) if callable(reader) else None
+        except Exception:
+            pqr = None
+    reason = None
+    if pqr is None:
+        reason = ("The new flights are on the PNR but the ticket was not reissued, and no reissue record (PQR) was "
+                  "found to finish it. Reissue it at the ticketing desk (or check the PQR), then mark this resolved.")
+    elif not quote_id or not price_guard.quote_exists(quote_id):
+        reason = (f"The new flights are on the PNR and PQR {pqr} is stored, but the saved quote has expired, so "
+                  f"\"Retry reissue\" can't finish it. Reissue PQR {pqr} at the ticketing desk, then mark this resolved.")
+
+    # The money stays held either way (the airline may still collect): extend it so it doesn't lapse first
+    money.mark_issue_unknown(booking_id)
+    details = {"amount": p.get("amount"), "currency": p.get("currency"), "source": "resolver", "pqr_number": pqr}
+    if reason:
+        log_ticket_status_change(pnr, [original], "REISSUE_PENDING", "REISSUE_PENDING", user_id=ctx.actor_id,
+                                 details={**details, "manual": True, "reason": reason})
+        if quote_id:
+            price_guard.hold_unknown(quote_id)        # keep it unexecutable while a person handles it
+        return {"status": MANUAL, "reason": reason, "pqr_number": pqr}
+
+    price_guard.update_quote(quote_id, {
+        "pqr_number": pqr, "hold_placed": True, "outcome_unknown": False,
+        "amount": p.get("amount"), "currency": p.get("currency"), "residual": p.get("residual"),
+    }, ttl_minutes=price_guard.UNKNOWN_LOCK_MINUTES)
+    log_ticket_status_change(pnr, [original], "REISSUE_PENDING", "REISSUE_PENDING", user_id=ctx.actor_id,
+                             details={**details, "quote_id": quote_id})
+    price_guard.unlock_quote(quote_id)
+    return {"status": PARTIAL, "reason": "The itinerary changed but the ticket was not reissued; \"Retry reissue\" "
+                                         f"tickets the stored PQR {pqr}.", "pqr_number": pqr}
+
+
+_RESOLVERS: Dict[str, Callable[[Dict[str, Any], Dict[str, Any], Any], Dict[str, Any]]] = {
+    "issue": _resolve_issue,
+    "reissue": _resolve_reissue,
+}
+
+
+def _settle(row: Dict[str, Any], service_for: Optional[Callable[[Dict[str, Any]], Any]] = None) -> Dict[str, Any]:
+    """Asks the supplier about one open row and records the decision. Raises when it can't be settled yet."""
+    payload = json.loads(row.get("payload") or "{}")
+    resolver = _RESOLVERS[str(row["operation"])]
+    result = resolver(row, payload, (service_for or _service)(row))
+    if result["status"] == MANUAL:
+        _to_manual(row, result)
+    else:
+        _close(row, result["status"], result)
+        write_log(f"Unknown {row['operation']} outcome for PNR {row['pnr']} settled: {result['status']}",
+                  source=_SOURCE, type="info")
+    return result
+
+
+def resolve_pending(limit: int = 25, service_for: Optional[Callable[[Dict[str, Any]], Any]] = None) -> Dict[str, int]:
+    """Asks the supplier about every open unknown outcome and settles it (see the module docstring)."""
+    stats = {TICKETED: 0, RELEASED: 0, PARTIAL: 0, UNKNOWN: 0, MANUAL: 0}
+    for row in _open_rows(limit):
+        try:
+            stats[_settle(row, service_for)["status"]] += 1
+        except Exception as exc:
+            stats[_failed_attempt(row, exc)] += 1
+            write_log(f"Unknown {row['operation']} outcome for PNR {row['pnr']} still open: {exc}",
+                      source=_SOURCE, type="warning")
+    stats["kept_alive"] = keep_manual_alive()
+    return stats
+
+
+def keep_manual_alive(limit: int = 200) -> int:
+    """
+    Manual rows keep their wallet hold and their quote lock until a person closes them: both are re-extended
+    (to +24 h) when the row was last touched KEEPALIVE_HOURS ago. A hold never lapses (releasing money for a
+    reissue the airline may have done) just because nobody looked yet.
+    """
+    from app.helpers.finance import booking as money
+    from app.helpers.flight import price_guard
+
+    with finance_transaction() as s:
+        cutoff = s.now() - datetime.timedelta(hours=KEEPALIVE_HOURS)
+        rows = s.rows(f"SELECT * FROM {TABLE} WHERE status = :st AND updated_at < :cut ORDER BY id LIMIT :lim",
+                      st=MANUAL, cut=cutoff, lim=limit)
+    kept = 0
+    for row in rows:
+        try:
+            if row.get("booking_id"):
+                money.mark_issue_unknown(int(row["booking_id"]))
+            if row.get("quote_id"):
+                price_guard.hold_unknown(row["quote_id"])
+            with finance_transaction() as s:
+                s.update(TABLE, int(row["id"]), {"updated_at": s.now()})
+            kept += 1
+        except Exception as exc:
+            write_log(f"Could not extend the hold of manual outcome {row['id']} (PNR {row['pnr']}): {exc}",
+                      source=_SOURCE, type="error")
+    return kept
+
+
+def _row(outcome_id: int) -> Dict[str, Any]:
+    with finance_transaction() as s:
+        row = s.row(f"SELECT * FROM {TABLE} WHERE id = :id", id=int(outcome_id))
+    if not row:
+        raise ValueError(f"Pending outcome {outcome_id} not found")
+    return row
+
+
+def check_one(outcome_id: int, service_for: Optional[Callable[[Dict[str, Any]], Any]] = None) -> Dict[str, Any]:
+    """"Check again now" for one open row (unknown or manual): same resolver as the job."""
+    row = _row(outcome_id)
+    if row["status"] not in OPEN_STATUSES:
+        raise ValueError(f"This outcome is already {row['status']}; nothing to check.")
+    try:
+        result = _settle(row, service_for)
+        return {"id": int(row["id"]), "status": result["status"], "result": result}
+    except Exception as exc:
+        status = _failed_attempt(row, exc)
+        return {"id": int(row["id"]), "status": status, "error": str(exc)}
+
+
+def mark_resolved(outcome_id: int, note: str, actor_id: Any = None,
+                  service_for: Optional[Callable[[Dict[str, Any]], Any]] = None) -> Dict[str, Any]:
+    """
+    A person settled the case outside the system (e.g. reissued the PQR at the ticketing desk) and says so.
+
+    The supplier is always asked first (same resolver as "Check again now"). If the airline now shows the
+    outcome (new tickets, or the attempt clearly never happened), the system records it — tickets, charge,
+    residual or hold release — and the row closes with that status, so desk work is never left uncharged.
+    Only when the supplier still can't settle it (manual) is the row closed as `resolved` with the note;
+    no money moves then. If the supplier can't be reached, nothing is closed and the person tries again.
+    """
+    note = str(note or "").strip()
+    if not note:
+        raise ValueError("A note is required to mark an outcome resolved.")
+    row = _row(outcome_id)
+    if row["status"] not in OPEN_STATUSES:
+        raise ValueError(f"This outcome is already {row['status']}.")
+    try:
+        checked = _settle(row, service_for)
+    except Exception as exc:
+        _failed_attempt(row, exc)
+        raise ValueError("Couldn't check this booking with the supplier before closing it, so it was left open. "
+                         f"Try again in a moment. ({exc})") from exc
+    if checked["status"] != MANUAL:
+        write_log(f"Pending {row['operation']} outcome {row['id']} (PNR {row['pnr']}): resolve by {actor_id} found "
+                  f"supplier outcome '{checked['status']}' and recorded it. Note: {note}", source=_SOURCE, type="info")
+        return {"id": int(row["id"]), "status": checked["status"], "recorded_by_system": True, "result": checked}
+    row = _row(outcome_id)
+    resolution = {"status": RESOLVED, "note": note[:2000], "by": actor_id, "previous_status": row["status"],
+                  "previous": json.loads(row["resolution"]) if row.get("resolution") else None}
+    _close(row, RESOLVED, resolution)
+    write_log(f"Pending {row['operation']} outcome {row['id']} (PNR {row['pnr']}) marked resolved by {actor_id}: {note}",
+              source=_SOURCE, type="warning")
+    return {"id": int(row["id"]), "status": RESOLVED}

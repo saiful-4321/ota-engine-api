@@ -52,6 +52,11 @@ class RedisHelper:
             client.set(key, json_data)
             client.expire(key, int(ttl_minutes * 60))
 
+    def set_if_absent(self, key, value, ttl_seconds, db=None):
+        """Atomic SET NX EX — a simple lock. True when the key was set (nobody held it)."""
+        with self._with_db_context(db) as client:
+            return bool(client.set(key, json.dumps(value), nx=True, ex=int(ttl_seconds)))
+
     def get_data(self, key, db=None):
         with self._with_db_context(db) as client:
             stored_data = client.get(key)

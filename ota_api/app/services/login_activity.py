@@ -1,6 +1,5 @@
 # app.services.login_activity.py
 from app.helpers.common import *
-from app.utils.formatting import format_date
 from app.models.otadb.LoginActivity import LoginActivity
 
 def get_user_roles():
@@ -14,11 +13,11 @@ def get_user_roles():
     }
 
 def login_activity(
-        user, 
-        remarks, 
-        device_type="Mobile", 
-        currentdate=None, 
-        date=format_date(datetime.now(BD_TIMEZONE), "%Y%m%d"), 
+        user,
+        remarks,
+        device_type="Mobile",
+        currentdate=None,
+        date=None,
         activity=None,
         conn_number=None
 ):
@@ -29,12 +28,17 @@ def login_activity(
         # user role name
         user_role = get_user_roles().get(user.users_roles, 'Unknown')
 
+        # Worked out per call (a default argument would be frozen at server start-up).
+        # login_date is a TIMESTAMP column and date a DATE column: pass real values, Dhaka local time.
+        now = datetime.now(BD_TIMEZONE).replace(tzinfo=None, microsecond=0)
+        if not currentdate:
+            currentdate = now
+        if not date:
+            date = now.date()
+
         user_activity = session.query(LoginActivity).filter(LoginActivity.username == user.username, LoginActivity.date == date).order_by(LoginActivity.id.desc()).first()
         if user_activity:
             attempt = user_activity.attempt + 1 # all type(login, logout) counts
-
-        if not currentdate:
-            currentdate = format_date(datetime.now(BD_TIMEZONE), "%d/%m/%Y-%I:%M:%S %p")
 
         data = {
             'date': date, 

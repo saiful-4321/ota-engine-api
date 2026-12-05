@@ -14,6 +14,7 @@ from app.utils.flight.errors import (
 )
 from app.helpers.common import write_log
 from app.utils.flight.pnr_changes import match_ssrs
+from app.utils.flight import exchange_residual, exchange_segments
 import datetime
 from app.services.sabre_endpoints import SabreEndpoints
 from typing import Optional, Dict, Any
@@ -74,13 +75,12 @@ def _add_bfm_fare_details(rq: Dict[str, Any]) -> None:
     """
     Ask BFM for what an agent needs on the results page; without these Sabre leaves them out:
       • Baggage          → checked + carry-on allowance per segment (baggageAllowanceDescs)
-      • VoluntaryChanges → change / refund penalties per fare (penaltiesInfo)
       • SingleBrandedFare → the fare family name of each priced fare (fareComponentDescs[].brand)
+    Not VoluntaryChanges: BFM v5 rejects it under TravelPreferences ("not defined in the schema"),
+    and the 400 made every search fall back to a plain request without baggage or brands.
     """
     prefs = rq.setdefault("TravelPreferences", {})
     prefs["Baggage"] = {"RequestType": "A", "Description": True, "CarryOnInfo": True}
-    # VoluntaryChanges sits directly under TravelPreferences; BFM v5 rejects it inside TPA_Extensions.
-    prefs["VoluntaryChanges"] = {"Match": "Info"}
     price_req = rq["TravelerInfoSummary"].setdefault("PriceRequestInformation", {})
     price_req.setdefault("TPA_Extensions", {})["BrandedFareIndicators"] = {"SingleBrandedFare": True}
 
@@ -1056,8 +1056,14 @@ class SabreFlightService(SabreBaseService):
     #             beyond tolerance: Sabre rebooks, stores the PQR and commits only within the price;
     #             then AirTicketRQ with PriceQuote Record=<PQR>, Reissue=true issues the new ticket.
 
-    def _exchange_context(self, pnr: str, ticket_number: str) -> dict:
-        """Segments covered by the ticket (by PNR segment number) and the ticket holder's name number."""
+    def _exchange_context(self, pnr: str, ticket_number: str, replaced_segments: Optional[list] = None) -> dict:
+        """
+        PNR segment numbers to cancel and the ticket holder's name number.
+
+        Without `replaced_segments` every flight with an open coupon on the ticket is replaced. With them
+        (segment-wise exchange) only the matching open flights are cancelled; the other flights stay
+        booked and stay on the reissued ticket.
+        """
         booking = self._post(SabreEndpoints.GET_PNR_DETAILS, {"confirmationId": pnr}, "PNR retrieval")
         all_tickets = [t for t in _as_list(booking.get("flightTickets")) if isinstance(t, dict)]
         ticket = next((t for t in all_tickets if t.get("number") == ticket_number), None)
@@ -1069,15 +1075,33 @@ class SabreFlightService(SabreBaseService):
         flights = [f for f in _as_list(booking.get("flights")) if isinstance(f, dict)]
         flights.sort(key=lambda f: (str(f.get("departureDate")), str(f.get("departureTime"))))
         open_items = _open_items(ticket)
-        segments = [i + 1 for i, f in enumerate(flights) if str(f.get("itemId")) in open_items]
-        if not segments:
+        if not any(str(f.get("itemId")) in open_items for f in flights):
             raise ValueError(f"Ticket {ticket_number} has no open coupons left to exchange")
+
+        def _view(f: dict) -> dict:
+            return {"origin": f.get("fromAirportCode"), "destination": f.get("toAirportCode"),
+                    "departure_date": f.get("departureDate"), "carrier": f.get("airlineCode"),
+                    "flight_number": f.get("flightNumber")}
+
+        if replaced_segments:
+            open_flights = [f for f in flights if str(f.get("itemId")) in open_items]
+            missing = exchange_segments.unmatched(replaced_segments, [_view(f) for f in open_flights])
+            if missing:
+                raise ValueError(
+                    f"Flight(s) {', '.join(exchange_segments.describe(m) for m in missing)} are not open on ticket "
+                    f"{ticket_number} (already flown, exchanged or not on PNR {pnr}). Nothing was changed."
+                )
+            cancel = [f for f in open_flights if exchange_segments.any_match(replaced_segments, **_view(f))]
+        else:
+            cancel = [f for f in flights if str(f.get("itemId")) in open_items]
+        segments = [i + 1 for i, f in enumerate(flights) if f in cancel]
+        cancel_items = {str(f.get("itemId")) for f in cancel}
 
         # The exchange cancels these segments for the whole PNR and rebooks them for every seated
         # passenger, but only this ticket is repriced and reissued. Any other live ticket on the same
         # flights (another passenger, or a lap infant) would be left pointing at cancelled segments.
         sharing = [t.get("number") for t in all_tickets
-                   if t.get("number") != ticket_number and _is_issued_ticket(t) and _open_items(t) & open_items]
+                   if t.get("number") != ticket_number and _is_issued_ticket(t) and _open_items(t) & cancel_items]
         if sharing:
             raise ValueError(
                 f"Tickets {', '.join(sharing)} on PNR {pnr} use the same flights as {ticket_number}. Exchanging one "
@@ -1162,11 +1186,18 @@ class SabreFlightService(SabreBaseService):
         total_node = next(iter(_find_all(rs, "TotalFare")), {}) or {}
         currency = details.get("CurrencyCode") or (total_node.get("CurrencyCode") if isinstance(total_node, dict) else None)
         amount = _to_float(returned) if returned is not None else (fare_diff + change_fee if details else None)
+        # A negative amount is value given back (downgrade): nothing to collect, the rest is a residual
+        # Refundability from the residual's own level only (the amountReturned node; residual-specific keys
+        # on ExchangeDetails) — never a ChangeFeeInformation / tax `Refundable` nested below (N5)
+        residual = exchange_residual.sabre(amount, currency, exchange_residual.parents_with(rs, "amountReturned"),
+                                           _find_all(rs, "ExchangeDetails"))
         return {
             "status": app.get("status"),
             "messages": messages,
             "pqr_number": int(_to_float(pqr)) if pqr else None,
-            "amount": round(amount, 2) if amount is not None else None,
+            "amount": round(max(amount, 0.0), 2) if amount is not None else None,
+            "signed_amount": round(amount, 2) if amount is not None else None,
+            "residual": residual,
             "currency": currency,
             "breakdown": {
                 "fare_difference": round(fare_diff, 2),
@@ -1195,7 +1226,8 @@ class SabreFlightService(SabreBaseService):
         Prices the exchange without committing anything (price comparison always halts).
         Returns: amount (to collect), currency, breakdown, context.
         """
-        ctx = self._exchange_context(params.pnr, params.original_ticket_number)
+        ctx = self._exchange_context(params.pnr, params.original_ticket_number,
+                                     getattr(params, "replaced_segments", None))
         rs = self._exchange_booking(params.pnr, params.original_ticket_number, params.new_flight_segments, ctx,
                                     amount_specified=-1, increase_tolerance=0, halt_on_decrease=True)
         result = self._parse_exchange_result(rs)
@@ -1207,11 +1239,61 @@ class SabreFlightService(SabreBaseService):
             self._raise_exchange_blocker(result, "Exchange quote")
 
         return {
-            "amount": result["amount"],
+            "amount": result["amount"],            # never negative: a downgrade collects 0 …
             "currency": result["currency"],
+            "residual": result["residual"],        # … and the value given back is the residual
             "breakdown": {**result["breakdown"], "warnings": result["messages"]},
             "context": ctx,
         }
+
+    def flights_on_pnr(self, pnr: str, segments: list) -> Optional[bool]:
+        """
+        True when every flight in `segments` (new_flight_segments shape) is booked on the PNR — used to
+        tell whether an exchange whose outcome is unknown changed the itinerary. None when unreadable.
+        """
+        try:
+            booking = self.get_pnr_details(PNRDetailsRequest(pnr=pnr))
+        except Exception:
+            return None
+        flights = [f for f in _as_list(booking.get("flights")) if isinstance(f, dict)]
+        booked = [{"origin": f.get("fromAirportCode"), "destination": f.get("toAirportCode"),
+                   "departure_date": f.get("departureDate"), "carrier": f.get("airlineCode"),
+                   "flight_number": f.get("flightNumber")} for f in flights]
+        wanted = []
+        for seg in segments or []:
+            p = _parse_sabre_segment(seg)
+            wanted.append({"origin": p["origin"], "destination": p["destination"],
+                           "departure_date": str(p["departure_datetime"] or "")[:10],
+                           "carrier": p["marketing_airline"], "flight_number": p["flight_number_int"] or p["flight_number_str"]})
+        if not wanted:
+            return None
+        return not exchange_segments.unmatched(wanted, booked)
+
+    def stored_reissue_record(self, pnr: str, ticket_number: Optional[str] = None) -> Optional[int]:
+        """
+        Number of the reissue price quote (PQR) stored on the PNR by an exchange whose ticket was not issued,
+        read from getBooking `fares` (records whose type says reissue / PQR, active, newest first; one that
+        names `ticket_number` wins). None when the PNR can't be read or shows no PQR — the caller then hands
+        the case to a person instead of guessing.
+        """
+        try:
+            booking = self.get_pnr_details(PNRDetailsRequest(pnr=pnr))
+        except Exception:
+            return None
+        data = (booking or {}).get("trip", booking or {})
+        found = []
+        for fare in _as_list(data.get("fares")):
+            if not isinstance(fare, dict) or not _is_active_fare(fare):
+                continue
+            kind = " ".join(str(fare.get(k) or "") for k in ("recordTypeCode", "recordTypeName", "recordType", "type")).upper()
+            if not ("PQR" in kind or "REISSUE" in kind or fare.get("isReissue") is True or fare.get("reissue") is True):
+                continue
+            rid = int(_to_float(fare.get("recordId")) or 0)
+            if rid <= 0:
+                continue
+            names_ticket = bool(ticket_number) and str(ticket_number) in json.dumps(fare, default=str)
+            found.append((names_ticket, rid))
+        return max(found)[1] if found else None
 
     def release_quote(self, quote: Optional[dict]) -> None:
         """Sabre quotes hold no supplier session — nothing to release."""

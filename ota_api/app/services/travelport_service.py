@@ -1,4 +1,5 @@
 import datetime
+import uuid
 from typing import Optional, Dict, Any, List, Tuple
 
 from app.services.travelport_auth_service import TravelportBaseService, create_http_session
@@ -14,6 +15,7 @@ from app.models.flight_schemas import (
 )
 from app.utils.flight.errors import SupplierError, OperationNotSupportedError
 from app.utils.flight.pnr_changes import MEAL_SSR_CODES, match_ssrs
+from app.utils.flight import exchange_residual, exchange_segments
 # The Sabre segment parser understands every segment shape the frontend sends back
 # (search response, snake_case, PascalCase); reuse it for exchange matching and seat maps.
 from app.services.sabre_service import _parse_sabre_segment as _parse_any_segment
@@ -35,6 +37,11 @@ def _map_cabin_class(cabin: Optional[str]) -> str:
 
 
 class TravelportFlightService(TravelportBaseService):
+    # A Travelport exchange reissues every traveller on the reservation, never one ticket alone
+    EXCHANGES_ALL_TRAVELLERS = True
+    # The document (ticket) list can lag behind a commit: "no new ticket" alone never proves that an
+    # exchange did not happen (outcomes resolver asks for a positive signal before releasing money)
+    TICKET_LIST_LAGS = True
 
     def __init__(self, config: Optional[SupplierConfig] = None):
         super().__init__(config=config)
@@ -342,7 +349,7 @@ class TravelportFlightService(TravelportBaseService):
                 e.get("Message", "") for e in create_errors if isinstance(e, dict)
             )
             raise SupplierError(
-                f"Failed to create Travelport Workbench"
+                "Failed to create Travelport Workbench"
                 + (f": {gds_msgs}" if gds_msgs else "")
             )
 
@@ -586,17 +593,49 @@ class TravelportFlightService(TravelportBaseService):
         self._discard_workbench(ctx.get("workbench_id"), ctx.get("headers"))
 
     def _add_cash_payment(self, wb_id: str, headers: Dict[str, str], offers: List[Dict[str, Any]],
-                          amount: float, currency: str) -> None:
-        """Adds a cash FOP to the workbench and applies it to the given offers (Add FOP + Add Payment)."""
-        fop_ref = "formOfPayment_1"
-        self.request(
-            "POST", TravelportEndpoints.WORKBENCH_FOP.format(id=wb_id),
-            json={"FormOfPaymentCash": {"id": fop_ref, "FormOfPaymentRef": fop_ref}},
-            custom_headers=headers,
-        )
+                          amount: float, currency: str, existing: Optional[Dict[str, Any]] = None) -> None:
+        """
+        Adds a cash FOP to the workbench and applies it to the given offers (Add FOP + Add Payment).
+
+        `existing` = the reservation's FormOfPayment / Payment lists. A failed commit (e.g. #4228 ticketing
+        not authorised) leaves the cash FOP and the payment on the reservation, so a retry must reuse them:
+        re-posting them is rejected (#4354 DUPLICATE ID REFERENCE) and a second payment would double-pay.
+        New ids are unique, because a ticketed reservation already holds "formOfPayment_1" (reissue add-collect).
+        """
+        existing = existing or {}
+        suffix = uuid.uuid4().hex[:8]
+
+        fop_ref = next((f.get("id") or f.get("FormOfPaymentRef") for f in _as_list(existing.get("FormOfPayment"))
+                        if isinstance(f, dict) and "cash" in str(f.get("@type", "")).lower()
+                        and (f.get("id") or f.get("FormOfPaymentRef"))), None)
+        if not fop_ref:
+            fop_ref = f"formOfPayment_{suffix}"
+            self.request(
+                "POST", TravelportEndpoints.WORKBENCH_FOP.format(id=wb_id),
+                json={"FormOfPaymentCash": {"id": fop_ref, "FormOfPaymentRef": fop_ref}},
+                custom_headers=headers,
+            )
+
+        earlier = []
+        for p in _as_list(existing.get("Payment")):
+            amt = (p or {}).get("Amount") or {} if isinstance(p, dict) else {}
+            try:
+                earlier.append((str(amt.get("code") or "").upper(), round(float(amt.get("value")), 2)))
+            except (TypeError, ValueError):
+                continue
+        if earlier:
+            if (str(currency or "").upper(), round(float(amount), 2)) in earlier:
+                return  # the same payment is already on the reservation from an earlier attempt
+            paid = ", ".join(f"{c} {v:,.2f}" for c, v in earlier)
+            raise SupplierError(
+                f"This reservation already holds a payment of {paid} from an earlier issue attempt, which differs "
+                f"from the current fare {currency} {float(amount):,.2f}. Nothing was issued or charged. Remove the "
+                f"earlier payment in Travelport (or ask support) before issuing again."
+            )
+
         payment = {
             "Payment": {
-                "id": "payment_1",
+                "id": f"payment_{suffix}",
                 "Amount": {"code": currency, "minorUnit": 2, "currencySource": "Charged", "value": f"{amount:.2f}"},
                 "FormOfPaymentIdentifier": {"id": fop_ref, "FormOfPaymentRef": fop_ref},
                 "OfferIdentifier": [
@@ -611,10 +650,16 @@ class TravelportFlightService(TravelportBaseService):
         }
         self.request("POST", TravelportEndpoints.WORKBENCH_PAYMENT.format(id=wb_id), json=payment, custom_headers=headers)
 
-    def _list_tickets(self, locator: str) -> List[Dict[str, Any]]:
+    def _list_tickets(self, locator: str, strict: bool = False) -> List[Dict[str, Any]]:
+        """
+        Documents on the reservation. `strict`: a failed read raises instead of returning [] — used
+        around a commit, where "no tickets" and "couldn't read the tickets" mean very different things.
+        """
         try:
             res = self.request("GET", TravelportEndpoints.RESERVATION_RECEIPTS.format(locator=locator))
         except Exception:
+            if strict:
+                raise
             return []
         tickets = []
         for doc in _find_all(res, "Document"):
@@ -671,7 +716,10 @@ class TravelportFlightService(TravelportBaseService):
 
         return {
             "amount": round(total, 2), "base": round(base, 2), "tax": round(tax, 2), "currency": currency,
-            "context": {"workbench_id": wb_id, "headers": headers, "offers": offers},
+            "context": {"workbench_id": wb_id, "headers": headers, "offers": offers,
+                        # FOP / payment left by an earlier failed issue attempt: reused, never re-posted
+                        "existing_payment": {"FormOfPayment": reservation.get("FormOfPayment"),
+                                             "Payment": reservation.get("Payment")}},
         }
 
     def issue_ticket(self, ticketing_params: TicketingRequest, quote: dict) -> dict:
@@ -682,7 +730,8 @@ class TravelportFlightService(TravelportBaseService):
         ctx = quote["context"]
         wb_id, headers = ctx["workbench_id"], ctx["headers"]
         try:
-            self._add_cash_payment(wb_id, headers, ctx["offers"], quote["amount"], quote["currency"])
+            self._add_cash_payment(wb_id, headers, ctx["offers"], quote["amount"], quote["currency"],
+                                   existing=ctx.get("existing_payment"))
             commit = self.request(
                 "POST", TravelportEndpoints.WORKBENCH_COMMIT.format(id=wb_id),
                 params={"Issuance": "Ticket"},
@@ -694,7 +743,7 @@ class TravelportFlightService(TravelportBaseService):
             self._discard_workbench(wb_id, headers)
             if "PLATING CARRIER" in str(exc).upper():
                 carrier = next((v for v in _find_all(ctx["offers"], "ValidatingAirline") if isinstance(v, str)), "?")
-                env = "pre-production" if ".pp." in (self.base_url or "") else "production"
+                env = "production" if self.config.environment == "production" else "pre-production"
                 raise SupplierError(
                     f"Ticketing refused by Galileo: UNAUTHORISED/INVALID PLATING CARRIER CODE for validating "
                     f"carrier {carrier} on PCC {self.config.pcc or '?'} ({env} Travelport). Nothing was issued. "
@@ -704,11 +753,19 @@ class TravelportFlightService(TravelportBaseService):
                 ) from exc
             raise
 
-        tickets = self._list_tickets(ticketing_params.pnr)
+        # The commit went through: tickets may exist even if we can't read them back, so a failed or
+        # empty read is an UNKNOWN outcome (holds kept, resolver job asks again) — never a plain failure.
+        try:
+            tickets = [t for t in self._list_tickets(ticketing_params.pnr, strict=True) if not t["inactive"]]
+        except Exception as exc:
+            raise SupplierError(
+                f"Travelport commit succeeded for {ticketing_params.pnr} but the tickets could not be read back, "
+                f"so the outcome is UNKNOWN — check the reservation before retrying. | Details: {exc}"
+            ) from exc
         if not tickets:
             raise SupplierError(
-                f"Travelport commit succeeded for {ticketing_params.pnr} but no ticket numbers were returned "
-                f"— check the reservation before retrying."
+                f"Travelport commit succeeded for {ticketing_params.pnr} but no ticket numbers were returned, "
+                f"so the outcome is UNKNOWN — check the reservation before retrying."
             )
         return {"status": "Success", "pnr": ticketing_params.pnr, "TicketDetails": tickets, "raw_response": commit}
 
@@ -745,7 +802,12 @@ class TravelportFlightService(TravelportBaseService):
             if not offers:
                 raise SupplierError(f"Reservation {params.pnr} has no air offer to exchange")
             offer = offers[0]
-            product_ids = [{"id": p.get("id")} for p in _as_list(offer.get("Product")) if isinstance(p, dict) and p.get("id")]
+            products = [p for p in _as_list(offer.get("Product")) if isinstance(p, dict) and p.get("id")]
+            replaced = getattr(params, "replaced_segments", None)
+            if replaced:
+                # Segment-wise exchange: only the products (legs) holding a replaced flight are exchanged
+                products = _products_for_replaced(products, replaced, params.pnr)
+            product_ids = [{"id": p.get("id")} for p in products]
             travelers = [t for t in _as_list(reservation.get("Traveler")) if isinstance(t, dict)]
 
             payload = {
@@ -778,6 +840,7 @@ class TravelportFlightService(TravelportBaseService):
             quote = {
                 "amount": match["amount_due"],
                 "currency": match["currency"],
+                "residual": match.get("residual"),
                 "breakdown": match["breakdown"],
                 "context": {
                     "workbench_id": wb_id,
@@ -823,7 +886,8 @@ class TravelportFlightService(TravelportBaseService):
                 raise SupplierError("Travelport did not return the exchanged offer")
             # Tickets before the commit: the exchange covers every traveller on the reservation, so all of
             # these are replaced, and anything listed afterwards that is not here is a new ticket.
-            before = [t["TicketNumber"] for t in self._list_tickets(params.pnr) if not t["inactive"]]
+            # A failed read here is a known failure (nothing committed yet): never guess the "before" list.
+            before = [t["TicketNumber"] for t in self._list_tickets(params.pnr, strict=True) if not t["inactive"]]
             self._add_cash_payment(wb_id, headers, new_offers[:1], quote["amount"], quote["currency"])
             commit = self.request(
                 "POST", TravelportEndpoints.WORKBENCH_COMMIT.format(id=wb_id),
@@ -836,16 +900,68 @@ class TravelportFlightService(TravelportBaseService):
             self._discard_workbench(wb_id, headers)
             raise
 
+        # Committed: the new tickets exist. If they can't be read back the outcome is UNKNOWN — posting
+        # the money against no ticket would charge lines with no ticket_id, so the resolver job finishes it.
+        try:
+            new_tickets = [t for t in self._list_tickets(params.pnr, strict=True)
+                           if t["TicketNumber"] not in before and not t["inactive"]]
+        except Exception as exc:
+            raise SupplierError(
+                f"Travelport exchange committed for {params.pnr} but the new tickets could not be read back, so "
+                f"the outcome is UNKNOWN — check the reservation before retrying. | Details: {exc}"
+            ) from exc
+        if not new_tickets:
+            raise SupplierError(
+                f"Travelport exchange committed for {params.pnr} but no new ticket numbers were listed, so the "
+                f"outcome is UNKNOWN — check the reservation before retrying."
+            )
+
         return {
             "status": "Success",
             "pnr": params.pnr,
             "original_ticket_number": params.original_ticket_number,
             "exchanged_tickets": before or [params.original_ticket_number],
-            "TicketDetails": [t for t in self._list_tickets(params.pnr) if t["TicketNumber"] not in before],
+            "TicketDetails": new_tickets,
             "amount_collected": quote["amount"],
             "currency": quote["currency"],
             "raw_response": commit,
         }
+
+    def flights_on_pnr(self, pnr: str, segments: list) -> Optional[bool]:
+        """
+        True when every flight in `segments` (new_flight_segments shape) is on the reservation's air offers,
+        False when the reservation was read and they are not, None when it can't be read.
+
+        Travelport commits an exchange in one step (itinerary + tickets together), so the reservation's
+        itinerary is the signal that does not depend on the document list (which can lag behind a commit):
+        new flights on it mean the exchange happened even if its tickets aren't listed yet.
+        """
+        try:
+            res = self.get_pnr_details(PNRDetailsRequest(pnr=pnr))
+        except Exception:
+            return None
+        reservation = (res or {}).get("ReservationResponse", {}).get("Reservation", {}) or {}
+        offers = [o for o in _as_list(reservation.get("Offer")) if isinstance(o, dict)]
+        if not offers:
+            return None
+        booked = []
+        for offer in offers:
+            for product in _as_list(offer.get("Product")):
+                for fs in _as_list((product or {}).get("FlightSegment")):
+                    flight = (fs.get("Flight") or {}) if isinstance(fs, dict) else {}
+                    dep, arr = flight.get("Departure") or {}, flight.get("Arrival") or {}
+                    booked.append({"origin": dep.get("location"), "destination": arr.get("location"),
+                                   "departure_date": dep.get("date"), "carrier": flight.get("carrier"),
+                                   "flight_number": flight.get("number")})
+        wanted = []
+        for seg in segments or []:
+            p = _parse_any_segment(seg)
+            wanted.append({"origin": p["origin"], "destination": p["destination"],
+                           "departure_date": str(p["departure_datetime"] or "")[:10],
+                           "carrier": p["marketing_airline"], "flight_number": p["flight_number_int"] or p["flight_number_str"]})
+        if not wanted or not booked:
+            return None
+        return not exchange_segments.unmatched(wanted, booked)
 
     # ── Refund (GDS) ─────────────────────────────────────────────────────────
 
@@ -1286,6 +1402,27 @@ def _currency(price: Any) -> Optional[str]:
     return cc or price.get("code")
 
 
+def _products_for_replaced(products: List[Dict[str, Any]], replaced: List[Dict[str, Any]],
+                           pnr: str) -> List[Dict[str, Any]]:
+    """The reservation products (legs) that hold one of the replaced flights; the others are kept."""
+    def _flights(product: Dict[str, Any]) -> List[Dict[str, Any]]:
+        out = []
+        for fs in _as_list(product.get("FlightSegment")):
+            flight = (fs.get("Flight") or {}) if isinstance(fs, dict) else {}
+            dep, arr = flight.get("Departure") or {}, flight.get("Arrival") or {}
+            out.append({"origin": dep.get("location"), "destination": arr.get("location"),
+                        "departure_date": dep.get("date"), "carrier": flight.get("carrier"),
+                        "flight_number": flight.get("number")})
+        return out
+
+    every = [f for p in products for f in _flights(p)]
+    missing = exchange_segments.unmatched(replaced, every)
+    if missing:
+        raise ValueError(f"Flight(s) {', '.join(exchange_segments.describe(m) for m in missing)} are not on "
+                         f"reservation {pnr}. Nothing was changed.")
+    return [p for p in products if any(exchange_segments.any_match(replaced, **f) for f in _flights(p))]
+
+
 def _search_criteria_from_segments(segments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Groups the requested segments into origin/destination legs (a connection continues a leg)."""
     parsed = [_parse_any_segment(s) for s in segments]
@@ -1348,16 +1485,23 @@ def _match_exchange_offering(res: Dict[str, Any], segments: List[Dict[str, Any]]
         due = _amount(addl)
         if due is None:
             due = max(_amount(modify) or 0.0, 0.0)
+        due = max(due, 0.0)
         currency = _currency(addl) or _currency(modify) or _currency(next(iter(_find_all(off, "Price")), None))
+        residual_price = next(iter(_as_list(next(iter(_find_all(off, "ResidualPrice")), None))), None)
+        residual = exchange_residual.travelport(
+            residual_price, modify, _amount(modify), _amount(residual_price),
+            _currency(residual_price) or currency,
+        )
         return {
             "catalog_offerings_identifier": cid,
             "catalog_offering_id": off.get("id"),
             "amount_due": round(due, 2),
             "currency": currency,
+            "residual": residual,
             "breakdown": {
                 "modify_price": modify,
                 "additional_collection_price": addl,
-                "residual_price": next(iter(_find_all(off, "ResidualPrice")), None),
+                "residual_price": residual_price,
                 "supplier_retained_price": next(iter(_find_all(off, "SupplierRetainedPrice")), None),
             },
         }

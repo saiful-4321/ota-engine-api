@@ -223,6 +223,7 @@ def hold_candidates(pnr: Optional[str], limit: int) -> List[Dict[str, Any]]:
             if db.query(AtFlightTicket).filter(AtFlightTicket.booking_id == b.id, AtFlightTicket.status == "ISSUED").first():
                 continue
             out.append({"booking_id": b.id, "pnr": b.primary_pnr or b.pnr, "supplier_code": b.gds_source,
+                        "supplier_id": b.supplier_id,
                         "ticketing_time_limit": b.ticketing_time_limit,
                         "booked_at": b.booking_date or b.created_at, "status": b.status})
             if len(out) >= limit:

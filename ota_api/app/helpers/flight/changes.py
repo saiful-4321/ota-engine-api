@@ -11,7 +11,7 @@ by the schemas (HTTP 422).
 """
 
 import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 from app.helpers.finance import booking as money
 from app.helpers.finance import hooks as money_hooks
@@ -19,7 +19,7 @@ from app.helpers.finance.journal import Context
 from app.helpers.flight import booking_records as records
 from app.helpers.flight.access import Caller, can_run_jobs
 from app.helpers.flight.operations import _booking
-from app.helpers.flight.registry import resolve_request_service, resolve_supplier
+from app.helpers.flight.registry import resolve_request_service, resolve_booking_supplier
 from app.helpers.common import write_log
 from app.models.flight_schemas import (
     HoldExpireRequest, PassengerUpdateRequest, SegmentCancelRequest, SplitPNRRequest, SSRRequest,
@@ -32,7 +32,7 @@ from app.utils.flight.pnr_changes import check_passengers, check_segments, check
 
 def _load(request: Any, query_supplier: Optional[str], caller: Caller):
     snapshot = _booking(request.pnr, caller)
-    svc = resolve_request_service(request, query_supplier, snapshot)
+    svc = resolve_request_service(request, query_supplier, snapshot, post_booking=True)
     return svc, svc.pnr_view(request.pnr)
 
 
@@ -233,11 +233,12 @@ def expire_holds(request: HoldExpireRequest, caller: Caller) -> Dict[str, Any]:
 
     for c in candidates:
         pnr = c["pnr"]
-        if not pnr or not c["supplier_code"]:
+        if not pnr or not (c["supplier_code"] or c.get("supplier_id")):
             skipped.append({"pnr": pnr, "reason": "no PNR / supplier on the booking record"})
             continue
         try:
-            svc = resolve_supplier(c["supplier_code"])
+            # Safety job: always runs (ignores post_booking_status, PM-R3-4); owner by code, else id
+            svc = resolve_booking_supplier(c["supplier_code"], c.get("supplier_id"), system_job=True)
             view = svc.pnr_view(pnr)
             if view["issued_tickets"]:
                 skipped.append({"pnr": pnr, "reason": f"ticketed ({', '.join(view['issued_tickets'])})"})

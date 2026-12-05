@@ -72,6 +72,14 @@ class SabreAuthService:
         return encoded
 
     def get_access_token(self) -> Dict:
+        if not self.base_url:
+            raise Exception(
+                f"Sabre Auth Failed | no base_url for supplier '{self.config.supplier_code}' "
+                f"(environment '{self.config.environment}') - see app/services/supplier_endpoints.py"
+            )
+        missing = self.config.missing_credentials()
+        if missing:   # never log in with blank credentials (names only, no values)
+            raise Exception(f"Sabre Auth Failed | supplier '{self.config.supplier_code}' is missing {', '.join(missing)}")
         url = f"{self.base_url}{SabreEndpoints.REST_AUTH_TOKEN}"
 
         headers = {
@@ -130,7 +138,9 @@ class SabreBaseService:
 
     @property
     def token_cache_key(self) -> str:
-        return f"sabre_access_token:{self.supplier_id}:{self.pcc}"
+        # environment + credential fingerprint: a sandbox/production switch or a new client/EPR/PCC
+        # never reuses an old token (no secrets in the key)
+        return f"sabre_access_token:{self.supplier_id}:{self.config.environment}:{self.pcc}:{self.config.token_fingerprint()}"
 
     def _refresh_token(self):
         token_data = self.auth_service.get_access_token()
