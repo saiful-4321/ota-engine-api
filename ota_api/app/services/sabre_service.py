@@ -1034,6 +1034,35 @@ class SabreFlightService(SabreBaseService):
         return [str(t["number"]) for t in _as_list(booking.get("flightTickets"))
                 if isinstance(t, dict) and t.get("number") and _is_issued_ticket(t)]
 
+    def ticket_status(self, pnr: str) -> dict:
+        """
+        Every e-ticket on the PNR as Sabre shows it now: live or not, and each coupon with its flight and
+        status. `booking` is the getBooking body (it also carries the fare rules, so no second read).
+        """
+        booking = self.get_pnr_details(PNRDetailsRequest(pnr=pnr))
+        flights = {str(f.get("itemId")): f for f in _as_list(booking.get("flights")) if isinstance(f, dict)}
+        tickets = []
+        for t in _as_list(booking.get("flightTickets")):
+            if not isinstance(t, dict) or not t.get("number"):
+                continue
+            open_items = _open_items(t)
+            coupons = []
+            for c in _as_list(t.get("flightCoupons")):
+                if not isinstance(c, dict):
+                    continue
+                f = flights.get(str(c.get("itemId"))) or {}
+                status = c.get("couponStatus") or c.get("couponStatusName") or c.get("couponStatusCode")
+                coupons.append({
+                    "origin": f.get("fromAirportCode"), "destination": f.get("toAirportCode"),
+                    "departure_date": f.get("departureDate"), "carrier": f.get("airlineCode"),
+                    "flight_number": f.get("flightNumber"),
+                    "status": str(status).upper() if status else None,      # as Sabre states it
+                    "open": str(c.get("itemId")) in open_items,
+                })
+            tickets.append({"ticket_number": str(t["number"]), "live": _is_issued_ticket(t),
+                            "status": t.get("ticketStatusName") or t.get("ticketStatusCode"), "coupons": coupons})
+        return {"tickets": tickets, "coupons_known": True, "booking": booking}
+
     def cancel_itinerary(self, cancel_params: CancelItineraryRequest) -> dict:
         payload = {
             "confirmationId": cancel_params.pnr,

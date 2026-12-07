@@ -28,7 +28,9 @@ class AtFlightReissue(OtaDbBase):
 
     fare_difference     = Column(DECIMAL(12, 2), nullable=False, default=0)
     penalty_amount      = Column(DECIMAL(12, 2), nullable=False, default=0)
-    service_fee         = Column(DECIMAL(12, 2), nullable=False, default=0)
+    tax_difference      = Column(DECIMAL(12, 2), nullable=False, default=0)
+    # Our reissue fee for this ticket, always BDT (set by finance.booking.charge_extra when the fee is posted)
+    service_fee       = Column(DECIMAL(12, 2), nullable=False, default=0)
     total_payable       = Column(DECIMAL(12, 2), nullable=False, default=0)
     currency            = Column(CHAR(3), nullable=False, default='USD')
 

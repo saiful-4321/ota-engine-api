@@ -679,6 +679,15 @@ class TravelportFlightService(TravelportBaseService):
         """
         return [t["TicketNumber"] for t in self._list_tickets(pnr) if not t["inactive"]]
 
+    def ticket_status(self, pnr: str) -> dict:
+        """
+        Every document Travelport lists on the reservation, live or not. The document list carries no
+        coupon statuses, so `coupons_known` is False (callers must not read "no coupons" as "all used").
+        """
+        return {"tickets": [{"ticket_number": t["TicketNumber"], "live": not t["inactive"], "status": None, "coupons": []}
+                            for t in self._list_tickets(pnr, strict=True)],
+                "coupons_known": False}
+
     # ── Ticketing ────────────────────────────────────────────────────────────
 
     def reprice_pnr(self, pnr: str, passenger_types: list = None, validating_carrier: str = None) -> dict:
@@ -1393,6 +1402,38 @@ def _amount(price: Any) -> Optional[float]:
     return None
 
 
+def _price_part(price: Any, *keys: str) -> Optional[float]:
+    """One stated part of a Travelport price (Base, TotalTaxes, TotalFees), or None when it isn't given."""
+    if not isinstance(price, dict):
+        return None
+    for key in keys:
+        if price.get(key) not in (None, ""):
+            try:
+                return round(float(price[key]), 2)
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
+def _exchange_breakdown(addl: Any, modify: Any, residual_price: Any, retained: Any) -> Dict[str, Any]:
+    """
+    The exchange offering's prices as plain figures (what the quote screen and the reissue record read).
+    The split is the collected price's own Base / TotalTaxes / TotalFees: AdditionalCollectionPrice when
+    Travelport gives one, else ModifyPrice. Parts it doesn't state are left out — nothing is worked out here.
+    """
+    collected = addl if _amount(addl) is not None else modify
+    parts = {
+        "fare_difference": _price_part(collected, "Base", "base"),
+        "tax_difference": _price_part(collected, "TotalTaxes", "totalTaxes"),
+        "fees": _price_part(collected, "TotalFees", "totalFees"),
+        "additional_collection_price": _amount(addl),
+        "modify_price": _amount(modify),
+        "residual_price": _amount(residual_price),
+        "supplier_retained_price": _amount(retained),
+    }
+    return {k: v for k, v in parts.items() if v is not None}
+
+
 def _currency(price: Any) -> Optional[str]:
     if not isinstance(price, dict):
         return None
@@ -1498,11 +1539,8 @@ def _match_exchange_offering(res: Dict[str, Any], segments: List[Dict[str, Any]]
             "amount_due": round(due, 2),
             "currency": currency,
             "residual": residual,
-            "breakdown": {
-                "modify_price": modify,
-                "additional_collection_price": addl,
-                "residual_price": residual_price,
-                "supplier_retained_price": next(iter(_find_all(off, "SupplierRetainedPrice")), None),
-            },
+            "breakdown": _exchange_breakdown(
+                addl, modify, residual_price,
+                next(iter(_as_list(next(iter(_find_all(off, "SupplierRetainedPrice")), None))), None)),
         }
     return None

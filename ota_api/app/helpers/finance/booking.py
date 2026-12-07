@@ -808,5 +808,9 @@ def charge_extra(booking_id: int, amount: Any, currency: str, old_ticket_numbers
                      ticket_ids=[t["id"] for t in targets], key=f"{key}:fee", ctx=ctx):
             result["fee"] = str(reissue_fee.amount)
             result["status"] = "charged"
+            # The reissue record shows our fee per ticket (BDT), written with the fee entry itself
+            for tk, part in zip(targets, split(reissue_fee.amount, [1] * len(targets))):
+                for row in s.rows("SELECT id FROM at_flight_reissues WHERE new_ticket_id = :t", t=tk["id"]):
+                    s.update("at_flight_reissues", int(row["id"]), {"service_fee": s4(part)})
         return result
     return in_transaction(store, run)

@@ -32,7 +32,8 @@ from app.helpers.finance.wallets import WalletError
 from app.helpers.flight import outcomes
 from app.helpers.flight.access import Caller, authorize, require_agency
 from app.helpers.flight.logger import (
-    get_booking_snapshot, log_booking, log_refund, log_reissue, log_ticket, log_ticket_status_change, ticket_fares,
+    get_booking_snapshot, log_booking, log_refund, log_reissue, log_ticket, log_ticket_status_change,
+    sync_coupon_statuses, ticket_fares,
     to_bdt,
 )
 from app.helpers.flight.price_guard import (
@@ -209,6 +210,78 @@ def book(request: FlightBookingRequest, query_supplier: Optional[str], caller: C
 def pnr_details(request: PNRDetailsRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
     svc = resolve_request_service(request, query_supplier, _booking(request.pnr, caller), post_booking=True)
     return format_pnr_details_response(svc.integration_provider, svc.get_pnr_details(request))
+
+
+def ticket_status(request: PNRDetailsRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
+    """
+    Live check before a reissue / refund screen is shown: every ticket on the PNR as the supplier has it
+    now (live or not, coupon statuses where the supplier gives them), where that differs from our records,
+    and the booked fare's change / refund rules. Coupon statuses are copied onto our records; ticket
+    statuses are only reported (a ticket changed outside this system is money — a person looks at it).
+    """
+    snapshot = _booking(request.pnr, caller)
+    svc = resolve_request_service(request, query_supplier, snapshot, post_booking=True)
+    live = svc.ticket_status(request.pnr)
+    tickets = live["tickets"]
+    recorded = {str(k): str(v or "").upper() for k, v in ((snapshot or {}).get("ticket_statuses") or {}).items()}
+    lags = getattr(svc, "TICKET_LIST_LAGS", False) is True
+    warnings = []
+    for t in tickets:
+        t["recorded_status"] = recorded.get(t["ticket_number"]) or None
+        if t["recorded_status"] == "ISSUED" and not t["live"]:
+            warnings.append(f"Ticket {t['ticket_number']} is issued in our records, but the airline shows it as "
+                            f"{str(t.get('status') or 'no longer live').lower()}.")
+    listed = {t["ticket_number"] for t in tickets}
+    if not lags:
+        warnings += [f"Ticket {n} is issued in our records, but the airline does not list it on PNR {request.pnr}."
+                     for n, s in sorted(recorded.items()) if s == "ISSUED" and n not in listed]
+    body: Dict[str, Any] = {
+        "status": "success", "pnr": request.pnr, "supplier_code": svc.supplier_code,
+        "tickets": tickets, "coupons_known": bool(live.get("coupons_known")), "warnings": warnings,
+        "coupons_synced": sync_coupon_statuses(request.pnr, tickets) if snapshot else 0,
+        "fare_rules": None, "rule_text": [],
+    }
+    try:
+        source = live.get("booking") or svc.get_fare_rules(FareRulesRequest(pnr=request.pnr))
+        rules = format_fare_rules_response(svc.integration_provider, source)
+        body["fare_rules"], body["rule_text"] = rules.get("fare_rules"), rules.get("rule_text") or []
+    except Exception as exc:      # the ticket check stands on its own; rules are shown when the supplier gives them
+        body["fare_rules_error"] = str(exc)[:300]
+    return body
+
+
+def _verify_reissue(svc: Any, pnr: str, old: List[str], new: List[str]) -> Dict[str, Any]:
+    """
+    After a reissue: read the tickets back from the supplier — the new ones are live with open coupons, the
+    old ones are not — and copy the coupon statuses onto our records. Never fails the request (the airline
+    already acted); a mismatch is returned and logged for a person to look at.
+    """
+    try:
+        live = svc.ticket_status(pnr)
+        by_number = {str(t["ticket_number"]): t for t in live["tickets"]}
+        coupons_known = bool(live.get("coupons_known"))
+        lags = getattr(svc, "TICKET_LIST_LAGS", False) is True     # Travelport's list can trail a commit
+        problems = []
+        for n in new:
+            t = by_number.get(str(n))
+            if not t:
+                if not lags:
+                    problems.append(f"New ticket {n} is not listed on the PNR by the airline.")
+            elif not t["live"]:
+                problems.append(f"New ticket {n} shows as {str(t.get('status') or 'not live').lower()} at the airline.")
+            elif coupons_known and not any(c.get("open") for c in t["coupons"]):
+                problems.append(f"New ticket {n} has no open coupon at the airline.")
+        if not lags:
+            problems += [f"Old ticket {n} still shows as issued at the airline." for n in old
+                         if (by_number.get(str(n)) or {}).get("live")]
+        synced = sync_coupon_statuses(pnr, live["tickets"])
+        if problems:
+            write_log(f"[Exchange] REISSUE VERIFICATION MISMATCH for PNR {pnr}: {problems}",
+                      source="flight.operations.exchange_ticket", type="error")
+        return {"verified": not problems, "problems": [str(p) for p in problems], "coupons_known": coupons_known,
+                "coupons_synced": int(synced or 0)}
+    except Exception as exc:
+        return {"verified": False, "problems": [], "reason": f"The tickets could not be read back: {exc}"[:300]}
 
 
 def cancel_pnr(request: CancelItineraryRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
@@ -724,7 +797,7 @@ def _exchange_ticket_locked(request: ExchangeTicketRequest, caller: Caller,
         [t for t in response.get("TicketDetails", []) if isinstance(t, dict)],
         saved["new_flight_segments"], live["amount"], live["currency"],
         supplier_reference=response.get("pqr_number"), user_id=user_id,
-        replaced_segments=saved.get("replaced_segments"), out=recorded,
+        replaced_segments=saved.get("replaced_segments"), out=recorded, breakdown=live.get("breakdown"),
     )
     if not record_saved:
         write_log(f"[Exchange] REISSUE NOT RECORDED in DB for PNR {request.pnr}: {response.get('TicketDetails')}",
@@ -743,7 +816,15 @@ def _exchange_ticket_locked(request: ExchangeTicketRequest, caller: Caller,
         formatted["residuals"] = record_residuals(
             booking_id=booking_id, agency_id=agency_id, quote_id=request.quote_id, residual=residual,
             pairs=formatted["exchange"]["tickets"], exchanged=exchanged, actor=ctx)
+    formatted["verification"] = _verify_reissue(svc, request.pnr, exchanged,
+                                                [t for t in formatted["exchange"].get("new_ticket_numbers") or [] if t])
     return formatted
+
+
+def _numeric_parts(breakdown: Any) -> Dict[str, Any]:
+    """The quote breakdown's plain figures only (JSON-safe for the stored outcome payload)."""
+    return {k: v for k, v in (breakdown or {}).items()
+            if isinstance(v, (int, float)) and not isinstance(v, bool)} if isinstance(breakdown, dict) else {}
 
 
 def _record_unknown_exchange(request: ExchangeTicketRequest, saved: Dict[str, Any], snapshot: Optional[Dict[str, Any]],
@@ -755,6 +836,7 @@ def _record_unknown_exchange(request: ExchangeTicketRequest, saved: Dict[str, An
         supplier_id=(snapshot or {}).get("supplier_id"), quote_id=request.quote_id, error=exc,
         payload={"original_ticket_number": request.original_ticket_number, "amount": live.get("amount"),
                  "currency": live.get("currency"), "residual": residual, "ctx": ctx.to_dict(),
+                 "breakdown": _numeric_parts(live.get("breakdown")),
                  "new_flight_segments": saved.get("new_flight_segments"),
                  "replaced_segments": saved.get("replaced_segments"), "pqr_number": pqr_number,
                  # Every live ticket before the attempt: new = live − before, exchanged = before − live

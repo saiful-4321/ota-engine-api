@@ -187,7 +187,8 @@ def _resolve_reissue(row: Dict[str, Any], p: Dict[str, Any], svc: Any) -> Dict[s
         recorded: Dict[str, Any] = {}
         saved = log_reissue(pnr, exchanged, [{"TicketNumber": t} for t in new], p.get("new_flight_segments") or [],
                             p["amount"], p["currency"], supplier_reference=p.get("pqr_number"),
-                            user_id=ctx.actor_id, replaced_segments=p.get("replaced_segments"), out=recorded)
+                            user_id=ctx.actor_id, replaced_segments=p.get("replaced_segments"), out=recorded,
+                            breakdown=p.get("breakdown"))
         wallet = money_hooks.reissued(booking_id, p["amount"], p["currency"], exchanged, quote_id, ctx)
         residuals = operations.record_residuals(
             booking_id=booking_id, agency_id=row.get("agency_id"), quote_id=quote_id,

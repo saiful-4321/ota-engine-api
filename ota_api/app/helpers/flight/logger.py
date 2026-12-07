@@ -1616,6 +1616,52 @@ def log_ticket_status_change(
         db.close()
 
 
+def sync_coupon_statuses(pnr: str, tickets: List[Dict[str, Any]]) -> int:
+    """
+    Puts the supplier's coupon statuses on our records: an OPEN coupon the supplier no longer shows as open
+    (used, checked in, …) takes the supplier's status. Never reopens a coupon and never touches one that is
+    already closed here (EXCHANGED, …). `tickets` is svc.ticket_status()["tickets"]. Returns coupons changed.
+    """
+    closed_by_ticket = {}
+    for t in tickets or []:
+        closed = [c for c in (t.get("coupons") or []) if not c.get("open") and c.get("status")]
+        if closed:
+            closed_by_ticket[str(t.get("ticket_number"))] = closed
+    if not closed_by_ticket:
+        return 0            # nothing to copy: no database work
+    db = next(get_ota_db_session())
+    try:
+        booking = _find_booking(db, pnr)
+        if not booking:
+            return 0
+        changed = 0
+        for number, closed in closed_by_ticket.items():
+            t = {"ticket_number": number}
+            row = db.query(AtFlightTicket).filter(AtFlightTicket.booking_id == booking.id,
+                                                  AtFlightTicket.ticket_number == str(t.get("ticket_number"))).first()
+            for coupon in (row.coupons if row else []):
+                if str(coupon.coupon_status or "").upper() != "OPEN":
+                    continue
+                day = coupon.departure_time.date().isoformat() if coupon.departure_time else None
+                hit = next((c for c in closed
+                            if str(c.get("origin") or "").upper() == str(coupon.departure_airport or "").upper()
+                            and str(c.get("destination") or "").upper() == str(coupon.arrival_airport or "").upper()
+                            and str(c.get("flight_number") or "").lstrip("0") == str(coupon.flight_number or "").lstrip("0")
+                            and (not day or str(c.get("departure_date") or "")[:10] == day)), None)
+                if hit:
+                    coupon.coupon_status = str(hit["status"])[:20]
+                    changed += 1
+        if changed:
+            db.commit()
+        return changed
+    except Exception as exc:
+        db.rollback()
+        write_log(exc, source="flight.logger.sync_coupon_statuses", type="error")
+        return 0
+    finally:
+        db.close()
+
+
 def log_reissue(
     pnr: str,
     old_ticket_numbers: List[str],
@@ -1627,9 +1673,12 @@ def log_reissue(
     user_id: Optional[str] = None,
     replaced_segments: Optional[List[Dict[str, Any]]] = None,
     out: Optional[Dict[str, Any]] = None,
+    breakdown: Optional[Dict[str, Any]] = None,
 ) -> bool:
     """
     Records a completed exchange (reissue). The engine is the only writer of these rows:
+    `breakdown` is the supplier quote's own split of `amount` (fare_difference, change_fee / penalty,
+    tax_difference — whichever it stated); it is shared per ticket like the amount. Nothing is derived here.
       - old tickets → EXCHANGED, their open coupons → EXCHANGED
       - the replaced unflown segments → EXCHANGED (status XX) — all unflown ones when `replaced_segments`
         is not given (whole-itinerary exchange); kept flights stay; the new flights are added as segments
@@ -1709,7 +1758,17 @@ def log_reissue(
             write_log(f"[REISSUE] PNR {pnr}: no replaced ticket / passenger found for new tickets {unpaired}; "
                       f"they are listed in the audit event only", source="flight.logger", type="warning")
         pairs = [(n, o) for n, o in pairs if o and o.passenger_id]
-        share = (Decimal(str(amount or 0)) / len(pairs)).quantize(Decimal("0.01")) if pairs else Decimal("0")
+        def _per_ticket(value: Any) -> Decimal:
+            try:
+                return (Decimal(str(value or 0)) / len(pairs)).quantize(Decimal("0.01")) if pairs else Decimal("0")
+            except ArithmeticError:
+                return Decimal("0")       # not a number: the supplier didn't state it
+
+        share = _per_ticket(amount)
+        parts = breakdown if isinstance(breakdown, dict) else {}
+        fare_share = _per_ticket(parts.get("fare_difference"))
+        penalty_share = _per_ticket(parts.get("change_fee") or parts.get("penalty"))
+        tax_share = _per_ticket(parts.get("tax_difference"))
 
         new_numbers = []
         for number, old in pairs:
@@ -1751,6 +1810,9 @@ def log_reissue(
                 original_ticket_number = old.ticket_number,
                 new_ticket_number      = number,
                 new_segments           = new_segments or None,
+                fare_difference        = fare_share,
+                penalty_amount         = penalty_share,
+                tax_difference         = tax_share,
                 total_payable          = share,
                 currency               = (currency or DEFAULT_CURRENCY).upper()[:3],
                 status                 = "completed",

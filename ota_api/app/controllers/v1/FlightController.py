@@ -91,6 +91,15 @@ def pnr_details(request: PNRDetailsRequest, http_request: Request, supplier: str
     return operations.pnr_details(request, supplier, get_caller(http_request))
 
 
+@router.post("/ticket/status", summary="Live Ticket Check",
+             description="Every ticket on the PNR as the supplier has it now (live or not, coupon statuses where the "
+                         "supplier gives them), differences from our records, and the booked fare's change / refund "
+                         "rules. Coupon statuses are copied onto our records. Call it before a reissue or refund screen.")
+@handle_errors
+def ticket_status(request: PNRDetailsRequest, http_request: Request, supplier: str = _S):
+    return operations.ticket_status(request, supplier, get_caller(http_request))
+
+
 @router.post("/pnr/cancel", summary="Cancel Itinerary",
              description=(
                  "Cancels an existing itinerary / PNR. Refused while the PNR has issued tickets — "
