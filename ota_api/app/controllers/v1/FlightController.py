@@ -96,8 +96,11 @@ def pnr_details(request: PNRDetailsRequest, http_request: Request, supplier: str
                          "supplier gives them), differences from our records, and the booked fare's change / refund "
                          "rules. Coupon statuses are copied onto our records. Call it before a reissue or refund screen.")
 @handle_errors
-def ticket_status(request: PNRDetailsRequest, http_request: Request, supplier: str = _S):
-    return operations.ticket_status(request, supplier, get_caller(http_request))
+def ticket_status(request: PNRDetailsRequest, http_request: Request, supplier: str = _S,
+                  rules: bool = Query(True, description="Include the booked fare's change / refund rules."),
+                  details: bool = Query(False, description="Include the PNR details (as /pnr/details gives them) "
+                                                           "from the same supplier read where possible.")):
+    return operations.ticket_status(request, supplier, get_caller(http_request), with_rules=rules, with_details=details)
 
 
 @router.post("/pnr/cancel", summary="Cancel Itinerary",

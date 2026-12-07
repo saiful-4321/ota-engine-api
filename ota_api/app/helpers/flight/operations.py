@@ -212,7 +212,8 @@ def pnr_details(request: PNRDetailsRequest, query_supplier: Optional[str], calle
     return format_pnr_details_response(svc.integration_provider, svc.get_pnr_details(request))
 
 
-def ticket_status(request: PNRDetailsRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
+def ticket_status(request: PNRDetailsRequest, query_supplier: Optional[str], caller: Caller,
+                  with_rules: bool = True, with_details: bool = False) -> Dict[str, Any]:
     """
     Live check before a reissue / refund screen is shown: every ticket on the PNR as the supplier has it
     now (live or not, coupon statuses where the supplier gives them), where that differs from our records,
@@ -241,6 +242,15 @@ def ticket_status(request: PNRDetailsRequest, query_supplier: Optional[str], cal
         "coupons_synced": sync_coupon_statuses(request.pnr, tickets) if snapshot else 0,
         "fare_rules": None, "rule_text": [],
     }
+    if with_details:
+        # One read answers both where the supplier's ticket read already carries the PNR (Sabre getBooking)
+        try:
+            body["details"] = format_pnr_details_response(
+                svc.integration_provider, live.get("booking") or svc.get_pnr_details(request))
+        except Exception as exc:
+            body["details_error"] = str(exc)[:300]
+    if not with_rules:
+        return body
     try:
         source = live.get("booking") or svc.get_fare_rules(FareRulesRequest(pnr=request.pnr))
         rules = format_fare_rules_response(svc.integration_provider, source)
