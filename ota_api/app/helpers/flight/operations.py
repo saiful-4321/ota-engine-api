@@ -48,7 +48,7 @@ try:
 except ImportError:          # pragma: no cover - depends on deployment order
     money_residuals = None
 from app.helpers.flight.registry import resolve_request_service, resolve_supplier, resolve_booking_supplier
-from app.utils.flight.errors import ExchangeInProgressError, PartialExchangeError, PriceChangedError
+from app.utils.flight.errors import ExchangeInProgressError, OperationNotSupportedError, PartialExchangeError, PriceChangedError
 from app.models.flight_schemas import (
     BaggageAllowanceRequest, CancelItineraryRequest, ExchangeQuoteRequest, ExchangeTicketRequest,
     FareRulesRequest, FlightBookingRequest, FlightPricingRequest, PNRDetailsRequest, QueueRequest,
@@ -157,6 +157,22 @@ def _pnr_of(formatted: Any) -> Optional[str]:
     return formatted.get("pnr") or (formatted.get("data") or {}).get("pnr")
 
 
+def _is_ndc_marked(item: Any) -> bool:
+    if not isinstance(item, dict):
+        return False
+    tags = item.get("tags") if isinstance(item.get("tags"), list) else []
+    return bool(item.get("isNdc") or item.get("is_ndc") or "NDC" in tags
+                or "NDC" in {str(item.get(k) or "").upper() for k in ("fareType", "fare_type", "contentSource")})
+
+
+def _refuse_unbookable_ndc(svc: Any, request: FlightBookingRequest) -> None:
+    """Sabre NDC offers are booked as orders, not PNRs: refuse before any money is held."""
+    if str(svc.integration_provider).lower() != "sabre":
+        return
+    if request.is_ndc or _is_ndc_marked(request.price_info) or any(_is_ndc_marked(s) for s in request.flight_segments):
+        raise OperationNotSupportedError("Sabre NDC fares can be searched but not booked yet. Choose a GDS fare.")
+
+
 def book(request: FlightBookingRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
     """
     Creates the PNR and records it as a booking of the caller's agency, made by the acting user.
@@ -165,6 +181,7 @@ def book(request: FlightBookingRequest, query_supplier: Optional[str], caller: C
     agency_id = require_agency(caller)
     svc = resolve_request_service(request, query_supplier)
     ctx = Context.from_caller(caller)
+    _refuse_unbookable_ndc(svc, request)
 
     fare = _client_total(request.price_info)
     reservation = None

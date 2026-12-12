@@ -256,6 +256,7 @@ class FlightBookingRequest(BaseModel):
     )
     validating_carrier: Optional[str] = Field(None, description="Optional airline code to use as validating carrier for pricing")
     supplier: Optional[str] = Field(None, description="Supplier code returned in search results (`supplier_code`). Falls back to the segment's `supplier_code`.")
+    is_ndc: bool = Field(False, description="The offer is an NDC fare (`isNdc` from search). Sabre NDC offers cannot be booked yet.")
 
     @root_validator(skip_on_failure=True)
     def _check_party(cls, values):

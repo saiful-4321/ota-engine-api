@@ -691,6 +691,13 @@ class SabreFlightService(SabreBaseService):
         if search_params.infants > 0:
             ptq.append({"Code": "INF", "Quantity": search_params.infants})
 
+        # NDC shopping is opt-in per supplier (settings.ndc_shopping): Sabre must first enable NDC
+        # on the PCC. Search only — NDC offers are booked as orders, which the engine cannot do yet.
+        if (self.config.settings or {}).get("ndc_shopping"):
+            rq.setdefault("TravelPreferences", {}).setdefault("TPA_Extensions", {})["DataSources"] = {
+                "ATPCO": "Enable", "LCC": "Disable", "NDC": "Enable",
+            }
+
         plain_payload = copy.deepcopy(payload)
         _add_bfm_fare_details(rq)
         try:
