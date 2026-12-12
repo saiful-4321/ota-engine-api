@@ -1,0 +1,631 @@
+{
+    "world": "settings",
+    "today": "2026-12-12",
+    "packet": {
+        "timezone": "Asia/Dhaka",
+        "rules": [
+            {
+                "id": 1,
+                "uuid": "b156945c-7fda-4775-bbe7-aa8c8a6f570d",
+                "name": "Supplier 2",
+                "rule_type": "supplier",
+                "priority": 10,
+                "supplier_id": null,
+                "fmg_ids": [],
+                "currency": "BDT",
+                "carrier_match_mode": "plating",
+                "logical_operator": "AND",
+                "journey_types": [],
+                "conditions": [],
+                "payout_structure": {
+                    "base": {
+                        "type": "percentage",
+                        "adult": 2,
+                        "child": 2,
+                        "infant": 0
+                    }
+                },
+                "valid_from": null,
+                "valid_to": null,
+                "updated_at": "2026-12-12T23:45:01+06:00"
+            },
+            {
+                "id": 2,
+                "uuid": "72ef23aa-2153-4f25-b187-480043e79fa8",
+                "name": "Agent 3 (loss, warn only)",
+                "rule_type": "agent",
+                "priority": 10,
+                "supplier_id": null,
+                "fmg_ids": [],
+                "currency": "BDT",
+                "carrier_match_mode": "plating",
+                "logical_operator": "AND",
+                "journey_types": [],
+                "conditions": [
+                    {
+                        "type": "airline",
+                        "operator": "is_in",
+                        "values": [
+                            "EK"
+                        ]
+                    }
+                ],
+                "payout_structure": {
+                    "base": {
+                        "type": "percentage",
+                        "adult": 3,
+                        "child": 3,
+                        "infant": 0
+                    }
+                },
+                "valid_from": null,
+                "valid_to": null,
+                "updated_at": "2026-12-12T23:45:01+06:00"
+            },
+            {
+                "id": 3,
+                "uuid": "ef87d8cd-cd1f-4249-9f33-063c2e0c2eba",
+                "name": "Agent in EUR (no rate)",
+                "rule_type": "agent",
+                "priority": 10,
+                "supplier_id": null,
+                "fmg_ids": [],
+                "currency": "EUR",
+                "carrier_match_mode": "plating",
+                "logical_operator": "AND",
+                "journey_types": [],
+                "conditions": [
+                    {
+                        "type": "airline",
+                        "operator": "is_in",
+                        "values": [
+                            "QR"
+                        ]
+                    }
+                ],
+                "payout_structure": {
+                    "base": {
+                        "type": "fixed",
+                        "adult": 10
+                    }
+                },
+                "valid_from": null,
+                "valid_to": null,
+                "updated_at": "2026-12-12T23:45:01+06:00"
+            },
+            {
+                "id": 4,
+                "uuid": "8c5b3656-ee6a-4644-a8e8-48acc164a67d",
+                "name": "Agent fixed USD",
+                "rule_type": "agent",
+                "priority": 10,
+                "supplier_id": null,
+                "fmg_ids": [],
+                "currency": "USD",
+                "carrier_match_mode": "plating",
+                "logical_operator": "AND",
+                "journey_types": [],
+                "conditions": [
+                    {
+                        "type": "airline",
+                        "operator": "is_in",
+                        "values": [
+                            "BG"
+                        ]
+                    }
+                ],
+                "payout_structure": {
+                    "base": {
+                        "type": "fixed",
+                        "adult": 5,
+                        "child": 5,
+                        "infant": 0
+                    }
+                },
+                "valid_from": null,
+                "valid_to": null,
+                "updated_at": "2026-12-12T23:45:01+06:00"
+            }
+        ],
+        "fmgs": [],
+        "agency_fmgs": [],
+        "suppliers": [],
+        "ait": {
+            "rate": 0.5,
+            "method": "standard",
+            "excluded_taxes": []
+        },
+        "policies": {
+            "fmg_resolution": "merge",
+            "refund_commission_mode": "proportional",
+            "margin_guard": "warn"
+        },
+        "currencies": {
+            "base": "BDT",
+            "rates": {
+                "BDT": 1.0,
+                "USD": 0.008333
+            }
+        },
+        "sub_agency_rules": []
+    },
+    "cases": [
+        {
+            "name": "Standard AIT 0.5%, margin warn",
+            "fare": {
+                "adult": {
+                    "count": 1,
+                    "base_fare": 10000.0,
+                    "tax_fare": 2000.0
+                },
+                "child": {
+                    "count": 0,
+                    "base_fare": 0,
+                    "tax_fare": 0
+                },
+                "infant": {
+                    "count": 0,
+                    "base_fare": 0,
+                    "tax_fare": 0
+                },
+                "taxes": {
+                    "BD": 500,
+                    "UT": 300,
+                    "E5": 200,
+                    "YQ": 1000
+                },
+                "segments": 1
+            },
+            "search": {
+                "plating_carrier": "EK",
+                "journey_type": "oneway",
+                "segments_data": [
+                    {
+                        "marketing_carrier": "EK",
+                        "rbd": "Y",
+                        "cabin_class": "Economy",
+                        "origin_airport": "DAC",
+                        "destination_airport": "DXB",
+                        "origin_country": "BD",
+                        "destination_country": "AE"
+                    }
+                ]
+            },
+            "expected": {
+                "success": true,
+                "data": {
+                    "total_gross": 12000.0,
+                    "supplier_net": 11800.0,
+                    "trace": [
+                        {
+                            "layer": "supplier",
+                            "status": "matched",
+                            "rule_name": "Supplier 2",
+                            "direction": "outbound",
+                            "total_commission": 200.0,
+                            "pax_details": [
+                                {
+                                    "pax_type": "adult",
+                                    "count": 1,
+                                    "direction": "outbound",
+                                    "base_commission": 200.0,
+                                    "base_rate": 2.0,
+                                    "base_type": "percentage",
+                                    "additional_commission": 0.0,
+                                    "tax_commission": 0.0,
+                                    "segment_commission": 0.0,
+                                    "total_pax_commission": 200.0,
+                                    "markup": 0.0,
+                                    "total_pax_markup": 0.0
+                                }
+                            ]
+                        },
+                        {
+                            "layer": "agent_commission",
+                            "status": "matched",
+                            "rule_name": "Agent 3 (loss, warn only)",
+                            "direction": "outbound",
+                            "total_commission": 300.0,
+                            "total_ait": 60.0,
+                            "pax_details": [
+                                {
+                                    "pax_type": "adult",
+                                    "count": 1,
+                                    "direction": "outbound",
+                                    "base_commission": 300.0,
+                                    "base_rate": 3.0,
+                                    "base_type": "percentage",
+                                    "additional_commission": 0.0,
+                                    "tax_commission": 0.0,
+                                    "segment_commission": 0.0,
+                                    "total_pax_commission": 300.0,
+                                    "markup": 0.0,
+                                    "total_pax_markup": 0.0
+                                }
+                            ]
+                        },
+                        {
+                            "layer": "margin_guard",
+                            "status": "alert",
+                            "message": "Agent commission is higher than supplier commission.",
+                            "shortfall": 100.0
+                        },
+                        {
+                            "layer": "summary",
+                            "total_gross": 12000.0,
+                            "supplier_commission": 200.0,
+                            "supplier_net": 11800.0,
+                            "agent_commission": 300.0,
+                            "agent_markup": 0.0,
+                            "total_ait": 60.0,
+                            "ota_profit": -100.0,
+                            "agent_net_fare": 11760.0
+                        }
+                    ],
+                    "net_fare": 11760.0,
+                    "ota_profit": -100.0,
+                    "supplier_commission": 200.0,
+                    "agent_commission": 300.0,
+                    "agent_markup": 0.0,
+                    "total_ait": 60.0,
+                    "matched_rule_ids": [
+                        1,
+                        2
+                    ],
+                    "pax_totals": {
+                        "adult": {
+                            "count": 1,
+                            "base_fare": 10000.0,
+                            "tax_fare": 2000.0,
+                            "gross_fare": 12000.0
+                        },
+                        "child": {
+                            "count": 0,
+                            "base_fare": 0.0,
+                            "tax_fare": 0.0,
+                            "gross_fare": 0.0
+                        },
+                        "infant": {
+                            "count": 0,
+                            "base_fare": 0.0,
+                            "tax_fare": 0.0,
+                            "gross_fare": 0.0
+                        }
+                    },
+                    "pos_country": null,
+                    "currency": "BDT",
+                    "margin_alert": true,
+                    "margin_guard": "warn",
+                    "bookable": true
+                }
+            }
+        },
+        {
+            "name": "No exchange rate refuses",
+            "fare": {
+                "adult": {
+                    "count": 1,
+                    "base_fare": 10000.0,
+                    "tax_fare": 2000.0
+                },
+                "child": {
+                    "count": 0,
+                    "base_fare": 0,
+                    "tax_fare": 0
+                },
+                "infant": {
+                    "count": 0,
+                    "base_fare": 0,
+                    "tax_fare": 0
+                },
+                "taxes": {
+                    "BD": 500,
+                    "UT": 300,
+                    "E5": 200,
+                    "YQ": 1000
+                },
+                "segments": 1
+            },
+            "search": {
+                "plating_carrier": "QR",
+                "journey_type": "oneway",
+                "segments_data": [
+                    {
+                        "marketing_carrier": "QR",
+                        "rbd": "Y",
+                        "cabin_class": "Economy",
+                        "origin_airport": "DAC",
+                        "destination_airport": "DOH",
+                        "origin_country": "BD",
+                        "destination_country": "QA"
+                    }
+                ]
+            },
+            "expected": {
+                "success": false,
+                "error": "no_exchange_rate",
+                "message": "No exchange rate between EUR and BDT for rule 'Agent in EUR (no rate)'. Set both rates under Currencies."
+            }
+        },
+        {
+            "name": "USD rule on a BDT fare",
+            "fare": {
+                "adult": {
+                    "count": 1,
+                    "base_fare": 10000.0,
+                    "tax_fare": 2000.0
+                },
+                "child": {
+                    "count": 0,
+                    "base_fare": 0,
+                    "tax_fare": 0
+                },
+                "infant": {
+                    "count": 0,
+                    "base_fare": 0,
+                    "tax_fare": 0
+                },
+                "taxes": {
+                    "BD": 500,
+                    "UT": 300,
+                    "E5": 200,
+                    "YQ": 1000
+                },
+                "segments": 1
+            },
+            "search": {
+                "plating_carrier": "BG",
+                "journey_type": "oneway",
+                "segments_data": [
+                    {
+                        "marketing_carrier": "BG",
+                        "rbd": "Y",
+                        "cabin_class": "Economy",
+                        "origin_airport": "DAC",
+                        "destination_airport": "CGP",
+                        "origin_country": "BD",
+                        "destination_country": "BD"
+                    }
+                ]
+            },
+            "expected": {
+                "success": true,
+                "data": {
+                    "total_gross": 12000.0,
+                    "supplier_net": 11800.0,
+                    "trace": [
+                        {
+                            "layer": "supplier",
+                            "status": "matched",
+                            "rule_name": "Supplier 2",
+                            "direction": "outbound",
+                            "total_commission": 200.0,
+                            "pax_details": [
+                                {
+                                    "pax_type": "adult",
+                                    "count": 1,
+                                    "direction": "outbound",
+                                    "base_commission": 200.0,
+                                    "base_rate": 2.0,
+                                    "base_type": "percentage",
+                                    "additional_commission": 0.0,
+                                    "tax_commission": 0.0,
+                                    "segment_commission": 0.0,
+                                    "total_pax_commission": 200.0,
+                                    "markup": 0.0,
+                                    "total_pax_markup": 0.0
+                                }
+                            ]
+                        },
+                        {
+                            "layer": "agent_commission",
+                            "status": "matched",
+                            "rule_name": "Agent fixed USD",
+                            "direction": "outbound",
+                            "total_commission": 600.02,
+                            "total_ait": 60.0,
+                            "pax_details": [
+                                {
+                                    "pax_type": "adult",
+                                    "count": 1,
+                                    "direction": "outbound",
+                                    "base_commission": 600.02,
+                                    "base_rate": 5.0,
+                                    "base_type": "fixed",
+                                    "additional_commission": 0.0,
+                                    "tax_commission": 0.0,
+                                    "segment_commission": 0.0,
+                                    "total_pax_commission": 600.02,
+                                    "markup": 0.0,
+                                    "total_pax_markup": 0.0
+                                }
+                            ]
+                        },
+                        {
+                            "layer": "margin_guard",
+                            "status": "alert",
+                            "message": "Agent commission is higher than supplier commission.",
+                            "shortfall": 400.02
+                        },
+                        {
+                            "layer": "summary",
+                            "total_gross": 12000.0,
+                            "supplier_commission": 200.0,
+                            "supplier_net": 11800.0,
+                            "agent_commission": 600.02,
+                            "agent_markup": 0.0,
+                            "total_ait": 60.0,
+                            "ota_profit": -400.02,
+                            "agent_net_fare": 11459.98
+                        }
+                    ],
+                    "net_fare": 11459.98,
+                    "ota_profit": -400.02,
+                    "supplier_commission": 200.0,
+                    "agent_commission": 600.02,
+                    "agent_markup": 0.0,
+                    "total_ait": 60.0,
+                    "matched_rule_ids": [
+                        1,
+                        4
+                    ],
+                    "pax_totals": {
+                        "adult": {
+                            "count": 1,
+                            "base_fare": 10000.0,
+                            "tax_fare": 2000.0,
+                            "gross_fare": 12000.0
+                        },
+                        "child": {
+                            "count": 0,
+                            "base_fare": 0.0,
+                            "tax_fare": 0.0,
+                            "gross_fare": 0.0
+                        },
+                        "infant": {
+                            "count": 0,
+                            "base_fare": 0.0,
+                            "tax_fare": 0.0,
+                            "gross_fare": 0.0
+                        }
+                    },
+                    "pos_country": null,
+                    "currency": "BDT",
+                    "margin_alert": true,
+                    "margin_guard": "warn",
+                    "bookable": true
+                }
+            }
+        },
+        {
+            "name": "No agent rule: AIT still applied",
+            "fare": {
+                "adult": {
+                    "count": 1,
+                    "base_fare": 10000.0,
+                    "tax_fare": 2000.0
+                },
+                "child": {
+                    "count": 0,
+                    "base_fare": 0,
+                    "tax_fare": 0
+                },
+                "infant": {
+                    "count": 0,
+                    "base_fare": 0,
+                    "tax_fare": 0
+                },
+                "taxes": {
+                    "BD": 500,
+                    "UT": 300,
+                    "E5": 200,
+                    "YQ": 1000
+                },
+                "segments": 1
+            },
+            "search": {
+                "plating_carrier": "XY",
+                "journey_type": "oneway",
+                "segments_data": [
+                    {
+                        "marketing_carrier": "XY",
+                        "rbd": "Y",
+                        "cabin_class": "Economy",
+                        "origin_airport": "DAC",
+                        "destination_airport": "DXB",
+                        "origin_country": "BD",
+                        "destination_country": "AE"
+                    }
+                ]
+            },
+            "expected": {
+                "success": true,
+                "data": {
+                    "total_gross": 12000.0,
+                    "supplier_net": 11800.0,
+                    "trace": [
+                        {
+                            "layer": "supplier",
+                            "status": "matched",
+                            "rule_name": "Supplier 2",
+                            "direction": "outbound",
+                            "total_commission": 200.0,
+                            "pax_details": [
+                                {
+                                    "pax_type": "adult",
+                                    "count": 1,
+                                    "direction": "outbound",
+                                    "base_commission": 200.0,
+                                    "base_rate": 2.0,
+                                    "base_type": "percentage",
+                                    "additional_commission": 0.0,
+                                    "tax_commission": 0.0,
+                                    "segment_commission": 0.0,
+                                    "total_pax_commission": 200.0,
+                                    "markup": 0.0,
+                                    "total_pax_markup": 0.0
+                                }
+                            ]
+                        },
+                        {
+                            "layer": "agent_commission",
+                            "status": "no_match",
+                            "message": "No agent commission rules matched."
+                        },
+                        {
+                            "layer": "ait_statutory",
+                            "status": "applied",
+                            "message": "Statutory AIT applied.",
+                            "total_ait": 60.0
+                        },
+                        {
+                            "layer": "summary",
+                            "total_gross": 12000.0,
+                            "supplier_commission": 200.0,
+                            "supplier_net": 11800.0,
+                            "agent_commission": 0,
+                            "agent_markup": 0,
+                            "total_ait": 60.0,
+                            "ota_profit": 200.0,
+                            "agent_net_fare": 12060.0
+                        }
+                    ],
+                    "net_fare": 12060.0,
+                    "ota_profit": 200.0,
+                    "supplier_commission": 200.0,
+                    "agent_commission": 0,
+                    "agent_markup": 0,
+                    "total_ait": 60.0,
+                    "matched_rule_ids": [
+                        1
+                    ],
+                    "pax_totals": {
+                        "adult": {
+                            "count": 1,
+                            "base_fare": 10000.0,
+                            "tax_fare": 2000.0,
+                            "gross_fare": 12000.0
+                        },
+                        "child": {
+                            "count": 0,
+                            "base_fare": 0.0,
+                            "tax_fare": 0.0,
+                            "gross_fare": 0.0
+                        },
+                        "infant": {
+                            "count": 0,
+                            "base_fare": 0.0,
+                            "tax_fare": 0.0,
+                            "gross_fare": 0.0
+                        }
+                    },
+                    "pos_country": null,
+                    "currency": "BDT",
+                    "margin_alert": false,
+                    "margin_guard": "warn",
+                    "bookable": true
+                }
+            }
+        }
+    ]
+}
