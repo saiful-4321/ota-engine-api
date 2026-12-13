@@ -35,8 +35,6 @@ class Supplier(OtaDbBase):
     flight_policy_id     = Column(BigInteger, nullable=True)
     balance              = Column(DECIMAL(15, 2), default=0.00)
     credit_limit         = Column(DECIMAL(15, 2), default=0.00)
-    commission_type      = Column(String(255), default='flat')
-    commission_value     = Column(DECIMAL(10, 2), default=0.00)
     contact_email        = Column(String(255), nullable=True)
     contact_phone        = Column(String(255), nullable=True)
     website              = Column(String(255), nullable=True)

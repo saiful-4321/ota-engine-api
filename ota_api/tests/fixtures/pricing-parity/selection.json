@@ -6,7 +6,7 @@
         "rules": [
             {
                 "id": 1,
-                "uuid": "673829df-3e6c-4a3a-9c55-ea96b93a69a9",
+                "uuid": "ed04812e-8bef-420f-a807-ca177625d054",
                 "name": "Global 5",
                 "rule_type": "supplier",
                 "priority": 10,
@@ -14,6 +14,7 @@
                 "fmg_ids": [],
                 "currency": "BDT",
                 "carrier_match_mode": "plating",
+                "commission_on_reissue": false,
                 "logical_operator": "AND",
                 "journey_types": [],
                 "conditions": [],
@@ -27,11 +28,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-13T00:28:55+06:00"
+                "updated_at": "2026-12-13T22:31:18+06:00"
             },
             {
                 "id": 2,
-                "uuid": "1b136536-695e-4223-8588-45d33f98cff9",
+                "uuid": "79d975d4-a6e9-46ec-8805-951edb379b69",
                 "name": "SUP_BD 6",
                 "rule_type": "supplier",
                 "priority": 10,
@@ -39,6 +40,7 @@
                 "fmg_ids": [],
                 "currency": "BDT",
                 "carrier_match_mode": "plating",
+                "commission_on_reissue": false,
                 "logical_operator": "AND",
                 "journey_types": [],
                 "conditions": [],
@@ -52,11 +54,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-13T00:28:55+06:00"
+                "updated_at": "2026-12-13T22:31:18+06:00"
             },
             {
                 "id": 3,
-                "uuid": "bc315b7a-ef6d-4942-ab33-0b00a8b51f7c",
+                "uuid": "146860ed-9625-44b7-9a60-1f1fb505d87b",
                 "name": "SUP_OFF 9 (inactive)",
                 "rule_type": "supplier",
                 "priority": 50,
@@ -64,6 +66,7 @@
                 "fmg_ids": [],
                 "currency": "BDT",
                 "carrier_match_mode": "plating",
+                "commission_on_reissue": false,
                 "logical_operator": "AND",
                 "journey_types": [],
                 "conditions": [],
@@ -77,11 +80,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-13T00:28:55+06:00"
+                "updated_at": "2026-12-13T22:31:18+06:00"
             },
             {
                 "id": 4,
-                "uuid": "20e15f43-1278-472a-8b12-11491958cb92",
+                "uuid": "9d14ee04-ee6d-48e7-9107-24ba9c526b0a",
                 "name": "POS AE 7",
                 "rule_type": "supplier",
                 "priority": 20,
@@ -89,6 +92,7 @@
                 "fmg_ids": [],
                 "currency": "BDT",
                 "carrier_match_mode": "plating",
+                "commission_on_reissue": false,
                 "logical_operator": "AND",
                 "journey_types": [],
                 "conditions": [
@@ -110,11 +114,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-13T00:28:55+06:00"
+                "updated_at": "2026-12-13T22:31:18+06:00"
             },
             {
                 "id": 5,
-                "uuid": "e0d1b78c-0a89-4837-84e4-f299acc240b9",
+                "uuid": "2ec751a4-4a01-45b6-bc94-21211d82642c",
                 "name": "Global agent 1",
                 "rule_type": "agent",
                 "priority": 10,
@@ -122,6 +126,7 @@
                 "fmg_ids": [],
                 "currency": "BDT",
                 "carrier_match_mode": "plating",
+                "commission_on_reissue": false,
                 "logical_operator": "AND",
                 "journey_types": [
                     "oneway"
@@ -137,11 +142,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-13T00:28:55+06:00"
+                "updated_at": "2026-12-13T22:31:18+06:00"
             },
             {
                 "id": 6,
-                "uuid": "0082087b-9aaf-49b9-bba5-2f6525187cf2",
+                "uuid": "8b1670df-f036-48dc-9d15-988c4fcc072a",
                 "name": "Gold 3",
                 "rule_type": "agent",
                 "priority": 10,
@@ -151,6 +156,7 @@
                 ],
                 "currency": "BDT",
                 "carrier_match_mode": "plating",
+                "commission_on_reissue": false,
                 "logical_operator": "AND",
                 "journey_types": [
                     "oneway"
@@ -166,11 +172,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-13T00:28:55+06:00"
+                "updated_at": "2026-12-13T22:31:18+06:00"
             },
             {
                 "id": 7,
-                "uuid": "a072df9c-30e1-4646-b4f0-96859c8fed7a",
+                "uuid": "330775ed-d4da-431e-af10-f42d52e5fb02",
                 "name": "Silver EK 2 (higher priority)",
                 "rule_type": "agent",
                 "priority": 20,
@@ -180,6 +186,7 @@
                 ],
                 "currency": "BDT",
                 "carrier_match_mode": "plating",
+                "commission_on_reissue": false,
                 "logical_operator": "AND",
                 "journey_types": [
                     "oneway"
@@ -203,11 +210,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-13T00:28:55+06:00"
+                "updated_at": "2026-12-13T22:31:18+06:00"
             },
             {
                 "id": 8,
-                "uuid": "67f000d2-0b43-4880-ad9a-d02b2f17e905",
+                "uuid": "35d7ee1c-af0b-476f-855b-0c7e8b3552f9",
                 "name": "Gold QR 4",
                 "rule_type": "agent",
                 "priority": 15,
@@ -217,6 +224,7 @@
                 ],
                 "currency": "BDT",
                 "carrier_match_mode": "plating",
+                "commission_on_reissue": false,
                 "logical_operator": "AND",
                 "journey_types": [
                     "oneway"
@@ -240,11 +248,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-13T00:28:55+06:00"
+                "updated_at": "2026-12-13T22:31:18+06:00"
             },
             {
                 "id": 9,
-                "uuid": "c99a45af-c228-4da6-845d-503926db8983",
+                "uuid": "dfee54a1-3f48-42a9-8521-a477f657d12f",
                 "name": "Gold QR 4.5 (newer)",
                 "rule_type": "agent",
                 "priority": 15,
@@ -254,6 +262,7 @@
                 ],
                 "currency": "BDT",
                 "carrier_match_mode": "plating",
+                "commission_on_reissue": false,
                 "logical_operator": "AND",
                 "journey_types": [
                     "oneway"
@@ -277,11 +286,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-13T00:28:55+06:00"
+                "updated_at": "2026-12-13T22:31:18+06:00"
             },
             {
                 "id": 10,
-                "uuid": "66b934c9-94ca-4af0-ad67-29fe1f1ab4e9",
+                "uuid": "1e679e0f-dafa-4272-8679-8f5d80bce413",
                 "name": "Old FMG 8",
                 "rule_type": "agent",
                 "priority": 40,
@@ -291,6 +300,7 @@
                 ],
                 "currency": "BDT",
                 "carrier_match_mode": "plating",
+                "commission_on_reissue": false,
                 "logical_operator": "AND",
                 "journey_types": [],
                 "conditions": [],
@@ -304,7 +314,7 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-13T00:28:55+06:00"
+                "updated_at": "2026-12-13T22:31:18+06:00"
             }
         ],
         "fmgs": {

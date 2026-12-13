@@ -129,7 +129,8 @@ def price_flight(request: FlightPricingRequest, query_supplier: Optional[str], c
         if pricing_mode() == MODE_LIVE and isinstance(quoted, dict):
             # Live pricing: the agency's net fare at the fresh supplier price
             formatted["agent_pricing"] = price_quote(request.flight_segments, _fare_totals(quoted),
-                                                     booking_pax(request.passengers), _supplier_id(svc), agency_id)
+                                                     booking_pax(request.passengers), _supplier_id(svc), agency_id,
+                                                     full=caller.sees_full_pricing)
     return formatted
 
 
@@ -905,7 +906,7 @@ def _exchange_ticket_locked(request: ExchangeTicketRequest, caller: Caller,
     formatted["pnr"] = request.pnr
     formatted["record_saved"] = record_saved
     formatted["wallet"] = money_hooks.reissued(booking_id, collection, live["currency"], exchanged,
-                                               request.quote_id, ctx)
+                                               request.quote_id, ctx, _fare_difference(live.get("breakdown")))
     # Only after the supplier succeeded (and after the reissue posting): freeze any residual, per ticket
     if residual:
         formatted["exchange"]["residual"] = residual
@@ -915,6 +916,11 @@ def _exchange_ticket_locked(request: ExchangeTicketRequest, caller: Caller,
     formatted["verification"] = _verify_reissue(svc, request.pnr, exchanged,
                                                 [t for t in formatted["exchange"].get("new_ticket_numbers") or [] if t])
     return formatted
+
+
+def _fare_difference(breakdown: Any) -> float:
+    """The extra fare in a reissue's collection (not its taxes or penalty): what reissue commission is paid on."""
+    return float(_numeric_parts(breakdown).get("fare_difference") or 0)
 
 
 def _numeric_parts(breakdown: Any) -> Dict[str, Any]:

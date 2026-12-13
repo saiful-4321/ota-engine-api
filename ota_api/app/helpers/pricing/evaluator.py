@@ -15,7 +15,7 @@ cases through both and require the same numbers, so change the two together.
 """
 import math
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.helpers.pricing.conditions import NOT_IN_OPERATORS, coalesce, matcher_for
 from app.helpers.pricing.php_compat import (
@@ -186,8 +186,10 @@ class PricingEvaluator:
                 "agent_markup": agent_markup,
                 "total_ait": total_ait,
                 "vendor_charge": vendor_charge,
+                "ait_detail": self._ait_detail(pax, fare, total_ait),
                 "matched_rule_ids": [r["id"] for r in matched if r.get("id")],
-                "matched_rules": [{"id": r.get("id"), "uuid": r.get("uuid"), "name": r.get("name"), "rule_type": r.get("rule_type")}
+                "matched_rules": [{"id": r.get("id"), "uuid": r.get("uuid"), "name": r.get("name"), "rule_type": r.get("rule_type"),
+                                   "commission_on_reissue": bool(r.get("commission_on_reissue"))}
                                   for r in matched],
                 "pax_totals": pax,
                 "pos_country": search.get("pos_country"),
@@ -591,12 +593,16 @@ class PricingEvaluator:
         segments = to_int(1 if fare.get("segments") is None else fare.get("segments"))
         return value * segments * fx
 
-    def _ait(self, pax, fare) -> float:
-        """AIT on the gross; in BSP-BD mode each passenger's excluded taxes come off first."""
+    def _ait_settings(self) -> Tuple[float, str, List[str]]:
+        """AIT rate (%), method, and the taxes left out of its base (BSP-BD mode only)."""
         ait = self.packet.get("ait") or {}
-        rate = to_float(_value_or(ait.get("rate"), 0.3))
-        excluded = [text(c).strip().upper() for c in (ait.get("excluded_taxes") or [])] if ait.get("method") == "bsp_bd" else []
+        method = text(ait.get("method") or "")
+        excluded = [text(c).strip().upper() for c in (ait.get("excluded_taxes") or [])] if method == "bsp_bd" else []
+        return to_float(_value_or(ait.get("rate"), 0.3)), method, excluded
 
+    def _ait_base(self, pax, fare) -> float:
+        """What AIT is charged on: the gross; in BSP-BD mode each passenger's excluded taxes come off first."""
+        _, _, excluded = self._ait_settings()
         base = 0.0
         for pt, p in pax.items():
             if p["count"] <= 0:
@@ -606,7 +612,17 @@ class PricingEvaluator:
             for code in excluded:
                 off += taxes.get(code, 0.0)
             base += max(0.0, p["gross_fare"] - off) * p["count"]
-        return php_round(base * (rate / 100), 2)
+        return base
+
+    def _ait(self, pax, fare) -> float:
+        rate, _, _ = self._ait_settings()
+        return php_round(self._ait_base(pax, fare) * (rate / 100), 2)
+
+    def _ait_detail(self, pax, fare, total_ait: float) -> Dict[str, Any]:
+        """How the AIT was worked out, to show it: rate × base, with the taxes left out of the base."""
+        rate, method, excluded = self._ait_settings()
+        return {"rate": rate, "method": method, "excluded_taxes": excluded,
+                "base": php_round(self._ait_base(pax, fare), 2), "amount": total_ait}
 
     # ── Currency ─────────────────────────────────────────────────────────────
 

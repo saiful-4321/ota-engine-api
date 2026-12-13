@@ -6,7 +6,7 @@
         "rules": [
             {
                 "id": 1,
-                "uuid": "60051ca5-0b1e-4d0c-9448-806e4a1f5897",
+                "uuid": "3b9c8440-adcb-4694-b279-3d6fd75dccce",
                 "name": "EK base + YQ + segment",
                 "rule_type": "supplier",
                 "priority": 10,
@@ -14,6 +14,7 @@
                 "fmg_ids": [],
                 "currency": "BDT",
                 "carrier_match_mode": "plating",
+                "commission_on_reissue": false,
                 "logical_operator": "AND",
                 "journey_types": [],
                 "conditions": [
@@ -50,11 +51,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-13T00:28:55+06:00"
+                "updated_at": "2026-12-13T22:31:18+06:00"
             },
             {
                 "id": 2,
-                "uuid": "7c790a74-50e7-4958-942f-22118c3b44f0",
+                "uuid": "ff1a8337-a78f-4385-877d-3975bb113c31",
                 "name": "EK585 special",
                 "rule_type": "supplier",
                 "priority": 20,
@@ -62,6 +63,7 @@
                 "fmg_ids": [],
                 "currency": "BDT",
                 "carrier_match_mode": "plating",
+                "commission_on_reissue": false,
                 "logical_operator": "AND",
                 "journey_types": [],
                 "conditions": [
@@ -83,11 +85,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-13T00:28:55+06:00"
+                "updated_at": "2026-12-13T22:31:18+06:00"
             },
             {
                 "id": 3,
-                "uuid": "3eb0eb0d-3eb7-400b-9706-834eb8071684",
+                "uuid": "601de21f-e140-44de-b025-35146de4de62",
                 "name": "QR in USD",
                 "rule_type": "supplier",
                 "priority": 10,
@@ -95,6 +97,7 @@
                 "fmg_ids": [],
                 "currency": "USD",
                 "carrier_match_mode": "plating",
+                "commission_on_reissue": false,
                 "logical_operator": "AND",
                 "journey_types": [],
                 "conditions": [
@@ -116,11 +119,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-13T00:28:55+06:00"
+                "updated_at": "2026-12-13T22:31:18+06:00"
             },
             {
                 "id": 4,
-                "uuid": "695c43a0-ad08-4eb4-a36c-fd0b3b65a134",
+                "uuid": "bdea9622-dbea-4478-ac84-be2fcc36bee3",
                 "name": "BG Y/B",
                 "rule_type": "supplier",
                 "priority": 10,
@@ -128,6 +131,7 @@
                 "fmg_ids": [],
                 "currency": "BDT",
                 "carrier_match_mode": "plating",
+                "commission_on_reissue": false,
                 "logical_operator": "AND",
                 "journey_types": [],
                 "conditions": [
@@ -163,11 +167,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-13T00:28:55+06:00"
+                "updated_at": "2026-12-13T22:31:18+06:00"
             },
             {
                 "id": 5,
-                "uuid": "65966e8f-d776-4b9a-b09c-2522455e3518",
+                "uuid": "efc2d8cc-00a3-4b39-b064-4a054233bcf0",
                 "name": "BD-AE return",
                 "rule_type": "supplier",
                 "priority": 5,
@@ -175,6 +179,7 @@
                 "fmg_ids": [],
                 "currency": "BDT",
                 "carrier_match_mode": "plating",
+                "commission_on_reissue": false,
                 "logical_operator": "AND",
                 "journey_types": [
                     "roundtrip"
@@ -198,11 +203,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-13T00:28:55+06:00"
+                "updated_at": "2026-12-13T22:31:18+06:00"
             },
             {
                 "id": 6,
-                "uuid": "c1626f06-dbd6-4adb-9727-45d1fbb28960",
+                "uuid": "c81efa69-adf1-4cce-a2f2-3a21b70dae6d",
                 "name": "UK or business",
                 "rule_type": "supplier",
                 "priority": 4,
@@ -210,6 +215,7 @@
                 "fmg_ids": [],
                 "currency": "BDT",
                 "carrier_match_mode": "plating",
+                "commission_on_reissue": false,
                 "logical_operator": "OR",
                 "journey_types": [],
                 "conditions": [
@@ -238,11 +244,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-13T00:28:55+06:00"
+                "updated_at": "2026-12-13T22:31:18+06:00"
             },
             {
                 "id": 7,
-                "uuid": "31a25e1b-e214-4b67-8589-79f995a43a52",
+                "uuid": "a78f94f3-6acb-4510-9f6f-0bad00220c6b",
                 "name": "TK with unknown condition",
                 "rule_type": "supplier",
                 "priority": 30,
@@ -250,6 +256,7 @@
                 "fmg_ids": [],
                 "currency": "BDT",
                 "carrier_match_mode": "plating",
+                "commission_on_reissue": false,
                 "logical_operator": "AND",
                 "journey_types": [],
                 "conditions": [
@@ -277,11 +284,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-13T00:28:55+06:00"
+                "updated_at": "2026-12-13T22:31:18+06:00"
             },
             {
                 "id": 8,
-                "uuid": "6d57b4d3-d2d4-4529-9c68-064a7a41df0e",
+                "uuid": "b7326c85-3adc-44e4-97b4-f9dfa130aed3",
                 "name": "TK",
                 "rule_type": "supplier",
                 "priority": 10,
@@ -289,6 +296,7 @@
                 "fmg_ids": [],
                 "currency": "BDT",
                 "carrier_match_mode": "plating",
+                "commission_on_reissue": false,
                 "logical_operator": "AND",
                 "journey_types": [],
                 "conditions": [
@@ -310,11 +318,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-13T00:28:55+06:00"
+                "updated_at": "2026-12-13T22:31:18+06:00"
             },
             {
                 "id": 9,
-                "uuid": "492c3b90-d87e-4a38-bc25-c24715d94286",
+                "uuid": "36e341e0-341d-4ca8-84c2-d56393c5a84b",
                 "name": "SQ starts tomorrow",
                 "rule_type": "supplier",
                 "priority": 30,
@@ -322,6 +330,7 @@
                 "fmg_ids": [],
                 "currency": "BDT",
                 "carrier_match_mode": "plating",
+                "commission_on_reissue": false,
                 "logical_operator": "AND",
                 "journey_types": [],
                 "conditions": [
@@ -343,11 +352,11 @@
                 },
                 "valid_from": "2026-12-14",
                 "valid_to": null,
-                "updated_at": "2026-12-13T00:28:55+06:00"
+                "updated_at": "2026-12-13T22:31:18+06:00"
             },
             {
                 "id": 10,
-                "uuid": "87a75596-c5c5-4e31-84be-b2862d5090e3",
+                "uuid": "a296387b-53df-48d0-af74-af2b481ed1d4",
                 "name": "SQ",
                 "rule_type": "supplier",
                 "priority": 10,
@@ -355,6 +364,7 @@
                 "fmg_ids": [],
                 "currency": "BDT",
                 "carrier_match_mode": "plating",
+                "commission_on_reissue": false,
                 "logical_operator": "AND",
                 "journey_types": [],
                 "conditions": [
@@ -376,11 +386,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-13T00:28:55+06:00"
+                "updated_at": "2026-12-13T22:31:18+06:00"
             },
             {
                 "id": 11,
-                "uuid": "f0757549-e0db-40a1-a5c8-e3a18b45d058",
+                "uuid": "6b6da6b1-f89f-4435-aef4-eca2e661702f",
                 "name": "CX ended yesterday",
                 "rule_type": "supplier",
                 "priority": 10,
@@ -388,6 +398,7 @@
                 "fmg_ids": [],
                 "currency": "BDT",
                 "carrier_match_mode": "plating",
+                "commission_on_reissue": false,
                 "logical_operator": "AND",
                 "journey_types": [],
                 "conditions": [
@@ -409,11 +420,11 @@
                 },
                 "valid_from": null,
                 "valid_to": "2026-12-12",
-                "updated_at": "2026-12-13T00:28:55+06:00"
+                "updated_at": "2026-12-13T22:31:18+06:00"
             },
             {
                 "id": 12,
-                "uuid": "718a5f87-2d8f-4ea8-8cda-209f046d1279",
+                "uuid": "793692bb-8552-46c8-ad33-80f13db36944",
                 "name": "EY non-stop",
                 "rule_type": "supplier",
                 "priority": 10,
@@ -421,6 +432,7 @@
                 "fmg_ids": [],
                 "currency": "BDT",
                 "carrier_match_mode": "plating",
+                "commission_on_reissue": false,
                 "logical_operator": "AND",
                 "journey_types": [],
                 "conditions": [
@@ -449,11 +461,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-13T00:28:55+06:00"
+                "updated_at": "2026-12-13T22:31:18+06:00"
             },
             {
                 "id": 13,
-                "uuid": "416008eb-feef-41a3-99f1-9224f85f661f",
+                "uuid": "26f960bb-17bc-4800-a573-773530db360c",
                 "name": "Interline all segments",
                 "rule_type": "supplier",
                 "priority": 10,
@@ -461,6 +473,7 @@
                 "fmg_ids": [],
                 "currency": "BDT",
                 "carrier_match_mode": "all_segments",
+                "commission_on_reissue": false,
                 "logical_operator": "AND",
                 "journey_types": [],
                 "conditions": [
@@ -482,11 +495,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-13T00:28:55+06:00"
+                "updated_at": "2026-12-13T22:31:18+06:00"
             },
             {
                 "id": 14,
-                "uuid": "97d71ac9-b3a2-4fb3-b157-a3c8145e5719",
+                "uuid": "94e6a527-2baf-49fc-94f3-2249daf28135",
                 "name": "Any segment TG",
                 "rule_type": "supplier",
                 "priority": 10,
@@ -494,6 +507,7 @@
                 "fmg_ids": [],
                 "currency": "BDT",
                 "carrier_match_mode": "any_segment",
+                "commission_on_reissue": false,
                 "logical_operator": "AND",
                 "journey_types": [],
                 "conditions": [
@@ -515,11 +529,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-13T00:28:55+06:00"
+                "updated_at": "2026-12-13T22:31:18+06:00"
             },
             {
                 "id": 15,
-                "uuid": "caf91174-b828-4385-adef-e3413394a2ae",
+                "uuid": "e12dad9f-e488-49cd-a2f5-1920d327ce50",
                 "name": "Not to SG",
                 "rule_type": "supplier",
                 "priority": 10,
@@ -527,6 +541,7 @@
                 "fmg_ids": [],
                 "currency": "BDT",
                 "carrier_match_mode": "plating",
+                "commission_on_reissue": false,
                 "logical_operator": "AND",
                 "journey_types": [],
                 "conditions": [
@@ -555,11 +570,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-13T00:28:55+06:00"
+                "updated_at": "2026-12-13T22:31:18+06:00"
             },
             {
                 "id": 16,
-                "uuid": "98ac7d50-03ea-482f-a060-8b30bccd9d3e",
+                "uuid": "0a991783-07ef-4cf3-b702-b7a0e7cfa766",
                 "name": "Agent EK + markup",
                 "rule_type": "agent",
                 "priority": 10,
@@ -567,6 +582,7 @@
                 "fmg_ids": [],
                 "currency": "BDT",
                 "carrier_match_mode": "plating",
+                "commission_on_reissue": false,
                 "logical_operator": "AND",
                 "journey_types": [],
                 "conditions": [
@@ -594,11 +610,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-13T00:28:55+06:00"
+                "updated_at": "2026-12-13T22:31:18+06:00"
             },
             {
                 "id": 17,
-                "uuid": "33503bc4-4f10-42d8-a192-e6235ecb391d",
+                "uuid": "9fa19758-ca43-4bac-bad0-331af5a8bf94",
                 "name": "Agent QR + tax",
                 "rule_type": "agent",
                 "priority": 10,
@@ -606,6 +622,7 @@
                 "fmg_ids": [],
                 "currency": "BDT",
                 "carrier_match_mode": "plating",
+                "commission_on_reissue": false,
                 "logical_operator": "AND",
                 "journey_types": [],
                 "conditions": [
@@ -633,11 +650,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-13T00:28:55+06:00"
+                "updated_at": "2026-12-13T22:31:18+06:00"
             },
             {
                 "id": 18,
-                "uuid": "d804cf65-c7b2-4e6f-ab11-d2780a949f91",
+                "uuid": "3b40483c-f8ba-4c70-975c-0dcf829dfb03",
                 "name": "Agent SQ (loss)",
                 "rule_type": "agent",
                 "priority": 10,
@@ -645,6 +662,7 @@
                 "fmg_ids": [],
                 "currency": "BDT",
                 "carrier_match_mode": "plating",
+                "commission_on_reissue": false,
                 "logical_operator": "AND",
                 "journey_types": [],
                 "conditions": [
@@ -666,11 +684,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-13T00:28:55+06:00"
+                "updated_at": "2026-12-13T22:31:18+06:00"
             },
             {
                 "id": 19,
-                "uuid": "89568a50-d26b-4cb6-af32-9e1a8c4be3f5",
+                "uuid": "f60512d6-0d9b-47ab-a4d3-5dd89dff3eab",
                 "name": "Markup BG",
                 "rule_type": "markup",
                 "priority": 10,
@@ -678,6 +696,7 @@
                 "fmg_ids": [],
                 "currency": "BDT",
                 "carrier_match_mode": "plating",
+                "commission_on_reissue": false,
                 "logical_operator": "AND",
                 "journey_types": [],
                 "conditions": [
@@ -699,11 +718,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-13T00:28:55+06:00"
+                "updated_at": "2026-12-13T22:31:18+06:00"
             },
             {
                 "id": 20,
-                "uuid": "3439db0d-7c69-4b80-a4dc-7e2a697f94e2",
+                "uuid": "82cbc02c-8e47-4541-92fc-510750520863",
                 "name": "Agent TK E5 fixed",
                 "rule_type": "agent",
                 "priority": 10,
@@ -711,6 +730,7 @@
                 "fmg_ids": [],
                 "currency": "BDT",
                 "carrier_match_mode": "plating",
+                "commission_on_reissue": false,
                 "logical_operator": "AND",
                 "journey_types": [],
                 "conditions": [
@@ -735,11 +755,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-13T00:28:55+06:00"
+                "updated_at": "2026-12-13T22:31:18+06:00"
             },
             {
                 "id": 21,
-                "uuid": "699ba762-16e7-4fd2-b6f2-13fb5532b261",
+                "uuid": "30b001db-24fd-4580-9eec-227ae630b655",
                 "name": "Agent infant fixed cap",
                 "rule_type": "agent",
                 "priority": 10,
@@ -747,6 +767,7 @@
                 "fmg_ids": [],
                 "currency": "BDT",
                 "carrier_match_mode": "plating",
+                "commission_on_reissue": false,
                 "logical_operator": "AND",
                 "journey_types": [],
                 "conditions": [
@@ -768,7 +789,7 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-13T00:28:55+06:00"
+                "updated_at": "2026-12-13T22:31:18+06:00"
             }
         ],
         "fmgs": [],

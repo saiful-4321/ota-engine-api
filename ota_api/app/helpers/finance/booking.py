@@ -33,8 +33,11 @@ per ticket into what it pays for:
   Dr 2100 agency wallet (net fare)     Dr 5100 agent commission given
   Cr 2200 supplier payable (gross − supplier commission)
   Cr 4100 supplier commission          Cr 4200 markup          Cr 2400 AIT payable
-A booking charged "gross" (shadow mode, or made before live pricing) is charged the supplier fare it
+A booking charged "gross" (pricing switched off, or made before live pricing) is charged the supplier fare it
 confirmed, all of it to the supplier.
+On a net-charged booking, a refund takes back agent commission by the booking's refund_commission_mode
+(Cr 5100, component commission_recall), and a reissue pays commission on the extra fare when the agent
+rule allowed it at booking (Dr 5100, at the booking's reissue_commission_rate).
 
 Every movement is also written to fin_booking_wallet_entries (operational trace shown on the booking)
 with the journal entry id.
@@ -91,18 +94,69 @@ def _cost_line(account: Optional[suppliers.SupplierAccount], supplier_id: Option
 EARNING_KEYS = ("supplier_commission", "agent_commission", "agent_markup", "total_ait")
 
 
-def _booking_earnings(store: Store, booking_id: int) -> Optional[Dict[str, Decimal]]:
-    """Commission, markup and AIT (BDT) locked on a booking charged its net fare; None for a gross-charged one."""
+def _net_pricing(store: Store, booking_id: int) -> Optional[Dict[str, Any]]:
+    """The pricing recorded on a booking charged its net fare (live pricing); None for a gross-charged one."""
     row = store.row("SELECT metadata FROM at_pricing_snapshots WHERE booking_id = :b AND snapshot_type = 'booking' "
                     "ORDER BY id DESC LIMIT 1", b=booking_id)
     metadata = row["metadata"] if row else None
     if isinstance(metadata, (str, bytes)):
         metadata = json.loads(metadata)
     pricing = (metadata or {}).get("pricing") or {}
-    if pricing.get("charged") != "net":
+    return pricing if pricing.get("charged") == "net" else None
+
+
+def _booking_earnings(store: Store, booking_id: int) -> Optional[Dict[str, Decimal]]:
+    """Commission, markup and AIT (BDT) locked on a booking charged its net fare; None for a gross-charged one."""
+    pricing = _net_pricing(store, booking_id)
+    if not pricing:
         return None
     amounts = pricing.get("amounts_bdt") or {}
     return {key: q4(D(amounts.get(key) or 0)) for key in EARNING_KEYS}
+
+
+def _commission_recall(pricing: Optional[Dict[str, Any]], refund_bdt: Decimal, given: Decimal) -> Decimal:
+    """
+    The agent commission the agency gives back from a refund, by the booking's refund_commission_mode:
+    proportional (the commission rate on what the airline refunds), full, or none. Never more than the
+    commission given on the refunded tickets, nor more than the refund.
+    """
+    if not pricing or given <= 0:
+        return ZERO
+    mode = (pricing.get("policies") or {}).get("refund_commission_mode") or "proportional"
+    if mode == "none":
+        return ZERO
+    if mode == "full":
+        recall = given
+    else:
+        amounts = pricing.get("amounts_bdt") or {}
+        gross = D(amounts.get("total_gross") or 0)
+        commission_rate = D(amounts.get("agent_commission") or 0) / gross if gross > 0 else ZERO
+        recall = min(given, refund_bdt * commission_rate)
+    return q4(min(recall, refund_bdt))
+
+
+def _recall_lines(account: Optional[suppliers.SupplierAccount], supplier_id: Optional[int], agency_id: int,
+                  recall: Decimal, given: Dict[Any, Decimal]) -> List[Line]:
+    """The recalled commission: part of the supplier's refund that we keep instead of the agency (reverses 5100)."""
+    lines: List[Line] = []
+    ticket_ids = list(given)
+    for tid, part in zip(ticket_ids, split(recall, [given[t] for t in ticket_ids])):
+        if part <= 0:
+            continue
+        lines.append(Line(account.refund_account if account else SUPPLIER_PAYABLES, debit=part, supplier_id=supplier_id,
+                          supplier_account_id=account.id if account else None, ticket_id=tid,
+                          component="commission_recall"))
+        lines.append(Line(AGENCY_DISCOUNTS, credit=part, agency_id=agency_id, ticket_id=tid,
+                          component="commission_recall"))
+    return lines
+
+
+def _reissue_commission(pricing: Optional[Dict[str, Any]], fare_difference_bdt: Decimal, collection: Decimal) -> Decimal:
+    """Agent commission on a reissue's extra fare, at the rate locked on the booking (zero unless its rule allows it)."""
+    if not pricing or fare_difference_bdt <= 0:
+        return ZERO
+    commission = fare_difference_bdt * D(pricing.get("reissue_commission_rate") or 0)
+    return q4(min(commission, collection))
 
 
 def _earnings_per_ticket(earnings: Optional[Dict[str, Decimal]], weights: List[Any]) -> List[Optional[Dict[str, Decimal]]]:
@@ -642,9 +696,11 @@ def refund_tickets(booking_id: int, ticket_numbers: Sequence[str], net_refund: A
             result["status"] = "no_refund"
             return result
 
-        # Per ticket, what the platform tier still carries: wallet charge (2100) and pay-later receivable (1210)
+        # Per ticket, what the platform tier still carries: wallet charge (2100) and pay-later receivable (1210),
+        # and the agent commission given (5100) on a net-charged booking
         fare_only = [r for r in nets if not str(r["component"] or "").endswith("_fee")]
         owed: Dict[Any, Dict[str, Any]] = defaultdict(lambda: {"wallet": ZERO, "receivable": ZERO})
+        given: Dict[Any, Decimal] = defaultdict(lambda: ZERO)
         platform_wallet = platform_agency = None
         # Net every line of a ticket first (a later payment may sit in another group), then keep what is positive
         for r in fare_only:
@@ -657,8 +713,13 @@ def refund_tickets(booking_id: int, ticket_numbers: Sequence[str], net_refund: A
             elif r["account"] == PAY_LATER_RECEIVABLE:
                 owed[r["ticket_id"]]["receivable"] += r["net"]
                 platform_agency = platform_agency or r["agency_id"]
+            elif r["account"] == AGENCY_DISCOUNTS:
+                given[r["ticket_id"]] += r["net"]
         for v in owed.values():
             v["wallet"], v["receivable"] = max(ZERO, v["wallet"]), max(ZERO, v["receivable"])
+        given = {tid: amount for tid, amount in given.items() if amount > 0}
+        recall = _commission_recall(_net_pricing(s, booking_id), refund_bdt, sum(given.values(), ZERO))
+        agency_refund = q4(refund_bdt - recall)
         if platform_wallet is None and platform_agency:
             w = s.row("SELECT id FROM fin_wallets WHERE payable_type = :t AND payable_id = :a AND deleted_at IS NULL",
                       t="App\\Modules\\Agent\\Models\\Agency", a=platform_agency)
@@ -666,7 +727,7 @@ def refund_tickets(booking_id: int, ticket_numbers: Sequence[str], net_refund: A
 
         total_owed = sum((v["wallet"] + v["receivable"] for v in owed.values()), ZERO)
         if total_owed > 0 and platform_wallet:
-            amount = min(refund_bdt, q4(total_owed))
+            amount = min(agency_refund, q4(total_owed))
             ticket_ids = list(owed)
             parts = split(amount, [owed[t]["wallet"] + owed[t]["receivable"] for t in ticket_ids])
             lines: List[Line] = []
@@ -687,13 +748,16 @@ def refund_tickets(booking_id: int, ticket_numbers: Sequence[str], net_refund: A
                                       wallet_id=platform_wallet, ticket_id=tid, component="refund",
                                       original_currency=refund_currency.upper()))
                 to_wallet += to_this_wallet
+            if recall > 0:
+                lines.extend(_recall_lines(account, supplier_id, platform_agency, recall, given))
             posted = journal.post(s, Entry(
                 event_type="refund", idempotency_key=key, lines=lines, booking_id=booking_id,
                 description=f"Refund — {b['pnr_code']}", source_type=BOOKING_MODEL, source_id=booking_id, context=ctx,
                 meta={"supplier_refund": str(net_refund), "currency": refund_currency.upper()},
                 document=Document("credit_note", platform_agency, amount, booking_id=booking_id)))
             tier_result = {"tier": TIER_PLATFORM, "agency_id": platform_agency, "amount": str(amount),
-                           "to_wallet": str(to_wallet), "entry_no": posted.entry_no, "credit_note": posted.doc_no}
+                           "to_wallet": str(to_wallet), "commission_recalled": str(recall),
+                           "entry_no": posted.entry_no, "credit_note": posted.doc_no}
             if to_wallet > 0:
                 tx_id = move(s, platform_wallet, to_wallet, TX_REFUND, f"Refund — {b['pnr_code']}", str(platform_agency),
                              ref_type=BOOKING_MODEL, ref_id=booking_id,
@@ -713,7 +777,7 @@ def refund_tickets(booking_id: int, ticket_numbers: Sequence[str], net_refund: A
         for (ledger, wallet_id), c in sorted(charged.items()):
             if ledger != LEDGER_SUB:
                 continue
-            amount = min(refund_bdt, q4(c["net"]))
+            amount = min(agency_refund, q4(c["net"]))
             if amount <= 0:
                 continue
             ticket_ids = list(c["by_ticket"])
@@ -776,10 +840,12 @@ def release_extra_holds(booking_id: int, ctx: Context, store: Optional[Store] = 
 
 
 def charge_extra(booking_id: int, amount: Any, currency: str, old_ticket_numbers: Sequence[str], reference: str,
-                 ctx: Context, store: Optional[Store] = None) -> Dict[str, Any]:
+                 ctx: Context, store: Optional[Store] = None, fare_difference: Any = 0) -> Dict[str, Any]:
     """
     After the airline reissued: move the old tickets' lines onto the new tickets, debit the collection
     (sub agent pays the same amount — the main agency has no reissue rule yet), then our reissue fee.
+    A net-charged booking whose agent rule pays commission on reissue gets that commission on the extra
+    fare (`fare_difference`, in `currency`): the agency pays less, Dr 5100 agent commission.
     """
     def run(s: Store) -> Dict[str, Any]:
         b = _booking(s, booking_id)
@@ -832,19 +898,30 @@ def charge_extra(booking_id: int, amount: Any, currency: str, old_ticket_numbers
         tiers = quote(s, int(b["agency_id"]), max(D(amount), ZERO), currency, _pax_count(s, booking_id), apply_sub_rule=False)
         platform = next(t for t in tiers if t.tier == TIER_PLATFORM)
         platform_agency = platform.agency_id
+        fare_difference_bdt = q4(max(D(fare_difference or 0), ZERO) * rate(s, currency, BASE_CURRENCY))
+        commission = _reissue_commission(_net_pricing(s, booking_id), fare_difference_bdt, platform.amount)
         for t in tiers:
             _assert_base_currency(t)
             if t.amount <= 0:
                 continue
-            tx_id = move(s, t.wallet.id, -t.amount, TX_PAYMENT, f"Reissue — {b['pnr_code']}", t.agency_name,
-                         ref_type=BOOKING_MODEL, ref_id=booking_id, meta={"booking_id": booking_id, "tier": t.tier},
-                         allow_overdraft=True)
+            given = commission if t.tier == TIER_PLATFORM else ZERO
+            paid = q4(t.amount - given)
+            tx_id = None
+            if paid > 0:
+                tx_id = move(s, t.wallet.id, -paid, TX_PAYMENT, f"Reissue — {b['pnr_code']}", t.agency_name,
+                             ref_type=BOOKING_MODEL, ref_id=booking_id, meta={"booking_id": booking_id, "tier": t.tier},
+                             allow_overdraft=True)
             lines = []
-            for idx, part in enumerate(split(t.amount, weights)):
+            for idx, (part, given_part) in enumerate(zip(split(t.amount, weights), split(given, weights))):
                 tk = targets[idx] if targets else None
                 tid = tk["id"] if tk else None
-                lines.append(Line(AGENCY_WALLETS, debit=part, agency_id=t.agency_id, wallet_id=t.wallet.id, ticket_id=tid,
-                                  component="reissue", original_currency=t.fare_currency, fx_rate=t.rate))
+                if part - given_part > 0:
+                    lines.append(Line(AGENCY_WALLETS, debit=q4(part - given_part), agency_id=t.agency_id,
+                                      wallet_id=t.wallet.id, ticket_id=tid, component="reissue",
+                                      original_currency=t.fare_currency, fx_rate=t.rate))
+                if given_part > 0:
+                    lines.append(Line(AGENCY_DISCOUNTS, debit=given_part, agency_id=t.agency_id, ticket_id=tid,
+                                      component="agent_commission"))
                 if t.tier == TIER_PLATFORM:
                     lines.append(_cost_line(account, supplier_id, credit=part, ticket_id=tid, component="reissue"))
                 else:
@@ -855,14 +932,17 @@ def charge_extra(booking_id: int, amount: Any, currency: str, old_ticket_numbers
                 ledger=LEDGER_PLATFORM if t.tier == TIER_PLATFORM else LEDGER_SUB,
                 ledger_agency_id=None if t.tier == TIER_PLATFORM else platform_agency,
                 source_type=BOOKING_MODEL, source_id=booking_id, context=ctx,
-                document=Document("debit_note", t.agency_id, t.amount, booking_id=booking_id)
+                document=Document("debit_note", t.agency_id, paid, booking_id=booking_id)
                 if t.tier == TIER_PLATFORM else None))
             _record(s, booking_id=booking_id, agency_id=t.agency_id, wallet_id=t.wallet.id, tier=t.tier, action=DEBIT,
-                    amount=t.amount, fare_amount=t.fare_amount, fare_currency=t.fare_currency, rate_value=t.rate,
+                    amount=paid, fare_amount=t.fare_amount, fare_currency=t.fare_currency, rate_value=t.rate,
                     transaction_id=tx_id, journal_entry_id=posted.entry_id, event="reissue", ctx=ctx)
             result["status"] = "charged"
-            result["tiers"].append({"tier": t.tier, "agency_id": t.agency_id, "amount": str(t.amount),
-                                    "entry_no": posted.entry_no, "debit_note": posted.doc_no})
+            tier_result = {"tier": t.tier, "agency_id": t.agency_id, "amount": str(paid),
+                           "entry_no": posted.entry_no, "debit_note": posted.doc_no}
+            if given > 0:
+                tier_result["agent_commission"] = str(given)
+            result["tiers"].append(tier_result)
 
         reissue_fee = fees.compute(s, fees.REISSUE, platform_agency, platform.amount, tickets=len(targets) or 1)
         if _post_fee(s, event=fees.REISSUE, b=b, agency_id=platform_agency, wallet_id=platform.wallet.id, fee=reissue_fee,

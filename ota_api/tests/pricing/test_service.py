@@ -1,7 +1,6 @@
 """
 The pricing service: search results (Sabre and Travelport shapes) and bookings priced through the
-evaluator; shadow mode, which only logs and must never break a search; live mode's agent view and
-the net fare charged at issue.
+evaluator; the agent view (with its breakdown) and the net fare charged at issue; the off switch.
 
     cd ota_api && python3 -m unittest discover -s tests -t .
 """
@@ -183,6 +182,18 @@ class PricingServiceTest(unittest.TestCase):
         self.assertNotIn("supplier_commission", view)
         self.assertNotIn("ota_profit", view)
 
+    def test_agent_view_breaks_the_fare_down_per_passenger_type(self):
+        result = service.price_flight(sabre_flight(), pax(infants=1), "round_trip", 7, self.evaluator)
+
+        view = service.agent_view(result, 5)
+
+        adults = next(p for p in view["passengers"] if p["type"] == "adult")
+        self.assertEqual(adults["count"], 2)
+        self.assertEqual(adults["commission"]["base"], 4000.0)                     # 5% of one adult's 80,000
+        self.assertEqual(view["commission_parts"]["base"], view["agent_commission"])
+        self.assertEqual(round(view["base"] + view["taxes"], 2), view["gross"])
+        self.assertEqual([p["type"] for p in view["passengers"]], ["adult", "infant"])
+
     def test_live_search_attaches_agent_pricing(self):
         flights = [sabre_flight(), travelport_flight()]
 
@@ -202,22 +213,10 @@ class PricingServiceTest(unittest.TestCase):
 
         self.assertNotIn("agent_pricing", flights[0])
 
-    def test_shadow_counts_results_and_survives_a_bad_flight(self):
-        broken = {"fareBreakdown": [{"type": "ADT", "count": "two"}]}
-
-        with mock.patch.object(service, "pricing_config", return_value=store_with(PACKET)):
-            counts = service.shadow_price_search([sabre_flight(), travelport_flight(), broken], request(), 7, "s-1")
-
-        self.assertEqual(counts, {"priced": 2, "refused": 0, "blocked": 0, "errors": 1})
-
-    def test_shadow_without_config_logs_and_returns(self):
-        store = mock.Mock()
-        store.get.side_effect = RuntimeError("no packet")
-
-        with mock.patch.object(service, "pricing_config", return_value=store):
-            counts = service.shadow_price_search([sabre_flight()], request(), 7, "s-2")
-
-        self.assertEqual(counts, {"priced": 0, "refused": 0, "blocked": 0, "errors": 0})
+    def test_pricing_is_live_unless_switched_off(self):
+        for value, mode in (("live", service.MODE_LIVE), ("off", service.MODE_OFF), ("shadow", service.MODE_LIVE)):
+            with mock.patch.object(service.config, "PRICING_MODE", value):
+                self.assertEqual(service.pricing_mode(), mode)
 
     # ── Booking and issue ────────────────────────────────────────────────────
 

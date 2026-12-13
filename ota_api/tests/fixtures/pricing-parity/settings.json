@@ -6,7 +6,7 @@
         "rules": [
             {
                 "id": 1,
-                "uuid": "eca7d1e1-b81e-4bd2-b144-d8d1c2925ce1",
+                "uuid": "8a5a9a08-08d7-48a4-9fad-9726337c62a1",
                 "name": "Supplier 2",
                 "rule_type": "supplier",
                 "priority": 10,
@@ -14,6 +14,7 @@
                 "fmg_ids": [],
                 "currency": "BDT",
                 "carrier_match_mode": "plating",
+                "commission_on_reissue": false,
                 "logical_operator": "AND",
                 "journey_types": [],
                 "conditions": [],
@@ -27,11 +28,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-13T00:28:55+06:00"
+                "updated_at": "2026-12-13T22:31:19+06:00"
             },
             {
                 "id": 2,
-                "uuid": "0c9c4c7d-46cb-434e-a279-a4957e5e4a31",
+                "uuid": "3066dd58-8c87-4740-9ba3-a88e31ee41a8",
                 "name": "Agent 3 (loss, warn only)",
                 "rule_type": "agent",
                 "priority": 10,
@@ -39,6 +40,7 @@
                 "fmg_ids": [],
                 "currency": "BDT",
                 "carrier_match_mode": "plating",
+                "commission_on_reissue": false,
                 "logical_operator": "AND",
                 "journey_types": [],
                 "conditions": [
@@ -60,11 +62,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-13T00:28:55+06:00"
+                "updated_at": "2026-12-13T22:31:19+06:00"
             },
             {
                 "id": 3,
-                "uuid": "4db96e41-8cee-48eb-8ffb-6885d9e682ce",
+                "uuid": "05b48d20-461f-40aa-b14b-17132b4a1178",
                 "name": "Agent in EUR (no rate)",
                 "rule_type": "agent",
                 "priority": 10,
@@ -72,6 +74,7 @@
                 "fmg_ids": [],
                 "currency": "EUR",
                 "carrier_match_mode": "plating",
+                "commission_on_reissue": false,
                 "logical_operator": "AND",
                 "journey_types": [],
                 "conditions": [
@@ -91,11 +94,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-13T00:28:55+06:00"
+                "updated_at": "2026-12-13T22:31:19+06:00"
             },
             {
                 "id": 4,
-                "uuid": "701775ca-e72b-44af-b07c-701e738eb0e1",
+                "uuid": "5c0d75cc-8f20-4041-a523-ba0f881304cc",
                 "name": "Agent fixed USD",
                 "rule_type": "agent",
                 "priority": 10,
@@ -103,6 +106,7 @@
                 "fmg_ids": [],
                 "currency": "USD",
                 "carrier_match_mode": "plating",
+                "commission_on_reissue": false,
                 "logical_operator": "AND",
                 "journey_types": [],
                 "conditions": [
@@ -124,7 +128,7 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-13T00:28:55+06:00"
+                "updated_at": "2026-12-13T22:31:19+06:00"
             }
         ],
         "fmgs": [],

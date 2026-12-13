@@ -33,6 +33,7 @@ SYSTEM_ROLE = "system"
 STAFF_ROLES = frozenset({"administrator", "admin", "superadmin", "exec", "it", "associate"})
 
 ACT_FOR_AGENCY_PERMISSION = "booking-act-for-agency"
+FULL_PRICING_PERMISSION = "pricing-view-full-breakdown"   # staff: see our earnings in a fare breakdown
 SUPER_ADMIN_ROLE = "Super Admin"
 USER_MODEL_TYPE = "App\\Models\\User"     # spatie model_type written by the Laravel backoffice
 
@@ -48,6 +49,7 @@ class Caller:
     agency_ids: FrozenSet[int] = frozenset()    # agencies whose bookings the caller may act on (own + sub agencies)
     is_background: bool = False                 # system account call with no acting user
     is_staff: bool = False                      # engine staff role
+    sees_full_pricing: bool = False             # staff with the full-breakdown permission (never an agency user)
 
 
 # ── Lookups (shared database) ────────────────────────────────────────────────
@@ -79,6 +81,10 @@ class Directory:
         return [int(r["id"]) for r in rows]
 
     def can_act_for_any_agency(self, user_id: int) -> bool:
+        return self.has_permission(user_id, ACT_FOR_AGENCY_PERMISSION)
+
+    def has_permission(self, user_id: int, permission: str) -> bool:
+        """The backoffice permission, given directly or through a role; Super Admin has every one."""
         rows = self._rows(
             "SELECT 1 FROM model_has_roles mr JOIN roles r ON r.id = mr.role_id "
             " WHERE mr.model_id = :uid AND mr.model_type = :mt AND r.name = :super_admin "
@@ -87,7 +93,7 @@ class Directory:
             "UNION SELECT 1 FROM model_has_roles mr JOIN role_has_permissions rp ON rp.role_id = mr.role_id "
             " JOIN permissions p ON p.id = rp.permission_id "
             " WHERE mr.model_id = :uid AND mr.model_type = :mt AND p.name = :perm",
-            uid=user_id, mt=USER_MODEL_TYPE, super_admin=SUPER_ADMIN_ROLE, perm=ACT_FOR_AGENCY_PERMISSION)
+            uid=user_id, mt=USER_MODEL_TYPE, super_admin=SUPER_ADMIN_ROLE, perm=permission)
         return bool(rows)
 
 
@@ -138,7 +144,10 @@ def _agency_caller(user: Dict[str, Any], requested_agency_id: Optional[int], dir
         elif not directory.can_act_for_any_agency(int(user["id"])):
             raise PermissionError(f"User {user['id']} is not allowed to act for other agencies")
 
-    base = dict(user_id=str(user["id"]), ids=_ids(user), is_staff=is_staff)
+    # Our earnings are for our own staff only: never for an agency user, whatever their permissions
+    is_our_staff = own is None or bool(own["is_house"])
+    sees_full_pricing = is_our_staff and directory.has_permission(int(user["id"]), FULL_PRICING_PERMISSION)
+    base = dict(user_id=str(user["id"]), ids=_ids(user), is_staff=is_staff, sees_full_pricing=sees_full_pricing)
     if agency is None:
         return Caller(**base)
     agency_id = int(agency["id"])

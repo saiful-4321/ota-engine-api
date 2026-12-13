@@ -45,7 +45,7 @@ def _refund(p: Dict[str, Any]) -> Dict[str, Any]:
 
 def _reissue(p: Dict[str, Any]) -> Dict[str, Any]:
     return booking.charge_extra(p["booking_id"], p["amount"], p["currency"], p["old_tickets"], p["reference"],
-                                Context.from_dict(p.get("ctx")))
+                                Context.from_dict(p.get("ctx")), fare_difference=p.get("fare_difference") or 0)
 
 
 QUEUE_HANDLERS = {"ticket_issue": _issue, "void": _void, "refund": _refund, "reissue": _reissue,
@@ -76,9 +76,9 @@ def refunded(booking_id: int, tickets: Sequence[str], amount: Any, currency: str
 
 
 def reissued(booking_id: int, amount: Any, currency: str, old_tickets: Sequence[str], reference: str,
-             ctx: Context) -> Dict[str, Any]:
+             ctx: Context, fare_difference: Any = 0) -> Dict[str, Any]:
     payload = {"booking_id": booking_id, "amount": str(amount), "currency": currency, "old_tickets": list(old_tickets),
-               "reference": reference, "ctx": ctx.to_dict()}
+               "reference": reference, "ctx": ctx.to_dict(), "fare_difference": str(fare_difference or 0)}
     return _after("reissue", f"reissue:{booking_id}:{reference}", payload, booking_id, lambda: _reissue(payload))
 
 

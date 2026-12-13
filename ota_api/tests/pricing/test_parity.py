@@ -54,6 +54,7 @@ class PricingParityTest(unittest.TestCase):
                 with self.subTest(world=fixture["world"], case=case["name"]):
                     result = evaluator.evaluate(case["fare"], case["search"])
                     result.get("data", {}).pop("matched_rules", None)
+                    result.get("data", {}).pop("ait_detail", None)   # the engine's own addition, for display
                     diff = differences(case["expected"], result)
                     self.assertFalse(diff, "\n".join(diff[:15]))
 

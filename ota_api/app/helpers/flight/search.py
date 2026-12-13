@@ -21,7 +21,7 @@ from app.helpers.flight.registry import (
     ALL_SUPPLIERS, get_active_flight_suppliers, is_provider_key, resolve_supplier,
 )
 from app.helpers.flight.responses import error_response
-from app.helpers.pricing.service import MODE_LIVE, MODE_SHADOW, attach_search_prices, pricing_mode, shadow_price_search
+from app.helpers.pricing.service import MODE_LIVE, attach_search_prices, pricing_mode
 from app.models.flight_schemas import FlightSearchRequest
 from app.utils.flight import build_search_filters, format_search_response
 
@@ -213,16 +213,10 @@ def _fan_out(request: FlightSearchRequest, supplier: str) -> Dict[str, Any]:
     }
 
 
-def _price_results(flights: List[Dict[str, Any]], request: FlightSearchRequest, caller: Caller, search_id: str,
-                   background_tasks: BackgroundTasks) -> None:
-    """Live: each flight shows the agency's net fare. Shadow: priced after the response, only logged."""
-    if not flights:
-        return
-    mode = pricing_mode()
-    if mode == MODE_LIVE:
-        attach_search_prices(flights, request, caller.agency_id)
-    elif mode == MODE_SHADOW:
-        background_tasks.add_task(shadow_price_search, flights, request, caller.agency_id, search_id)
+def _price_results(flights: List[Dict[str, Any]], request: FlightSearchRequest, caller: Caller) -> None:
+    """Each flight gets the agency's net fare and its breakdown (unless pricing is switched off)."""
+    if flights and pricing_mode() == MODE_LIVE:
+        attach_search_prices(flights, request, caller.agency_id, full=caller.sees_full_pricing)
 
 
 def run_flight_search(
@@ -265,7 +259,7 @@ def run_flight_search(
             status="success",
             **log_kwargs,
         )
-        _price_results(formatted["flights"], request, caller, search_id, background_tasks)
+        _price_results(formatted["flights"], request, caller)
         return formatted
     except Exception as exc:
         background_tasks.add_task(
