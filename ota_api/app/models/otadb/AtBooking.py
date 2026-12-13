@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from sqlalchemy import Column, String, Integer, DECIMAL, NUMERIC, TIMESTAMP, ForeignKey, Enum, BigInteger, text
+from sqlalchemy import Column, String, Integer, DECIMAL, NUMERIC, TIMESTAMP, ForeignKey, Enum, BigInteger, Boolean, text
 from sqlalchemy.orm import relationship
 from databases.database import OtaDbBase
 
@@ -24,6 +24,7 @@ class AtBooking(OtaDbBase):
     status              = Column(String(30), nullable=False, default='PENDING', index=True)
     journey_type        = Column(String(20), nullable=True)   # ONE_WAY | ROUND_TRIP | MULTI_CITY
     is_domestic         = Column(Integer, default=0, nullable=True)
+    is_refundable       = Column(Boolean, nullable=True)          # as the airline filed the fare; None = not known
     contact_email       = Column(String(255), nullable=False)
     contact_phone       = Column(String(50), nullable=False)
 

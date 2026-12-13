@@ -539,6 +539,18 @@ def _booking_earnings(pricing: Optional[Dict[str, Any]]) -> Dict[str, Decimal]:
     return {key: Decimal(str(amounts.get(key) or 0)) for key in keys}
 
 
+def _refundable(value: Any) -> Optional[bool]:
+    """The fare's refundability the agent booked ("1" / "0" / true / false); None when it wasn't known."""
+    if isinstance(value, bool):
+        return value
+    text_value = str(value or "").strip().lower()
+    if text_value in ("1", "true", "yes"):
+        return True
+    if text_value in ("0", "false", "no"):
+        return False
+    return None
+
+
 def _pricing_components(snapshot_id: int, pricing: Dict[str, Any], supplier_id: Optional[int]) -> List[AtPricingComponent]:
     components = []
     rate = Decimal(pricing["rate_to_bdt"])
@@ -694,6 +706,7 @@ def log_booking(
             status            = 'CONFIRMED' if pnr else 'PENDING',
             booking_status    = 'CONFIRMED' if pnr else 'PENDING',
             journey_type      = journey_type,
+            is_refundable     = _refundable(pi.get("refundable")),
             primary_pnr       = pnr,
             pnr               = pnr,       # Legacy field for backward compat
             pnr_code          = pnr,       # Main field read by Laravel Backoffice
@@ -806,7 +819,7 @@ def log_booking(
                 converted_amount    = base_fare,
                 converted_currency  = DEFAULT_CURRENCY,
                 currency_code       = DEFAULT_CURRENCY,
-                is_refundable       = True,
+                is_refundable       = booking.is_refundable,          # the fare as filed; None = not known
                 supplier_id         = supplier_id,
             ))
             
@@ -828,7 +841,7 @@ def log_booking(
                         converted_amount    = t_amt_bdt,
                         converted_currency  = DEFAULT_CURRENCY,
                         currency_code       = DEFAULT_CURRENCY,
-                        is_refundable       = True,
+                        is_refundable       = t_item["code"] not in ('YQ', 'YR') or booking.is_refundable,  # carrier surcharges follow the fare
                         supplier_id         = supplier_id,
                     ))
         elif tax_amount > 0:
@@ -845,7 +858,7 @@ def log_booking(
                 converted_amount    = tax_amount,
                 converted_currency  = DEFAULT_CURRENCY,
                 currency_code       = DEFAULT_CURRENCY,
-                is_refundable       = True,
+                is_refundable       = booking.is_refundable,          # a lump tax may hold carrier surcharges
                 supplier_id         = supplier_id,
             ))
             
