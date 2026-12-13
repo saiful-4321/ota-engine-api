@@ -26,6 +26,7 @@ from app.helpers.finance.wallets import WalletError
 # Chart of accounts codes (back office FinAccountSeeder)
 AGENCY_WALLETS = "2100"
 SUPPLIER_PAYABLES = "2200"
+TAXES_PAYABLE = "2400"
 COMMISSION_INCOME = "4100"
 MARKUP_INCOME = "4200"
 SERVICE_FEES = "4300"

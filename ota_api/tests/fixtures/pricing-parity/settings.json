@@ -1,12 +1,12 @@
 {
     "world": "settings",
-    "today": "2026-12-12",
+    "today": "2026-12-13",
     "packet": {
         "timezone": "Asia/Dhaka",
         "rules": [
             {
                 "id": 1,
-                "uuid": "b156945c-7fda-4775-bbe7-aa8c8a6f570d",
+                "uuid": "eca7d1e1-b81e-4bd2-b144-d8d1c2925ce1",
                 "name": "Supplier 2",
                 "rule_type": "supplier",
                 "priority": 10,
@@ -27,11 +27,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-12T23:45:01+06:00"
+                "updated_at": "2026-12-13T00:28:55+06:00"
             },
             {
                 "id": 2,
-                "uuid": "72ef23aa-2153-4f25-b187-480043e79fa8",
+                "uuid": "0c9c4c7d-46cb-434e-a279-a4957e5e4a31",
                 "name": "Agent 3 (loss, warn only)",
                 "rule_type": "agent",
                 "priority": 10,
@@ -60,11 +60,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-12T23:45:01+06:00"
+                "updated_at": "2026-12-13T00:28:55+06:00"
             },
             {
                 "id": 3,
-                "uuid": "ef87d8cd-cd1f-4249-9f33-063c2e0c2eba",
+                "uuid": "4db96e41-8cee-48eb-8ffb-6885d9e682ce",
                 "name": "Agent in EUR (no rate)",
                 "rule_type": "agent",
                 "priority": 10,
@@ -91,11 +91,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-12T23:45:01+06:00"
+                "updated_at": "2026-12-13T00:28:55+06:00"
             },
             {
                 "id": 4,
-                "uuid": "8c5b3656-ee6a-4644-a8e8-48acc164a67d",
+                "uuid": "701775ca-e72b-44af-b07c-701e738eb0e1",
                 "name": "Agent fixed USD",
                 "rule_type": "agent",
                 "priority": 10,
@@ -124,7 +124,7 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-12T23:45:01+06:00"
+                "updated_at": "2026-12-13T00:28:55+06:00"
             }
         ],
         "fmgs": [],
@@ -258,6 +258,7 @@
                             "agent_commission": 300.0,
                             "agent_markup": 0.0,
                             "total_ait": 60.0,
+                            "vendor_charge": 0.0,
                             "ota_profit": -100.0,
                             "agent_net_fare": 11760.0
                         }
@@ -268,6 +269,7 @@
                     "agent_commission": 300.0,
                     "agent_markup": 0.0,
                     "total_ait": 60.0,
+                    "vendor_charge": 0.0,
                     "matched_rule_ids": [
                         1,
                         2
@@ -455,6 +457,7 @@
                             "agent_commission": 600.02,
                             "agent_markup": 0.0,
                             "total_ait": 60.0,
+                            "vendor_charge": 0.0,
                             "ota_profit": -400.02,
                             "agent_net_fare": 11459.98
                         }
@@ -465,6 +468,7 @@
                     "agent_commission": 600.02,
                     "agent_markup": 0.0,
                     "total_ait": 60.0,
+                    "vendor_charge": 0.0,
                     "matched_rule_ids": [
                         1,
                         4
@@ -586,6 +590,7 @@
                             "agent_commission": 0,
                             "agent_markup": 0,
                             "total_ait": 60.0,
+                            "vendor_charge": 0.0,
                             "ota_profit": 200.0,
                             "agent_net_fare": 12060.0
                         }
@@ -596,6 +601,7 @@
                     "agent_commission": 0,
                     "agent_markup": 0,
                     "total_ait": 60.0,
+                    "vendor_charge": 0.0,
                     "matched_rule_ids": [
                         1
                     ],

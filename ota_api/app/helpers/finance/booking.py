@@ -28,20 +28,28 @@ while a void / refund fee is charged after (never more than what is credited bac
 Pay later (paylater.py): the agency pays `upfront` (+ fees) from its wallet; the rest of the price is
 Dr 1210 pay-later receivable. A void reverses it; a refund first settles 1210, then credits the wallet.
 
-Commission, markup and discount lines are added once those figures are captured; today the agency
-is charged the supplier fare it confirmed.
+Live pricing (pricing/service.py): a booking charged "net" pays its net fare, and the issue splits it
+per ticket into what it pays for:
+  Dr 2100 agency wallet (net fare)     Dr 5100 agent commission given
+  Cr 2200 supplier payable (gross − supplier commission)
+  Cr 4100 supplier commission          Cr 4200 markup          Cr 2400 AIT payable
+A booking charged "gross" (shadow mode, or made before live pricing) is charged the supplier fare it
+confirmed, all of it to the supplier.
 
 Every movement is also written to fin_booking_wallet_entries (operational trace shown on the booking)
 with the journal entry id.
 """
 
 import datetime
+import json
 from collections import defaultdict
+from decimal import Decimal
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.helpers.finance import fees, journal, suppliers
 from app.helpers.finance.journal import (
-    AGENCY_WALLETS, LEDGER_PLATFORM, LEDGER_SUB, SUB_AGENT_SALES, SUPPLIER_PAYABLES, Context, Document, Entry, Line,
+    AGENCY_DISCOUNTS, AGENCY_WALLETS, COMMISSION_INCOME, LEDGER_PLATFORM, LEDGER_SUB, MARKUP_INCOME, SUB_AGENT_SALES,
+    SUPPLIER_PAYABLES, TAXES_PAYABLE, Context, Document, Entry, Line,
 )
 
 PAY_LATER_RECEIVABLE = "1210"
@@ -78,6 +86,57 @@ def _cost_line(account: Optional[suppliers.SupplierAccount], supplier_id: Option
     """The supplier side of an issue / reissue: credits the payable (BSP, credit) or draws the deposit (prepaid)."""
     return Line(account.cost_account if account else SUPPLIER_PAYABLES, supplier_id=supplier_id,
                 supplier_account_id=account.id if account else None, **kwargs)
+
+
+EARNING_KEYS = ("supplier_commission", "agent_commission", "agent_markup", "total_ait")
+
+
+def _booking_earnings(store: Store, booking_id: int) -> Optional[Dict[str, Decimal]]:
+    """Commission, markup and AIT (BDT) locked on a booking charged its net fare; None for a gross-charged one."""
+    row = store.row("SELECT metadata FROM at_pricing_snapshots WHERE booking_id = :b AND snapshot_type = 'booking' "
+                    "ORDER BY id DESC LIMIT 1", b=booking_id)
+    metadata = row["metadata"] if row else None
+    if isinstance(metadata, (str, bytes)):
+        metadata = json.loads(metadata)
+    pricing = (metadata or {}).get("pricing") or {}
+    if pricing.get("charged") != "net":
+        return None
+    amounts = pricing.get("amounts_bdt") or {}
+    return {key: q4(D(amounts.get(key) or 0)) for key in EARNING_KEYS}
+
+
+def _earnings_per_ticket(earnings: Optional[Dict[str, Decimal]], weights: List[Any]) -> List[Optional[Dict[str, Decimal]]]:
+    """Each earning split over the tickets the same way as the fare."""
+    if not earnings:
+        return [None] * len(weights)
+    parts = {key: split(amount, weights) for key, amount in earnings.items()}
+    return [{key: parts[key][i] for key in earnings} for i in range(len(weights))]
+
+
+def _platform_credits(account: Optional[suppliers.SupplierAccount], supplier_id: Optional[int], agency_id: int,
+                      charged: Decimal, earnings: Optional[Dict[str, Decimal]], ticket: Dict[str, Any]) -> List[Line]:
+    """Where the platform tier's charge for one ticket goes: all to the supplier, or (net-charged) split up."""
+    if not earnings:
+        return [_cost_line(account, supplier_id, credit=charged, component="fare", **ticket)]
+
+    supplier_commission = earnings["supplier_commission"]
+    agent_commission = earnings["agent_commission"]
+    markup = earnings["agent_markup"]
+    ait = earnings["total_ait"]
+    to_supplier = q4(charged + agent_commission - markup - ait - supplier_commission)
+
+    lines = [_cost_line(account, supplier_id, credit=to_supplier, component="fare", **ticket)]
+    if supplier_commission > 0:
+        lines.append(Line(COMMISSION_INCOME, credit=supplier_commission, supplier_id=supplier_id,
+                          component="supplier_commission", **ticket))
+    if agent_commission > 0:
+        lines.append(Line(AGENCY_DISCOUNTS, debit=agent_commission, agency_id=agency_id,
+                          component="agent_commission", **ticket))
+    if markup > 0:
+        lines.append(Line(MARKUP_INCOME, credit=markup, agency_id=agency_id, component="markup", **ticket))
+    if ait > 0:
+        lines.append(Line(TAXES_PAYABLE, credit=ait, component="ait", **ticket))
+    return lines
 
 
 def _pax_count(store: Store, booking_id: int) -> int:
@@ -389,6 +448,7 @@ def settle_issue(booking_id: int, acting_agency_id: int, fare_amount: Any, fare_
         supplier_id = _supplier_id(s, b)
         account = suppliers.for_booking(s, b)
         weights = [t["total_amount"] for t in tickets]
+        earnings = _earnings_per_ticket(_booking_earnings(s, booking_id), weights)
         result: Dict[str, Any] = {"status": "charged", "tiers": [],
                                   "supplier_account": account.name if account else None}
         platform = next(t for t in tiers if t.tier == TIER_PLATFORM)
@@ -408,7 +468,8 @@ def settle_issue(booking_id: int, acting_agency_id: int, fare_amount: Any, fare_
             parts, fare_parts = split(t.amount, weights), split(t.fare_amount, weights)
             now_parts, later_parts = split(pays_now, weights), split(receivable, weights)
             lines: List[Line] = []
-            for tk, part, fare_part, now_part, later_part in zip(tickets, parts, fare_parts, now_parts, later_parts):
+            for tk, part, fare_part, now_part, later_part, earned in zip(tickets, parts, fare_parts, now_parts,
+                                                                          later_parts, earnings):
                 ticket = dict(ticket_id=tk["id"], passenger_id=tk["passenger_id"])
                 if now_part > 0:
                     lines.append(Line(AGENCY_WALLETS, debit=now_part, agency_id=t.agency_id, wallet_id=t.wallet.id,
@@ -418,7 +479,7 @@ def settle_issue(booking_id: int, acting_agency_id: int, fare_amount: Any, fare_
                     lines.append(Line(PAY_LATER_RECEIVABLE, debit=later_part, agency_id=t.agency_id, component="fare",
                                       memo=f"Ticket {tk['ticket_number']} (pay later)", **ticket))
                 if t.tier == TIER_PLATFORM:
-                    lines.append(_cost_line(account, supplier_id, credit=part, component="fare", **ticket))
+                    lines.extend(_platform_credits(account, supplier_id, t.agency_id, part, earned, ticket))
                 else:
                     lines.append(Line(SUB_AGENT_SALES, credit=part, agency_id=platform_agency, component="fare", **ticket))
             invoice_total = t.amount + (issue_fee.amount if t.tier == TIER_PLATFORM else ZERO)

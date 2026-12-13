@@ -69,6 +69,10 @@ REDIS_PORT = int(os.environ.get("REDIS_PORT", 6456))  # Redis port
 REDIS_PASS = os.environ.get("REDIS_PASS", "devpassword")  # Redis password
 REDIS_DB = int(os.environ.get("REDIS_DB", 1))  # Redis database index
 
+# Pricing: off | shadow (price in the background, only log; agencies pay the supplier fare)
+#          | live (agencies see and pay their net fare). See app/helpers/pricing/service.py
+PRICING_MODE = os.environ.get("PRICING_MODE", "shadow").strip().lower()
+
 #Alliase Configuration
 ACCESS_TOKEN_ALIAS = os.environ.get("ACCESS_TOKEN_ALIAS", "accessToken:")
 

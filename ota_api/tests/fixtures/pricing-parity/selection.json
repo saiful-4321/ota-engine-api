@@ -1,12 +1,12 @@
 {
     "world": "selection",
-    "today": "2026-12-12",
+    "today": "2026-12-13",
     "packet": {
         "timezone": "Asia/Dhaka",
         "rules": [
             {
                 "id": 1,
-                "uuid": "4724f18d-728d-446f-b824-5b110c272760",
+                "uuid": "673829df-3e6c-4a3a-9c55-ea96b93a69a9",
                 "name": "Global 5",
                 "rule_type": "supplier",
                 "priority": 10,
@@ -27,11 +27,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-12T23:45:01+06:00"
+                "updated_at": "2026-12-13T00:28:55+06:00"
             },
             {
                 "id": 2,
-                "uuid": "062c5308-1036-44b0-a20f-827ffe703d66",
+                "uuid": "1b136536-695e-4223-8588-45d33f98cff9",
                 "name": "SUP_BD 6",
                 "rule_type": "supplier",
                 "priority": 10,
@@ -52,11 +52,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-12T23:45:01+06:00"
+                "updated_at": "2026-12-13T00:28:55+06:00"
             },
             {
                 "id": 3,
-                "uuid": "d261ad3b-fb70-4b96-a6d6-beb4fd893e9b",
+                "uuid": "bc315b7a-ef6d-4942-ab33-0b00a8b51f7c",
                 "name": "SUP_OFF 9 (inactive)",
                 "rule_type": "supplier",
                 "priority": 50,
@@ -77,11 +77,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-12T23:45:01+06:00"
+                "updated_at": "2026-12-13T00:28:55+06:00"
             },
             {
                 "id": 4,
-                "uuid": "0003fb3b-9315-40cb-965f-8fd8abcfbbcf",
+                "uuid": "20e15f43-1278-472a-8b12-11491958cb92",
                 "name": "POS AE 7",
                 "rule_type": "supplier",
                 "priority": 20,
@@ -110,11 +110,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-12T23:45:01+06:00"
+                "updated_at": "2026-12-13T00:28:55+06:00"
             },
             {
                 "id": 5,
-                "uuid": "90071b5d-bf50-4c30-97ca-887d3b2758b5",
+                "uuid": "e0d1b78c-0a89-4837-84e4-f299acc240b9",
                 "name": "Global agent 1",
                 "rule_type": "agent",
                 "priority": 10,
@@ -137,11 +137,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-12T23:45:01+06:00"
+                "updated_at": "2026-12-13T00:28:55+06:00"
             },
             {
                 "id": 6,
-                "uuid": "406fd3b3-7074-4948-9c49-f0825b69933d",
+                "uuid": "0082087b-9aaf-49b9-bba5-2f6525187cf2",
                 "name": "Gold 3",
                 "rule_type": "agent",
                 "priority": 10,
@@ -166,11 +166,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-12T23:45:01+06:00"
+                "updated_at": "2026-12-13T00:28:55+06:00"
             },
             {
                 "id": 7,
-                "uuid": "ccb2e781-f2ec-411c-a30a-855c7cfca927",
+                "uuid": "a072df9c-30e1-4646-b4f0-96859c8fed7a",
                 "name": "Silver EK 2 (higher priority)",
                 "rule_type": "agent",
                 "priority": 20,
@@ -203,11 +203,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-12T23:45:01+06:00"
+                "updated_at": "2026-12-13T00:28:55+06:00"
             },
             {
                 "id": 8,
-                "uuid": "11b764dc-2fc1-4ac3-bb34-f2714198567f",
+                "uuid": "67f000d2-0b43-4880-ad9a-d02b2f17e905",
                 "name": "Gold QR 4",
                 "rule_type": "agent",
                 "priority": 15,
@@ -240,11 +240,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-12T23:45:01+06:00"
+                "updated_at": "2026-12-13T00:28:55+06:00"
             },
             {
                 "id": 9,
-                "uuid": "b4e8e3f0-1747-45fd-81b4-ea6823ffe96b",
+                "uuid": "c99a45af-c228-4da6-845d-503926db8983",
                 "name": "Gold QR 4.5 (newer)",
                 "rule_type": "agent",
                 "priority": 15,
@@ -277,11 +277,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-12T23:45:01+06:00"
+                "updated_at": "2026-12-13T00:28:55+06:00"
             },
             {
                 "id": 10,
-                "uuid": "8c97a30e-61bd-4f5e-8839-4fae6a2f72a4",
+                "uuid": "66b934c9-94ca-4af0-ad67-29fe1f1ab4e9",
                 "name": "Old FMG 8",
                 "rule_type": "agent",
                 "priority": 40,
@@ -304,7 +304,7 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-12T23:45:01+06:00"
+                "updated_at": "2026-12-13T00:28:55+06:00"
             }
         ],
         "fmgs": {
@@ -324,7 +324,7 @@
                 "name": "Old",
                 "default_markup_percent": 5.0,
                 "valid_from": null,
-                "valid_to": "2026-12-09"
+                "valid_to": "2026-12-10"
             }
         },
         "agency_fmgs": {
@@ -345,15 +345,23 @@
         "suppliers": {
             "1": {
                 "pos_country": "BD",
-                "is_active": true
+                "is_active": true,
+                "vendor_charge": 0.0
             },
             "2": {
                 "pos_country": "AE",
-                "is_active": false
+                "is_active": false,
+                "vendor_charge": 0.0
             },
             "3": {
                 "pos_country": "AE",
-                "is_active": true
+                "is_active": true,
+                "vendor_charge": 0.0
+            },
+            "4": {
+                "pos_country": "BD",
+                "is_active": true,
+                "vendor_charge": 250.0
             }
         },
         "ait": {
@@ -482,6 +490,7 @@
                             "agent_commission": 100.0,
                             "agent_markup": 0.0,
                             "total_ait": 33.0,
+                            "vendor_charge": 0.0,
                             "ota_profit": 400.0,
                             "agent_net_fare": 11933.0
                         }
@@ -492,6 +501,7 @@
                     "agent_commission": 100.0,
                     "agent_markup": 0.0,
                     "total_ait": 33.0,
+                    "vendor_charge": 0.0,
                     "matched_rule_ids": [
                         1,
                         5
@@ -627,6 +637,7 @@
                             "agent_commission": 100.0,
                             "agent_markup": 0.0,
                             "total_ait": 33.0,
+                            "vendor_charge": 0.0,
                             "ota_profit": 500.0,
                             "agent_net_fare": 11933.0
                         }
@@ -637,6 +648,7 @@
                     "agent_commission": 100.0,
                     "agent_markup": 0.0,
                     "total_ait": 33.0,
+                    "vendor_charge": 0.0,
                     "matched_rule_ids": [
                         2,
                         5
@@ -772,6 +784,7 @@
                             "agent_commission": 100.0,
                             "agent_markup": 0.0,
                             "total_ait": 33.0,
+                            "vendor_charge": 0.0,
                             "ota_profit": 600.0,
                             "agent_net_fare": 11933.0
                         }
@@ -782,6 +795,7 @@
                     "agent_commission": 100.0,
                     "agent_markup": 0.0,
                     "total_ait": 33.0,
+                    "vendor_charge": 0.0,
                     "matched_rule_ids": [
                         4,
                         5
@@ -917,6 +931,7 @@
                             "agent_commission": 100.0,
                             "agent_markup": 0.0,
                             "total_ait": 33.0,
+                            "vendor_charge": 0.0,
                             "ota_profit": 600.0,
                             "agent_net_fare": 11933.0
                         }
@@ -927,6 +942,7 @@
                     "agent_commission": 100.0,
                     "agent_markup": 0.0,
                     "total_ait": 33.0,
+                    "vendor_charge": 0.0,
                     "matched_rule_ids": [
                         4,
                         5
@@ -953,6 +969,313 @@
                     },
                     "pos_country": "AE",
                     "currency": "BDT",
+                    "margin_alert": false,
+                    "margin_guard": "block",
+                    "bookable": true
+                }
+            }
+        },
+        {
+            "name": "Vendor charge: BDT 250 once per booking",
+            "fare": {
+                "adult": {
+                    "count": 2,
+                    "base_fare": 10000.0,
+                    "tax_fare": 2000.0
+                },
+                "child": {
+                    "count": 0,
+                    "base_fare": 0,
+                    "tax_fare": 0
+                },
+                "infant": {
+                    "count": 0,
+                    "base_fare": 0,
+                    "tax_fare": 0
+                },
+                "taxes": {
+                    "BD": 500,
+                    "UT": 300,
+                    "E5": 200,
+                    "YQ": 1000
+                },
+                "segments": 1
+            },
+            "search": {
+                "plating_carrier": "XY",
+                "journey_type": "oneway",
+                "segments_data": [
+                    {
+                        "marketing_carrier": "XY",
+                        "rbd": "Y",
+                        "cabin_class": "Economy",
+                        "origin_airport": "DAC",
+                        "destination_airport": "DXB",
+                        "origin_country": "BD",
+                        "destination_country": "AE"
+                    }
+                ],
+                "supplier_id": 4
+            },
+            "expected": {
+                "success": true,
+                "data": {
+                    "total_gross": 24000.0,
+                    "supplier_net": 23250.0,
+                    "trace": [
+                        {
+                            "layer": "supplier",
+                            "status": "matched",
+                            "rule_name": "Global 5",
+                            "direction": "outbound",
+                            "total_commission": 1000.0,
+                            "pax_details": [
+                                {
+                                    "pax_type": "adult",
+                                    "count": 2,
+                                    "direction": "outbound",
+                                    "base_commission": 500.0,
+                                    "base_rate": 5.0,
+                                    "base_type": "percentage",
+                                    "additional_commission": 0.0,
+                                    "tax_commission": 0.0,
+                                    "segment_commission": 0.0,
+                                    "total_pax_commission": 1000.0,
+                                    "markup": 0.0,
+                                    "total_pax_markup": 0.0
+                                }
+                            ]
+                        },
+                        {
+                            "layer": "agent_commission",
+                            "status": "matched",
+                            "rule_name": "Global agent 1",
+                            "direction": "outbound",
+                            "total_commission": 200.0,
+                            "total_ait": 66.0,
+                            "pax_details": [
+                                {
+                                    "pax_type": "adult",
+                                    "count": 2,
+                                    "direction": "outbound",
+                                    "base_commission": 100.0,
+                                    "base_rate": 1.0,
+                                    "base_type": "percentage",
+                                    "additional_commission": 0.0,
+                                    "tax_commission": 0.0,
+                                    "segment_commission": 0.0,
+                                    "total_pax_commission": 200.0,
+                                    "markup": 0.0,
+                                    "total_pax_markup": 0.0
+                                }
+                            ]
+                        },
+                        {
+                            "layer": "vendor_charge",
+                            "status": "applied",
+                            "message": "Supplier vendor charge, once per booking.",
+                            "vendor_charge": 250.0
+                        },
+                        {
+                            "layer": "summary",
+                            "total_gross": 24000.0,
+                            "supplier_commission": 1000.0,
+                            "supplier_net": 23250.0,
+                            "agent_commission": 200.0,
+                            "agent_markup": 0.0,
+                            "total_ait": 66.0,
+                            "vendor_charge": 250.0,
+                            "ota_profit": 800.0,
+                            "agent_net_fare": 24116.0
+                        }
+                    ],
+                    "net_fare": 24116.0,
+                    "ota_profit": 800.0,
+                    "supplier_commission": 1000.0,
+                    "agent_commission": 200.0,
+                    "agent_markup": 0.0,
+                    "total_ait": 66.0,
+                    "vendor_charge": 250.0,
+                    "matched_rule_ids": [
+                        1,
+                        5
+                    ],
+                    "pax_totals": {
+                        "adult": {
+                            "count": 2,
+                            "base_fare": 10000.0,
+                            "tax_fare": 2000.0,
+                            "gross_fare": 12000.0
+                        },
+                        "child": {
+                            "count": 0,
+                            "base_fare": 0.0,
+                            "tax_fare": 0.0,
+                            "gross_fare": 0.0
+                        },
+                        "infant": {
+                            "count": 0,
+                            "base_fare": 0.0,
+                            "tax_fare": 0.0,
+                            "gross_fare": 0.0
+                        }
+                    },
+                    "pos_country": "BD",
+                    "currency": "BDT",
+                    "margin_alert": false,
+                    "margin_guard": "block",
+                    "bookable": true
+                }
+            }
+        },
+        {
+            "name": "Vendor charge: converted to a USD fare",
+            "fare": {
+                "adult": {
+                    "count": 1,
+                    "base_fare": 100.0,
+                    "tax_fare": 20.0
+                },
+                "child": {
+                    "count": 0,
+                    "base_fare": 0,
+                    "tax_fare": 0
+                },
+                "infant": {
+                    "count": 0,
+                    "base_fare": 0,
+                    "tax_fare": 0
+                },
+                "taxes": {
+                    "BD": 500,
+                    "UT": 300,
+                    "E5": 200,
+                    "YQ": 1000
+                },
+                "segments": 1,
+                "currency": "USD"
+            },
+            "search": {
+                "plating_carrier": "XY",
+                "journey_type": "oneway",
+                "segments_data": [
+                    {
+                        "marketing_carrier": "XY",
+                        "rbd": "Y",
+                        "cabin_class": "Economy",
+                        "origin_airport": "DAC",
+                        "destination_airport": "DXB",
+                        "origin_country": "BD",
+                        "destination_country": "AE"
+                    }
+                ],
+                "supplier_id": 4
+            },
+            "expected": {
+                "success": true,
+                "data": {
+                    "total_gross": 120.0,
+                    "supplier_net": 117.08,
+                    "trace": [
+                        {
+                            "layer": "supplier",
+                            "status": "matched",
+                            "rule_name": "Global 5",
+                            "direction": "outbound",
+                            "total_commission": 5.0,
+                            "pax_details": [
+                                {
+                                    "pax_type": "adult",
+                                    "count": 1,
+                                    "direction": "outbound",
+                                    "base_commission": 5.0,
+                                    "base_rate": 5.0,
+                                    "base_type": "percentage",
+                                    "additional_commission": 0.0,
+                                    "tax_commission": 0.0,
+                                    "segment_commission": 0.0,
+                                    "total_pax_commission": 5.0,
+                                    "markup": 0.0,
+                                    "total_pax_markup": 0.0
+                                }
+                            ]
+                        },
+                        {
+                            "layer": "agent_commission",
+                            "status": "matched",
+                            "rule_name": "Global agent 1",
+                            "direction": "outbound",
+                            "total_commission": 1.0,
+                            "total_ait": 0.0,
+                            "pax_details": [
+                                {
+                                    "pax_type": "adult",
+                                    "count": 1,
+                                    "direction": "outbound",
+                                    "base_commission": 1.0,
+                                    "base_rate": 1.0,
+                                    "base_type": "percentage",
+                                    "additional_commission": 0.0,
+                                    "tax_commission": 0.0,
+                                    "segment_commission": 0.0,
+                                    "total_pax_commission": 1.0,
+                                    "markup": 0.0,
+                                    "total_pax_markup": 0.0
+                                }
+                            ]
+                        },
+                        {
+                            "layer": "vendor_charge",
+                            "status": "applied",
+                            "message": "Supplier vendor charge, once per booking.",
+                            "vendor_charge": 2.08
+                        },
+                        {
+                            "layer": "summary",
+                            "total_gross": 120.0,
+                            "supplier_commission": 5.0,
+                            "supplier_net": 117.08,
+                            "agent_commission": 1.0,
+                            "agent_markup": 0.0,
+                            "total_ait": 0.0,
+                            "vendor_charge": 2.08,
+                            "ota_profit": 4.0,
+                            "agent_net_fare": 121.08
+                        }
+                    ],
+                    "net_fare": 121.08,
+                    "ota_profit": 4.0,
+                    "supplier_commission": 5.0,
+                    "agent_commission": 1.0,
+                    "agent_markup": 0.0,
+                    "total_ait": 0.0,
+                    "vendor_charge": 2.08,
+                    "matched_rule_ids": [
+                        1,
+                        5
+                    ],
+                    "pax_totals": {
+                        "adult": {
+                            "count": 1,
+                            "base_fare": 100.0,
+                            "tax_fare": 20.0,
+                            "gross_fare": 120.0
+                        },
+                        "child": {
+                            "count": 0,
+                            "base_fare": 0.0,
+                            "tax_fare": 0.0,
+                            "gross_fare": 0.0
+                        },
+                        "infant": {
+                            "count": 0,
+                            "base_fare": 0.0,
+                            "tax_fare": 0.0,
+                            "gross_fare": 0.0
+                        }
+                    },
+                    "pos_country": "BD",
+                    "currency": "USD",
                     "margin_alert": false,
                     "margin_guard": "block",
                     "bookable": true
@@ -1062,6 +1385,7 @@
                             "agent_commission": 100.0,
                             "agent_markup": 0.0,
                             "total_ait": 33.0,
+                            "vendor_charge": 0.0,
                             "ota_profit": 500.0,
                             "agent_net_fare": 11933.0
                         }
@@ -1072,6 +1396,7 @@
                     "agent_commission": 100.0,
                     "agent_markup": 0.0,
                     "total_ait": 33.0,
+                    "vendor_charge": 0.0,
                     "matched_rule_ids": [
                         2,
                         5
@@ -1207,6 +1532,7 @@
                             "agent_commission": 200.0,
                             "agent_markup": 0.0,
                             "total_ait": 33.0,
+                            "vendor_charge": 0.0,
                             "ota_profit": 300.0,
                             "agent_net_fare": 11833.0
                         }
@@ -1217,6 +1543,7 @@
                     "agent_commission": 200.0,
                     "agent_markup": 0.0,
                     "total_ait": 33.0,
+                    "vendor_charge": 0.0,
                     "matched_rule_ids": [
                         1,
                         7
@@ -1352,6 +1679,7 @@
                             "agent_commission": 450.0,
                             "agent_markup": 0.0,
                             "total_ait": 33.0,
+                            "vendor_charge": 0.0,
                             "ota_profit": 50.0,
                             "agent_net_fare": 11583.0
                         }
@@ -1362,6 +1690,7 @@
                     "agent_commission": 450.0,
                     "agent_markup": 0.0,
                     "total_ait": 33.0,
+                    "vendor_charge": 0.0,
                     "matched_rule_ids": [
                         1,
                         9
@@ -1497,6 +1826,7 @@
                             "agent_commission": 300.0,
                             "agent_markup": 0.0,
                             "total_ait": 33.0,
+                            "vendor_charge": 0.0,
                             "ota_profit": 200.0,
                             "agent_net_fare": 11733.0
                         }
@@ -1507,6 +1837,7 @@
                     "agent_commission": 300.0,
                     "agent_markup": 0.0,
                     "total_ait": 33.0,
+                    "vendor_charge": 0.0,
                     "matched_rule_ids": [
                         1,
                         6
@@ -1642,6 +1973,7 @@
                             "agent_commission": 200.0,
                             "agent_markup": 0.0,
                             "total_ait": 33.0,
+                            "vendor_charge": 0.0,
                             "ota_profit": 300.0,
                             "agent_net_fare": 11833.0
                         }
@@ -1652,6 +1984,7 @@
                     "agent_commission": 200.0,
                     "agent_markup": 0.0,
                     "total_ait": 33.0,
+                    "vendor_charge": 0.0,
                     "matched_rule_ids": [
                         1,
                         7
@@ -1787,6 +2120,7 @@
                             "agent_commission": 300.0,
                             "agent_markup": 0.0,
                             "total_ait": 33.0,
+                            "vendor_charge": 0.0,
                             "ota_profit": 200.0,
                             "agent_net_fare": 11733.0
                         }
@@ -1797,6 +2131,7 @@
                     "agent_commission": 300.0,
                     "agent_markup": 0.0,
                     "total_ait": 33.0,
+                    "vendor_charge": 0.0,
                     "matched_rule_ids": [
                         1,
                         6
@@ -1932,6 +2267,7 @@
                             "agent_commission": 100.0,
                             "agent_markup": 0.0,
                             "total_ait": 33.0,
+                            "vendor_charge": 0.0,
                             "ota_profit": 400.0,
                             "agent_net_fare": 11933.0
                         }
@@ -1942,6 +2278,7 @@
                     "agent_commission": 100.0,
                     "agent_markup": 0.0,
                     "total_ait": 33.0,
+                    "vendor_charge": 0.0,
                     "matched_rule_ids": [
                         1,
                         5
@@ -2077,6 +2414,7 @@
                             "agent_commission": 100.0,
                             "agent_markup": 0.0,
                             "total_ait": 33.0,
+                            "vendor_charge": 0.0,
                             "ota_profit": 400.0,
                             "agent_net_fare": 11933.0
                         }
@@ -2087,6 +2425,7 @@
                     "agent_commission": 100.0,
                     "agent_markup": 0.0,
                     "total_ait": 33.0,
+                    "vendor_charge": 0.0,
                     "matched_rule_ids": [
                         1,
                         5
@@ -2224,6 +2563,7 @@
                             "agent_commission": 450.0,
                             "agent_markup": 0.0,
                             "total_ait": 33.0,
+                            "vendor_charge": 0.0,
                             "ota_profit": 50.0,
                             "agent_net_fare": 11583.0
                         }
@@ -2234,6 +2574,7 @@
                     "agent_commission": 450.0,
                     "agent_markup": 0.0,
                     "total_ait": 33.0,
+                    "vendor_charge": 0.0,
                     "matched_rule_ids": [
                         1,
                         9
@@ -2372,6 +2713,7 @@
                             "agent_commission": 0,
                             "agent_markup": 360.0,
                             "total_ait": 33.0,
+                            "vendor_charge": 0.0,
                             "ota_profit": 860.0,
                             "agent_net_fare": 12393.0
                         }
@@ -2382,6 +2724,7 @@
                     "agent_commission": 0,
                     "agent_markup": 360.0,
                     "total_ait": 33.0,
+                    "vendor_charge": 0.0,
                     "matched_rule_ids": [
                         1
                     ],
@@ -2519,6 +2862,7 @@
                             "agent_commission": 0,
                             "agent_markup": 240.0,
                             "total_ait": 33.0,
+                            "vendor_charge": 0.0,
                             "ota_profit": 740.0,
                             "agent_net_fare": 12273.0
                         }
@@ -2529,6 +2873,7 @@
                     "agent_commission": 0,
                     "agent_markup": 240.0,
                     "total_ait": 33.0,
+                    "vendor_charge": 0.0,
                     "matched_rule_ids": [
                         1
                     ],
@@ -2666,6 +3011,7 @@
                             "agent_commission": 0,
                             "agent_markup": 180.0,
                             "total_ait": 33.0,
+                            "vendor_charge": 0.0,
                             "ota_profit": 680.0,
                             "agent_net_fare": 12213.0
                         }
@@ -2676,6 +3022,7 @@
                     "agent_commission": 0,
                     "agent_markup": 180.0,
                     "total_ait": 33.0,
+                    "vendor_charge": 0.0,
                     "matched_rule_ids": [
                         1
                     ],
@@ -2806,6 +3153,7 @@
                             "agent_commission": 0,
                             "agent_markup": 0,
                             "total_ait": 33.0,
+                            "vendor_charge": 0.0,
                             "ota_profit": 500.0,
                             "agent_net_fare": 12033.0
                         }
@@ -2816,6 +3164,7 @@
                     "agent_commission": 0,
                     "agent_markup": 0,
                     "total_ait": 33.0,
+                    "vendor_charge": 0.0,
                     "matched_rule_ids": [
                         1
                     ],

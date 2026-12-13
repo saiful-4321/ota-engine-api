@@ -20,7 +20,7 @@ import datetime
 import inspect
 import json
 from decimal import ROUND_DOWN, Decimal
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.helpers.common import write_log
 from app.helpers.finance import booking as money
@@ -32,7 +32,7 @@ from app.helpers.finance.wallets import WalletError
 from app.helpers.flight import outcomes
 from app.helpers.flight.access import Caller, authorize, require_agency
 from app.helpers.flight.logger import (
-    get_booking_snapshot, log_booking, log_refund, log_reissue, log_ticket, log_ticket_status_change,
+    extract_price_info, get_booking_snapshot, log_booking, log_refund, log_reissue, log_ticket, log_ticket_status_change,
     sync_coupon_statuses, ticket_fares,
     to_bdt,
 )
@@ -48,6 +48,11 @@ try:
 except ImportError:          # pragma: no cover - depends on deployment order
     money_residuals = None
 from app.helpers.flight.registry import resolve_request_service, resolve_supplier, resolve_booking_supplier
+from app.helpers.pricing.service import (
+    CHARGED_GROSS, CHARGED_NET, MODE_LIVE, MODE_OFF, agent_charge_bdt, charged_net, price_booking, price_quote,
+    pricing_mode,
+)
+from app.helpers.pricing.flight_fare import booking_pax
 from app.utils.flight.errors import ExchangeInProgressError, OperationNotSupportedError, PartialExchangeError, PriceChangedError
 from app.models.flight_schemas import (
     BaggageAllowanceRequest, CancelItineraryRequest, ExchangeQuoteRequest, ExchangeTicketRequest,
@@ -105,16 +110,33 @@ def _client_total(price_info: Dict[str, Any]) -> Optional[float]:
 
 # ── Pricing ──────────────────────────────────────────────────────────────────
 
+def _supplier_id(svc: Any) -> Optional[int]:
+    return getattr(getattr(svc, "config", None), "supplier_id", None)
+
+
+def _fare_totals(price_info: Dict[str, Any]) -> Dict[str, Any]:
+    """total, base, tax, tax_breakdown and currency of a price (client's or the supplier's booked one)."""
+    return {**extract_price_info(price_info), "currency": str(price_info.get("currency") or "BDT").upper()}
+
+
 def price_flight(request: FlightPricingRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
-    require_agency(caller)
+    agency_id = require_agency(caller)
     svc = resolve_request_service(request, query_supplier)
     formatted = format_pricing_response(svc.integration_provider, svc.price_flight(request))
     if isinstance(formatted, dict):
         formatted["supplier_code"] = svc.supplier_code
+        quoted = formatted.get("pricing")
+        if pricing_mode() == MODE_LIVE and isinstance(quoted, dict):
+            # Live pricing: the agency's net fare at the fresh supplier price
+            formatted["agent_pricing"] = price_quote(request.flight_segments, _fare_totals(quoted),
+                                                     booking_pax(request.passengers), _supplier_id(svc), agency_id)
     return formatted
 
 
 # ── Booking ──────────────────────────────────────────────────────────────────
+
+_PRICING_HINTS = ("fareBreakdown", "validatingCarrier", "fareType", "fare_type")
+
 
 def _verified_booking_price(svc: Any, request: FlightBookingRequest, response: Dict[str, Any]):
     """
@@ -147,6 +169,8 @@ def _verified_booking_price(svc: Any, request: FlightBookingRequest, response: D
         "tax_amount": booked.get("tax_amount") or 0,
         "currency":   currency,
         "trip_type":  request.price_info.get("trip_type") or request.price_info.get("tripType"),
+        # Descriptive only, for pricing: the breakdown is used only if it adds up to the supplier's total
+        **{k: request.price_info[k] for k in _PRICING_HINTS if request.price_info.get(k) is not None},
     }})
     return price_check, log_request
 
@@ -173,20 +197,62 @@ def _refuse_unbookable_ndc(svc: Any, request: FlightBookingRequest) -> None:
         raise OperationNotSupportedError("Sabre NDC fares can be searched but not booked yet. Choose a GDS fare.")
 
 
+def _price_booked_fare(svc: Any, request: FlightBookingRequest, agency_id: int) -> Optional[Dict[str, Any]]:
+    """
+    The booking's pricing at the supplier's booked fare, to record on the booking. The PNR exists by now,
+    so a pricing failure is logged and the booking is recorded without it (and charged the supplier fare).
+    """
+    if pricing_mode() == MODE_OFF:
+        return None
+    try:
+        return price_booking(request, _fare_totals(request.price_info), _supplier_id(svc), agency_id)
+    except Exception as exc:
+        write_log(f"[Book] Booking not priced, recorded at the supplier fare: {exc}",
+                  source="flight.operations.book", type="error")
+        return None
+
+
+def _booking_hold(svc: Any, request: FlightBookingRequest, agency_id: int, live: bool) -> Tuple[Any, str]:
+    """
+    The amount to hold on the agency's wallet before the PNR is made: the client's fare, or with
+    live pricing the agency's net fare. A fare the margin guard blocks raises PricingRefused here.
+    """
+    fare = _client_total(request.price_info)
+    currency = str(request.price_info.get("currency") or "BDT")
+    if not live or not fare or fare <= 0:
+        return fare, currency
+    priced = price_booking(request, _fare_totals(request.price_info), _supplier_id(svc), agency_id)
+    return priced["amounts"]["net_fare"], priced["currency"]
+
+
+def _issue_charge(snapshot: Optional[Dict[str, Any]], amount: Any, currency: str) -> Tuple[Any, str]:
+    """
+    What the agency pays at issue. A booking charged net pays its net fare in BDT (commission,
+    markup and AIT locked at booking); any other booking pays the supplier's fare as quoted.
+    """
+    booked_pricing = (snapshot or {}).get("pricing")
+    if not charged_net(booked_pricing):
+        return amount, currency
+    return agent_charge_bdt(booked_pricing, to_bdt(amount, currency)), "BDT"
+
+
 def book(request: FlightBookingRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
     """
     Creates the PNR and records it as a booking of the caller's agency, made by the acting user.
     The fare is held on the agency's wallet(s) first: an agency never gets a PNR it can't pay for.
+    Live pricing: the agency's net fare is held, and a fare the margin guard blocks is refused here.
     """
     agency_id = require_agency(caller)
     svc = resolve_request_service(request, query_supplier)
     ctx = Context.from_caller(caller)
     _refuse_unbookable_ndc(svc, request)
 
-    fare = _client_total(request.price_info)
+    live = pricing_mode() == MODE_LIVE
+    hold_amount, hold_currency = _booking_hold(svc, request, agency_id, live)
+
     reservation = None
-    if fare and fare > 0:
-        reservation = money.reserve(agency_id, fare, str(request.price_info.get("currency") or "BDT"),
+    if hold_amount and hold_amount > 0:
+        reservation = money.reserve(agency_id, hold_amount, hold_currency,
                                     len(request.passengers), local_now() + datetime.timedelta(hours=1), ctx)
     try:
         response = svc.create_pnr(request)
@@ -197,8 +263,10 @@ def book(request: FlightBookingRequest, query_supplier: Optional[str], caller: C
     formatted = format_pnr_response(svc.integration_provider, response)
 
     price_check, log_request = _verified_booking_price(svc, request, response)
+    priced = _price_booked_fare(svc, log_request, agency_id)
+    charged = CHARGED_NET if (live and priced) else CHARGED_GROSS
     record_saved = log_booking(request=log_request, response=response, supplier_code=svc.supplier_code,
-                               user_id=caller.user_id, agency_id=agency_id)
+                               user_id=caller.user_id, agency_id=agency_id, priced=priced, charged=charged)
     if not record_saved:
         write_log(f"[Book] BOOKING NOT RECORDED in DB for supplier {svc.supplier_code}: {formatted}",
                   source="flight.operations.book", type="error")
@@ -402,6 +470,7 @@ def issue_ticket(request: TicketingRequest, query_supplier: Optional[str], calle
         charge_amount, charge_currency = request.confirmed_total, request.confirmed_currency or quote["currency"]
     else:
         charge_amount, charge_currency = quote["amount"], quote["currency"]
+    charge_amount, charge_currency = _issue_charge(snapshot, charge_amount, charge_currency)
     pay_later = None
     try:
         if request.pay_later:

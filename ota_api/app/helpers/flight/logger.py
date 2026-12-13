@@ -26,6 +26,7 @@ from app.models.otadb.AtBookingStatusHistory import AtBookingStatusHistory
 from app.models.otadb.AtAuditEvent import AtAuditEvent
 from app.helpers.common import get_ota_db_session, write_log
 from app.utils.currency import convert_to_bdt, normalize_rate, DEFAULT_CURRENCY
+from app.helpers.pricing.service import CHARGED_GROSS, booking_record, charged_net
 from app.utils.flight import departures, exchange_segments
 
 
@@ -86,7 +87,7 @@ def _parse_duration(dur_val: Any) -> Optional[int]:
 # Helper: Extract amounts from price_info (handles all key variants)
 # ═══════════════════════════════════════════════════════════════════════════
 
-def _extract_price_info(pi: Dict[str, Any]) -> Dict[str, Any]:
+def extract_price_info(pi: Dict[str, Any]) -> Dict[str, Any]:
     """
     Extracts and normalises all pricing fields from the price_info dict.
 
@@ -517,6 +518,56 @@ def log_search_request(
 
 
 # ═══════════════════════════════════════════════════════════════════════════
+# Helper: pricing on a booking (amounts come from pricing/service.py)
+# ═══════════════════════════════════════════════════════════════════════════
+
+# Pricing component → (component_type, scope, direction, source, description)
+_PRICING_COMPONENTS = {
+    "supplier_commission": ("commission", "internal", "credit", "AIRLINE", "Supplier commission"),
+    "agent_commission":    ("commission", "customer", "credit", "OTA", "Agent commission"),
+    "agent_markup":        ("markup", "customer", "debit", "OTA", "Markup"),
+    "total_ait":           ("tax", "customer", "debit", "GOVERNMENT", "AIT"),
+    "vendor_charge":       ("fee", "supplier", "debit", "SUPPLIER", "Vendor charge (per booking)"),
+}
+
+
+def _booking_earnings(pricing: Optional[Dict[str, Any]]) -> Dict[str, Decimal]:
+    """The booking's priced amounts in BDT; all zero when the booking was not priced."""
+    amounts = (pricing or {}).get("amounts_bdt") or {}
+    keys = ("net_fare", "supplier_commission", "agent_commission", "agent_markup", "total_ait", "vendor_charge",
+            "ota_profit")
+    return {key: Decimal(str(amounts.get(key) or 0)) for key in keys}
+
+
+def _pricing_components(snapshot_id: int, pricing: Dict[str, Any], supplier_id: Optional[int]) -> List[AtPricingComponent]:
+    components = []
+    rate = Decimal(pricing["rate_to_bdt"])
+    for key, (ctype, scope, direction, source, description) in _PRICING_COMPONENTS.items():
+        amount = Decimal(str(pricing["amounts_bdt"].get(key) or 0))
+        if amount <= 0:
+            continue
+        components.append(AtPricingComponent(
+            pricing_snapshot_id = snapshot_id,
+            component_type      = ctype,
+            code                = "AIT" if key == "total_ait" else None,
+            scope               = scope,
+            direction           = direction,
+            source              = source,
+            amount              = amount,
+            original_amount     = Decimal(str(pricing["amounts"].get(key) or 0)),
+            original_currency   = pricing["currency"],
+            exchange_rate       = rate,
+            converted_amount    = amount,
+            converted_currency  = DEFAULT_CURRENCY,
+            currency_code       = DEFAULT_CURRENCY,
+            description         = description,
+            is_refundable       = False,
+            supplier_id         = supplier_id if key in ("supplier_commission", "vendor_charge") else None,
+        ))
+    return components
+
+
+# ═══════════════════════════════════════════════════════════════════════════
 # 2. LOG BOOKING (PNR CREATION)
 # ═══════════════════════════════════════════════════════════════════════════
 
@@ -526,11 +577,15 @@ def log_booking(
     supplier_code: str,
     user_id: Optional[str] = None,
     agency_id: Optional[int] = None,
+    priced: Optional[Dict[str, Any]] = None,
+    charged: str = CHARGED_GROSS,
 ) -> bool:
     """
     Logs a successful booking (PNR creation) to the database. Returns True when saved.
     Creates: Booking → Journeys → Segments → Passengers → PricingSnapshot → Components → AuditEvent
     `user_id` is the acting user (also created_by), `agency_id` the agency the booking belongs to.
+    `priced` is the booking's pricing (pricing/service.price_booking), `charged` how the agency pays:
+    "net" (live pricing) or "gross" (the supplier fare).
     """
     db = next(get_ota_db_session())
     try:
@@ -571,7 +626,7 @@ def log_booking(
         search_currency = (pi.get("currency") or "BDT").upper()
         conversion_rate = _get_conversion_rate(db, search_currency)
 
-        prices = _extract_price_info(pi)
+        prices = extract_price_info(pi)
 
         # Enrich pricing breakdown from Travelport raw response if tax is 0 or base equals total
         tp_reservation = response.get("ReservationResponse", {}).get("Reservation", {})
@@ -600,21 +655,16 @@ def log_booking(
         base_fare       = convert_to_bdt(prices["base"],        search_currency, conversion_rate)
         tax_amount      = convert_to_bdt(prices["tax"],         search_currency, conversion_rate)
         
-        # MOCK overrides for commission, discount, and service fee (per user request)
-        from app.helpers.flight.commission import calculate_mock_commission
-        mock_comm = calculate_mock_commission(base_fare)
-        commission_amt  = mock_comm["total"]
-        service_fee     = base_fare * Decimal("0.015")  # 1.5% mock service fee
-        discount_amount = base_fare * Decimal("0.02")   # 2% mock discount
-        
-        # Recalculate total with mocks applied
-        total_amount    = base_fare + tax_amount + service_fee - discount_amount
-
-        write_log(
-            f"[log_booking] MOCK applied. Amounts → total: {total_amount} BDT, base: {base_fare} BDT "
-            f"(from {search_currency} raw: {prices['total']} @ {conversion_rate})",
-            source="flight.logger.log_booking", type="info"
-        )
+        # Pricing: what the agency pays and what we earn (pricing/service.py). Our service fees are
+        # charged at issue (finance/fees.py), not here.
+        pricing = None
+        if priced:
+            pricing = booking_record(priced, charged, _get_conversion_rate(db, priced["currency"]))
+        supplier_fare = base_fare + tax_amount
+        earned = _booking_earnings(pricing)
+        service_fee = discount_amount = Decimal("0")
+        total_amount = earned["net_fare"] if charged_net(pricing) else supplier_fare
+        commission_amt = earned["agent_commission"]
 
         # ── 4. Determine journey type & Extract fields ────────────────────────────────────
         trip_type_raw = pi.get("trip_type") or pi.get("tripType") or None
@@ -716,8 +766,8 @@ def log_booking(
         db.flush()
 
         # ── 8. Create Pricing Snapshot & Components ──────────────────────
-        customer_total = total_amount  # base + tax + service_fee - discount
-        supplier_total = base_fare + tax_amount
+        customer_total = total_amount   # what the agency pays
+        supplier_total = supplier_fare - earned["supplier_commission"] + earned["vendor_charge"]
 
         snapshot = AtPricingSnapshot(
             booking_id      = booking.id,
@@ -733,8 +783,9 @@ def log_booking(
             conversion_rate = conversion_rate,
             supplier_total  = supplier_total,
             customer_total  = customer_total,
-            commission_total = commission_amt,
+            commission_total = earned["ota_profit"],
             tax_total        = tax_amount,
+            pricing_metadata = {"pricing": pricing} if pricing else None,
         )
         db.add(snapshot)
         db.flush()
@@ -833,29 +884,8 @@ def log_booking(
                 currency_code       = DEFAULT_CURRENCY,
                 is_refundable       = False,
             ))
-        if mock_comm["total"] > 0:
-            for comm_item in mock_comm["breakdown"]:
-                if comm_item["amount"] > 0:
-                    components.append(AtPricingComponent(
-                        pricing_snapshot_id = snapshot.id,
-                        component_type      = 'commission',
-                        code                = comm_item["code"],
-                        scope               = 'internal',
-                        direction           = 'credit',
-                        source              = 'AIRLINE',
-                        amount              = comm_item["amount"],
-                        original_amount     = comm_item["amount"],
-                        original_currency   = DEFAULT_CURRENCY,
-                        exchange_rate       = Decimal("1.000000"),
-                        converted_amount    = comm_item["amount"],
-                        converted_currency  = DEFAULT_CURRENCY,
-                        currency_code       = DEFAULT_CURRENCY,
-                        percentage          = comm_item.get("percentage"),
-                        calculation_basis   = base_fare,
-                        description         = comm_item.get("description"),
-                        is_refundable       = False,
-                        supplier_id         = supplier_id,
-                    ))
+        if pricing:
+            components.extend(_pricing_components(snapshot.id, pricing, supplier_id))
 
         for comp in components:
             db.add(comp)
@@ -1461,6 +1491,15 @@ def _find_booking(db, pnr: str) -> Optional[AtBooking]:
     ).order_by(AtBooking.id.desc()).first()
 
 
+def _booking_pricing(db: Any, booking_id: int) -> Optional[Dict[str, Any]]:
+    """The pricing kept on the booking's snapshot (pricing/service.booking_record), if it was priced."""
+    snapshot = (db.query(AtPricingSnapshot)
+                .filter(AtPricingSnapshot.booking_id == booking_id, AtPricingSnapshot.operation == "booking")
+                .order_by(AtPricingSnapshot.id.desc()).first())
+    metadata = snapshot.pricing_metadata if snapshot else None
+    return metadata.get("pricing") if isinstance(metadata, dict) else None
+
+
 def get_booking_snapshot(pnr: str) -> Optional[Dict[str, Any]]:
     """
     Returns what post-booking actions need to know about a PNR from our own records:
@@ -1506,6 +1545,7 @@ def get_booking_snapshot(pnr: str) -> Optional[Dict[str, Any]]:
             "ticket_statuses": {t.ticket_number: str(t.status or "").upper() for t in tickets if t.ticket_number},
             "unflown_segments": unflown if segments else None,
             "pay_later_unpaid": _pay_later_unpaid(db, booking.id),
+            "pricing": _booking_pricing(db, booking.id),
         }
     except Exception as exc:
         write_log(exc, source="flight.logger.get_booking_snapshot", type="error")

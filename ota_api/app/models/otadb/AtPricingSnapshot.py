@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from sqlalchemy import Column, String, Integer, BigInteger, TIMESTAMP, ForeignKey, DECIMAL, Boolean, CHAR, NUMERIC
+from sqlalchemy import Column, String, Integer, BigInteger, TIMESTAMP, ForeignKey, DECIMAL, Boolean, CHAR, NUMERIC, JSON
 from sqlalchemy.orm import relationship, synonym
 from databases.database import OtaDbBase
 
@@ -45,6 +45,9 @@ class AtPricingSnapshot(OtaDbBase):
     customer_total          = Column(DECIMAL(18, 4), nullable=False, default=0.0000)   # Charged to customer
     commission_total        = Column(DECIMAL(18, 4), nullable=False, default=0.0000)   # OTA earnings
     tax_total               = Column(DECIMAL(18, 4), nullable=True, default=0.0000)
+    # {"pricing": ...}: the booking's priced fare, matched rules and how it is charged (pricing/service.py).
+    # `metadata` is a reserved name on SQLAlchemy models, hence the attribute name.
+    pricing_metadata        = Column("metadata", JSON, nullable=True)
     
     created_at              = Column(TIMESTAMP, nullable=False, default=datetime.utcnow)
 

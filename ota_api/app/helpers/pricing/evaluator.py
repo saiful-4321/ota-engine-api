@@ -61,10 +61,9 @@ class PricingEvaluator:
         supplier_id = search.get("supplier_id")
 
         # Point of sale from the supplier when the caller did not give one
-        if is_empty(search.get("pos_country")) and not is_empty(supplier_id):
-            pos = (self._supplier(supplier_id) or {}).get("pos_country")
-            if not is_empty(pos):
-                search["pos_country"] = pos
+        supplier = (self._supplier(supplier_id) or {}) if not is_empty(supplier_id) else {}
+        if is_empty(search.get("pos_country")) and not is_empty(supplier.get("pos_country")):
+            search["pos_country"] = supplier["pos_country"]
 
         # Fixed amounts in a rule are in the rule's currency; the fare may be in another one
         currency = coalesce(fare, "currency")
@@ -140,11 +139,22 @@ class PricingEvaluator:
             if total_ait > 0:
                 trace.append({"layer": "ait_statutory", "status": "applied", "message": "Statutory AIT applied.", "total_ait": total_ait})
 
+        # Vendor charge: the supplier's own fee (BDT, once per booking), passed on to the agency
+        vendor_charge = 0.0
+        if to_float(supplier.get("vendor_charge")) > 0:
+            charge_as_rule = {"currency": self.base_currency, "name": "Vendor charge"}
+            fx = self._fx(charge_as_rule, fare_currency)
+            if fx is None:
+                return self._no_rate(charge_as_rule, fare_currency)
+            vendor_charge = php_round(to_float(supplier["vendor_charge"]) * fx, 2)
+            trace.append({"layer": "vendor_charge", "status": "applied",
+                          "message": "Supplier vendor charge, once per booking.", "vendor_charge": vendor_charge})
+
         # Totals. The agent never gets more commission than the fare.
         if agent_commission > total_gross:
             agent_commission = total_gross
-        agent_net_fare = max(0, php_round(total_gross - agent_commission + agent_markup + total_ait, 2))
-        supplier_net = max(0, php_round(total_gross - supplier_commission, 2))
+        agent_net_fare = max(0, php_round(total_gross - agent_commission + agent_markup + total_ait + vendor_charge, 2))
+        supplier_net = max(0, php_round(total_gross - supplier_commission + vendor_charge, 2))
         ota_profit = php_round(supplier_commission - agent_commission + agent_markup, 2)
 
         # Margin guard: the agent gets more commission than the supplier pays us
@@ -159,7 +169,8 @@ class PricingEvaluator:
 
         trace.append({"layer": "summary", "total_gross": total_gross, "supplier_commission": supplier_commission,
                       "supplier_net": supplier_net, "agent_commission": agent_commission, "agent_markup": agent_markup,
-                      "total_ait": total_ait, "ota_profit": ota_profit, "agent_net_fare": agent_net_fare})
+                      "total_ait": total_ait, "vendor_charge": vendor_charge, "ota_profit": ota_profit,
+                      "agent_net_fare": agent_net_fare})
 
         matched = [r for r in (supplier_rule, agent_rule) if r]
         return {
@@ -174,6 +185,7 @@ class PricingEvaluator:
                 "agent_commission": agent_commission,
                 "agent_markup": agent_markup,
                 "total_ait": total_ait,
+                "vendor_charge": vendor_charge,
                 "matched_rule_ids": [r["id"] for r in matched if r.get("id")],
                 "matched_rules": [{"id": r.get("id"), "uuid": r.get("uuid"), "name": r.get("name"), "rule_type": r.get("rule_type")}
                                   for r in matched],

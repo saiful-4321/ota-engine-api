@@ -21,6 +21,7 @@ from app.helpers.flight.registry import (
     ALL_SUPPLIERS, get_active_flight_suppliers, is_provider_key, resolve_supplier,
 )
 from app.helpers.flight.responses import error_response
+from app.helpers.pricing.service import MODE_LIVE, MODE_SHADOW, attach_search_prices, pricing_mode, shadow_price_search
 from app.models.flight_schemas import FlightSearchRequest
 from app.utils.flight import build_search_filters, format_search_response
 
@@ -55,6 +56,7 @@ def tag_flight_with_supplier(flight: Dict[str, Any], sup_cfg: Any) -> None:
     """Enriches each flight (and its segments) with supplier metadata and NDC tags."""
     prov_title = _get_provider_title(sup_cfg.integration_provider)
     flight["supplier_code"] = sup_cfg.supplier_code
+    flight["supplier_id"]   = getattr(sup_cfg, "supplier_id", None)
     flight["supplier"]      = sup_cfg.supplier_code
     flight["supplier_name"] = sup_cfg.supplier_name
     flight["apiProvider"]   = prov_title
@@ -211,6 +213,18 @@ def _fan_out(request: FlightSearchRequest, supplier: str) -> Dict[str, Any]:
     }
 
 
+def _price_results(flights: List[Dict[str, Any]], request: FlightSearchRequest, caller: Caller, search_id: str,
+                   background_tasks: BackgroundTasks) -> None:
+    """Live: each flight shows the agency's net fare. Shadow: priced after the response, only logged."""
+    if not flights:
+        return
+    mode = pricing_mode()
+    if mode == MODE_LIVE:
+        attach_search_prices(flights, request, caller.agency_id)
+    elif mode == MODE_SHADOW:
+        background_tasks.add_task(shadow_price_search, flights, request, caller.agency_id, search_id)
+
+
 def run_flight_search(
     request: FlightSearchRequest,
     http_request: Request,
@@ -251,6 +265,7 @@ def run_flight_search(
             status="success",
             **log_kwargs,
         )
+        _price_results(formatted["flights"], request, caller, search_id, background_tasks)
         return formatted
     except Exception as exc:
         background_tasks.add_task(
