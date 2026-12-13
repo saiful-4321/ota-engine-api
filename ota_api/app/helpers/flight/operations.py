@@ -30,7 +30,7 @@ from app.helpers.finance.journal import Context
 from app.helpers.finance.store import local_now
 from app.helpers.finance.wallets import WalletError
 from app.helpers.flight import outcomes
-from app.helpers.flight.access import Caller, authorize, require_agency
+from app.helpers.flight.access import Caller, authorize, may_read_outside_pnr, require_agency
 from app.helpers.flight.logger import (
     extract_price_info, get_booking_snapshot, log_booking, log_refund, log_reissue, log_ticket, log_ticket_status_change,
     sync_coupon_statuses, ticket_fares,
@@ -71,6 +71,14 @@ def _booking(pnr: str, caller: Caller) -> Optional[Dict[str, Any]]:
     """Our record of the PNR (None when unknown), after checking the caller may act on it."""
     snapshot = get_booking_snapshot(pnr)
     authorize(caller, snapshot, pnr)
+    return snapshot
+
+
+def _readable_booking(pnr: str, caller: Caller) -> Optional[Dict[str, Any]]:
+    """Like _booking, for read-only calls: our staff may also read a PNR booked outside this system."""
+    snapshot = get_booking_snapshot(pnr)
+    if not may_read_outside_pnr(caller, snapshot):
+        authorize(caller, snapshot, pnr)
     return snapshot
 
 
@@ -237,6 +245,25 @@ def _issue_charge(snapshot: Optional[Dict[str, Any]], amount: Any, currency: str
     return agent_charge_bdt(booked_pricing, to_bdt(amount, currency)), "BDT"
 
 
+def _agent_price(snapshot: Optional[Dict[str, Any]], amount: Any, currency: str) -> Optional[Dict[str, Any]]:
+    """
+    For a net-charged booking: the agency's net fare at the live airline fare, next to the net fare it
+    booked at (both BDT). Commission, markup and AIT stay as booked, so the difference is only the
+    airline's fare change. None for a booking charged the airline fare (the fares compare directly).
+    """
+    booked = (snapshot or {}).get("pricing")
+    if not charged_net(booked) or amount in (None, ""):
+        return None
+    net_fare, _ = _issue_charge(snapshot, amount, currency)
+    booked_net = Decimal(str(booked["amounts_bdt"]["net_fare"]))
+    return {
+        "currency": "BDT",
+        "booked_net_fare": float(booked_net),
+        "net_fare": float(net_fare),
+        "difference": float(Decimal(str(net_fare)) - booked_net),
+    }
+
+
 def book(request: FlightBookingRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
     """
     Creates the PNR and records it as a booking of the caller's agency, made by the acting user.
@@ -294,7 +321,7 @@ def book(request: FlightBookingRequest, query_supplier: Optional[str], caller: C
 
 
 def pnr_details(request: PNRDetailsRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
-    svc = resolve_request_service(request, query_supplier, _booking(request.pnr, caller), post_booking=True)
+    svc = resolve_request_service(request, query_supplier, _readable_booking(request.pnr, caller), post_booking=True)
     return format_pnr_details_response(svc.integration_provider, svc.get_pnr_details(request))
 
 
@@ -306,7 +333,7 @@ def ticket_status(request: PNRDetailsRequest, query_supplier: Optional[str], cal
     and the booked fare's change / refund rules. Coupon statuses are copied onto our records; ticket
     statuses are only reported (a ticket changed outside this system is money — a person looks at it).
     """
-    snapshot = _booking(request.pnr, caller)
+    snapshot = _readable_booking(request.pnr, caller)
     svc = resolve_request_service(request, query_supplier, snapshot, post_booking=True)
     live = svc.ticket_status(request.pnr)
     tickets = live["tickets"]
@@ -409,10 +436,13 @@ def reprice_pnr(request: RepricePNRRequest, query_supplier: Optional[str], calle
         passenger_types=request.passenger_types or (snapshot or {}).get("passenger_types"),
         validating_carrier=request.validating_carrier,
     )
+    pricing = result.get("pricing", {})
+    live_total = pricing.get("total_fare", pricing.get("total"))
     return {
         "status": "success",
         "message": result.get("message", "PNR repriced successfully"),
-        "pricing": result.get("pricing", {}),
+        "pricing": pricing,
+        "agent_price": _agent_price(snapshot, live_total, pricing.get("currency") or "BDT"),
     }
 
 
@@ -427,7 +457,7 @@ def _guard_issue_price(svc: Any, request: TicketingRequest, snapshot: Optional[D
                        quote: Dict[str, Any]) -> None:
     """Live fare vs confirmed_total, else vs the booked fare on record (in BDT), else confirmation required."""
     tolerance = supplier_tolerance(svc)
-    public_quote = _public_quote(quote)
+    public_quote = {**_public_quote(quote), "agent_price": _agent_price(snapshot, quote.get("amount"), quote.get("currency"))}
     if request.confirmed_total is not None:
         assert_charge_confirmed(quote["amount"], quote["currency"], request.confirmed_total, tolerance,
                                 request.confirmed_currency, public_quote)

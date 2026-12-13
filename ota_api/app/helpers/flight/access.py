@@ -50,6 +50,7 @@ class Caller:
     is_background: bool = False                 # system account call with no acting user
     is_staff: bool = False                      # engine staff role
     sees_full_pricing: bool = False             # staff with the full-breakdown permission (never an agency user)
+    is_our_staff: bool = False                  # a backoffice user of ours (no agency, or the house agency)
 
 
 # ── Lookups (shared database) ────────────────────────────────────────────────
@@ -147,7 +148,8 @@ def _agency_caller(user: Dict[str, Any], requested_agency_id: Optional[int], dir
     # Our earnings are for our own staff only: never for an agency user, whatever their permissions
     is_our_staff = own is None or bool(own["is_house"])
     sees_full_pricing = is_our_staff and directory.has_permission(int(user["id"]), FULL_PRICING_PERMISSION)
-    base = dict(user_id=str(user["id"]), ids=_ids(user), is_staff=is_staff, sees_full_pricing=sees_full_pricing)
+    base = dict(user_id=str(user["id"]), ids=_ids(user), is_staff=is_staff, sees_full_pricing=sees_full_pricing,
+                is_our_staff=is_our_staff)
     if agency is None:
         return Caller(**base)
     agency_id = int(agency["id"])
@@ -193,6 +195,15 @@ def authorize(caller: Caller, snapshot: Optional[Dict[str, Any]], pnr: str) -> N
     elif snapshot.get("user_id") is not None and str(snapshot["user_id"]) in caller.ids:
         return
     raise PermissionError(f"You do not have access to PNR {pnr}")
+
+
+def may_read_outside_pnr(caller: Caller, snapshot: Optional[Dict[str, Any]]) -> bool:
+    """
+    A PNR not booked through this system (made in our PCC by other means) may be READ by our own staff,
+    e.g. to verify it. Never by an agency user: one PCC holds every agency's PNRs. Reads only — any
+    action on a PNR still needs our booking record (authorize).
+    """
+    return snapshot is None and caller.is_our_staff
 
 
 def can_run_jobs(caller: Caller) -> bool:
