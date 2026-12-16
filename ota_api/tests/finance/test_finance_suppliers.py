@@ -120,8 +120,21 @@ class MemoTest(FinanceTestCase):
         self.assertWallet(self.agency_id, 15000)
         self.assertNotIn("4110", self.accounts())
 
-    @unittest.expectedFailure   # F3: it raises the deposit instead. Remove this line with the fix.
     def test_an_adm_on_a_prepaid_account_lowers_the_deposit(self):
         prepaid = self.supplier_account("prepaid", supplier_id=2, deposit=20000)
         self.memo("adm", prepaid)
         self.assertSupplierBalance(prepaid, 15000)
+        self.assertEqual(self.accounts()["1300"], D(15000))
+        self.assertNotIn("2200", self.accounts())
+
+    def test_an_acm_on_a_prepaid_account_raises_the_deposit(self):
+        prepaid = self.supplier_account("prepaid", supplier_id=2, deposit=20000)
+        self.memo("acm", prepaid)
+        self.assertSupplierBalance(prepaid, 25000)
+
+    def test_after_an_adm_the_smaller_deposit_stops_the_issue(self):
+        prepaid = self.supplier_account("prepaid", supplier_id=2, deposit=40000)
+        self.memo("adm", prepaid)
+        agency_id = self.agency(deposit=200000)
+        self.assertRefused("supplier_deposit_short", booking.prepare_issue, self.booking(agency_id, supplier_id=2), agency_id,
+                           NET, "BDT", self.ctx)

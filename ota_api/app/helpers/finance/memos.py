@@ -3,6 +3,7 @@ Airline debit / credit memos — the ADM / ACM register (fin_memos), money side.
 
   memo_record   ADM: Dr 5200 ADM losses / Cr 2200 supplier payable   (the airline charges us)
                 ACM: Dr 2200 supplier payable / Cr 4110 incentive income (the airline credits us)
+                A prepaid account has no payable: its deposit (1300) is drawn or credited instead.
   memo_settle   decided after review, with an approval:
                 ADM recover   Dr 2100 agency wallet / Cr 5200            (debit note to the agency)
                 ADM absorb    no entry — the loss stays on 5200
@@ -45,9 +46,9 @@ def record(memo_id: int, ctx: Context, store: Optional[Store] = None) -> Dict[st
         common = dict(supplier_id=acct.supplier_id, supplier_account_id=acct.id, component=m["memo_type"],
                       memo=f"{m['memo_type'].upper()} {m['memo_no']}: {m['reason']}"[:255])
         if m["memo_type"] == "adm":
-            lines = [Line(ADM_LOSSES, debit=amt, **common), Line(suppliers.SUPPLIER_PAYABLES, credit=amt, **common)]
+            lines = [Line(ADM_LOSSES, debit=amt, **common), Line(acct.cost_account, credit=amt, **common)]
         else:
-            lines = [Line(suppliers.SUPPLIER_PAYABLES, debit=amt, **common), Line(INCENTIVE_INCOME, credit=amt, **common)]
+            lines = [Line(acct.cost_account, debit=amt, **common), Line(INCENTIVE_INCOME, credit=amt, **common)]
         posted = journal.post(s, Entry(event_type=f"{m['memo_type']}_record", idempotency_key=key, lines=lines,
                                        booking_id=m["booking_id"], description=f"{m['memo_type'].upper()} {m['memo_no']} — {acct.name}",
                                        source_type=MEMO_MODEL, source_id=m["id"], context=ctx))
