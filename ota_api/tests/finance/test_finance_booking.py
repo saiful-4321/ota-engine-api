@@ -174,12 +174,46 @@ class TicketMoneyTest(FinanceTestCase):
             booking.refund_tickets(booking_id, self.tickets(booking_id), GROSS, "BDT", self.ctx)
         self.assertWallet(self.agency_id, DEPOSIT - NET + 38000)
 
-    @unittest.expectedFailure   # F2: the airline's commission recall is not posted. Remove this line with the fix.
     def test_after_a_full_refund_nothing_is_owed_and_no_commission_is_left(self):
+        for mode in ("proportional", "full", "none"):
+            with self.subTest(mode=mode):
+                self.refund(GROSS, refund_mode=mode)
+                accounts = self.accounts()
+                self.assertNotIn("4100", accounts)
+                self.assertNotIn("2200", accounts)
+                self.assertSupplierBalance(self.bsp, 0)
+
+    def test_a_partial_refund_gives_the_airline_s_commission_back_in_proportion(self):
+        self.refund(20000)
+        self.assertEqual(self.accounts()["4100"], -1400)
+        self.assertSupplierBalance(self.bsp, 37200 - 20000 + 1400)
+
+    def test_refunding_one_of_two_tickets_leaves_the_other_s_commission(self):
+        booking_id = self.issued(tickets=2)
+        first, second = self.tickets(booking_id)
+        booking.refund_tickets(booking_id, [first], GROSS / 2, "BDT", self.ctx)
+        self.assertEqual(self.accounts()["4100"], -1400)
+        self.assertSupplierBalance(self.bsp, 18600)
+
+        booking.refund_tickets(booking_id, [second], GROSS / 2, "BDT", self.ctx)
+        self.assertNotIn("4100", self.accounts())
+        self.assertSupplierBalance(self.bsp, 0)
+
+    def test_a_prepaid_supplier_owes_back_exactly_what_the_ticket_cost(self):
+        self.execute("DELETE FROM fin_supplier_accounts")
+        self.supplier_account("prepaid", deposit=50000)
         self.refund(GROSS)
         accounts = self.accounts()
+        self.assertEqual((accounts["1300"], accounts["1310"]), (50000 - 37200, 37200))
         self.assertNotIn("4100", accounts)
-        self.assertNotIn("2200", accounts)
+
+    def test_a_gross_booking_has_no_commission_to_give_back(self):
+        booking_id = self.booking(self.agency_id, net=False)
+        booking.settle_issue(booking_id, self.agency_id, GROSS, "BDT", self.ctx)
+        booking.refund_tickets(booking_id, self.tickets(booking_id), GROSS, "BDT", self.ctx)
+        self.assertWallet(self.agency_id, DEPOSIT)
+        self.assertNotIn("4100", self.accounts())
+        self.assertSupplierBalance(self.bsp, 0)
 
     # ── Reissue ──────────────────────────────────────────────────────────
     def reissue(self, amount, fare_difference=0, **options) -> int:

@@ -24,11 +24,11 @@ class SupplierAccountTest(FinanceTestCase):
         self.assertSupplierBalance(prepaid, 50000 - 37200)
 
         booking.refund_tickets(booking_id, self.tickets(booking_id), GROSS, "BDT", self.ctx)
-        self.assertEqual(self.accounts()["1310"], D(40000))
+        self.assertEqual(self.accounts()["1310"], D(37200))   # the fare less the commission the airline takes back
 
-        postings.supplier_event("supplier_refund_received", prepaid, GROSS, self.approval("supplier_refund_received"), None, self.ctx)
+        postings.supplier_event("supplier_refund_received", prepaid, 37200, self.approval("supplier_refund_received"), None, self.ctx)
         self.assertNotIn("1310", self.accounts())
-        self.assertSupplierBalance(prepaid, 50000 - 37200 + GROSS)
+        self.assertSupplierBalance(prepaid, 50000)
 
     def test_a_short_prepaid_deposit_stops_the_issue(self):
         self.supplier_account("prepaid", deposit=NET - 1)

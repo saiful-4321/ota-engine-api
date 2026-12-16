@@ -16,6 +16,7 @@ Journal (platform ledger = our books):
   issue    Dr 2100 agency wallet / Cr 2200 supplier payable     (per ticket, invoice)
   void     mirror of every line posted for the tickets           (credit note)
   refund   Dr 2200 supplier payable / Cr 2100 agency wallet      (credit note)
+           Dr 4100 supplier commission / Cr 2200, the airline's commission on the refunded fare
   reissue  Dr 2100 / Cr 2200 for the collection (debit note), plus a transfer moving the old
            ticket's lines onto the new ticket so later voids/refunds find them
 Sub ledger (a main agency's books with its sub agent, ledger='sub'):
@@ -36,7 +37,8 @@ per ticket into what it pays for:
 A booking charged "gross" (pricing switched off, or made before live pricing) is charged the supplier fare it
 confirmed, all of it to the supplier.
 On a net-charged booking, a refund takes back agent commission by the booking's refund_commission_mode
-(Cr 5100, component commission_recall), and a reissue pays commission on the extra fare when the agent
+(Cr 5100, component commission_recall), the airline takes back ours in proportion to its refund (Dr 4100,
+component supplier_commission_recall), and a reissue pays commission on the extra fare when the agent
 rule allowed it at booking (Dr 5100, at the booking's reissue_commission_rate).
 
 Every movement is also written to fin_booking_wallet_entries (operational trace shown on the booking)
@@ -114,6 +116,14 @@ def _booking_earnings(store: Store, booking_id: int) -> Optional[Dict[str, Decim
     return {key: q4(D(amounts.get(key) or 0)) for key in EARNING_KEYS}
 
 
+def _commission_on_refund(pricing: Dict[str, Any], key: str, refund_bdt: Decimal, earned: Decimal) -> Decimal:
+    """The part of a booked commission that belongs to the refunded fare; never more than was earned."""
+    amounts = pricing.get("amounts_bdt") or {}
+    gross = D(amounts.get("total_gross") or 0)
+    commission_rate = D(amounts.get(key) or 0) / gross if gross > 0 else ZERO
+    return q4(min(earned, refund_bdt * commission_rate))
+
+
 def _commission_recall(pricing: Optional[Dict[str, Any]], refund_bdt: Decimal, given: Decimal) -> Decimal:
     """
     The agent commission the agency gives back from a refund, by the booking's refund_commission_mode:
@@ -128,10 +138,7 @@ def _commission_recall(pricing: Optional[Dict[str, Any]], refund_bdt: Decimal, g
     if mode == "full":
         recall = given
     else:
-        amounts = pricing.get("amounts_bdt") or {}
-        gross = D(amounts.get("total_gross") or 0)
-        commission_rate = D(amounts.get("agent_commission") or 0) / gross if gross > 0 else ZERO
-        recall = min(given, refund_bdt * commission_rate)
+        recall = _commission_on_refund(pricing, "agent_commission", refund_bdt, given)
     return q4(min(recall, refund_bdt))
 
 
@@ -148,6 +155,21 @@ def _recall_lines(account: Optional[suppliers.SupplierAccount], supplier_id: Opt
                           component="commission_recall"))
         lines.append(Line(AGENCY_DISCOUNTS, credit=part, agency_id=agency_id, ticket_id=tid,
                           component="commission_recall"))
+    return lines
+
+
+def _supplier_recall_lines(account: Optional[suppliers.SupplierAccount], supplier_id: Optional[int],
+                           recall: Decimal, earned: Dict[Any, Decimal]) -> List[Line]:
+    """Our commission the airline takes back: its refund is worth that much less to us (reverses 4100)."""
+    lines: List[Line] = []
+    ticket_ids = list(earned)
+    for tid, part in zip(ticket_ids, split(recall, [earned[t] for t in ticket_ids])):
+        if part <= 0:
+            continue
+        common = dict(supplier_id=supplier_id, ticket_id=tid, component="supplier_commission_recall")
+        lines.append(Line(COMMISSION_INCOME, debit=part, **common))
+        lines.append(Line(account.refund_account if account else SUPPLIER_PAYABLES, credit=part,
+                          supplier_account_id=account.id if account else None, **common))
     return lines
 
 
@@ -697,10 +719,11 @@ def refund_tickets(booking_id: int, ticket_numbers: Sequence[str], net_refund: A
             return result
 
         # Per ticket, what the platform tier still carries: wallet charge (2100) and pay-later receivable (1210),
-        # and the agent commission given (5100) on a net-charged booking
+        # and on a net-charged booking the agent commission given (5100) and the supplier's earned (4100)
         fare_only = [r for r in nets if not str(r["component"] or "").endswith("_fee")]
         owed: Dict[Any, Dict[str, Any]] = defaultdict(lambda: {"wallet": ZERO, "receivable": ZERO})
         given: Dict[Any, Decimal] = defaultdict(lambda: ZERO)
+        earned: Dict[Any, Decimal] = defaultdict(lambda: ZERO)
         platform_wallet = platform_agency = None
         # Net every line of a ticket first (a later payment may sit in another group), then keep what is positive
         for r in fare_only:
@@ -715,10 +738,15 @@ def refund_tickets(booking_id: int, ticket_numbers: Sequence[str], net_refund: A
                 platform_agency = platform_agency or r["agency_id"]
             elif r["account"] == AGENCY_DISCOUNTS:
                 given[r["ticket_id"]] += r["net"]
+            elif r["account"] == COMMISSION_INCOME:
+                earned[r["ticket_id"]] -= r["net"]
         for v in owed.values():
             v["wallet"], v["receivable"] = max(ZERO, v["wallet"]), max(ZERO, v["receivable"])
         given = {tid: amount for tid, amount in given.items() if amount > 0}
-        recall = _commission_recall(_net_pricing(s, booking_id), refund_bdt, sum(given.values(), ZERO))
+        earned = {tid: amount for tid, amount in earned.items() if amount > 0}
+        total_given = sum(given.values(), ZERO)
+        pricing = _net_pricing(s, booking_id)
+        recall = _commission_recall(pricing, refund_bdt, total_given)
         agency_refund = q4(refund_bdt - recall)
         if platform_wallet is None and platform_agency:
             w = s.row("SELECT id FROM fin_wallets WHERE payable_type = :t AND payable_id = :a AND deleted_at IS NULL",
@@ -728,6 +756,8 @@ def refund_tickets(booking_id: int, ticket_numbers: Sequence[str], net_refund: A
         total_owed = sum((v["wallet"] + v["receivable"] for v in owed.values()), ZERO)
         if total_owed > 0 and platform_wallet:
             amount = min(agency_refund, q4(total_owed))
+            # What the cap keeps from the agency is commission it doesn't get to keep
+            recall = min(total_given, q4(refund_bdt - amount))
             ticket_ids = list(owed)
             parts = split(amount, [owed[t]["wallet"] + owed[t]["receivable"] for t in ticket_ids])
             lines: List[Line] = []
@@ -750,6 +780,10 @@ def refund_tickets(booking_id: int, ticket_numbers: Sequence[str], net_refund: A
                 to_wallet += to_this_wallet
             if recall > 0:
                 lines.extend(_recall_lines(account, supplier_id, platform_agency, recall, given))
+            if pricing and earned:
+                supplier_recall = _commission_on_refund(pricing, "supplier_commission", refund_bdt,
+                                                        sum(earned.values(), ZERO))
+                lines.extend(_supplier_recall_lines(account, supplier_id, supplier_recall, earned))
             posted = journal.post(s, Entry(
                 event_type="refund", idempotency_key=key, lines=lines, booking_id=booking_id,
                 description=f"Refund — {b['pnr_code']}", source_type=BOOKING_MODEL, source_id=booking_id, context=ctx,
