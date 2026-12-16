@@ -20,7 +20,7 @@ from app.helpers.finance.wallets import AGENCY_MODEL, WalletError
 
 SCHEMA = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
 ACCOUNTS = ("1100 1105 1110 1200 1210 1300 1310 1320 2100 2150 2200 2400 2900 3000 "
-            "4100 4110 4200 4300 4310 4900 5100 5200 5300 5900").split()
+            "4100 4110 4200 4300 4310 4900 5100 5200 5300 5400 5900").split()
 NOW = datetime.datetime(2026, 12, 16, 10, 0, 0)
 
 # The example ticket of the finance document: airline fare 40,000, the agency pays 38,620

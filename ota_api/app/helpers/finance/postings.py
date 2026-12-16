@@ -15,6 +15,7 @@ Money events that start in the back office, posted by the engine (the only write
                        returned -> Dr 2200 (1310) / Cr 2150 hold, row held; kept -> forfeited, no entry
   residual_reversal    a held residual the airline kept (direct, with a reason): Dr 2150 / Cr 2200 (1310),
                        reversal_of_id = the hold entry; row forfeited
+  manual_journal       an entry the accounts team wrote, or its reversal (manual_journals.py; approved)
 
 Journal:
   Deposit     Dr 1100 bank          / Cr 2100 agency wallet   (receipt)
@@ -34,7 +35,7 @@ import datetime
 import json
 from typing import Any, Dict, Optional
 
-from app.helpers.finance import approvals, journal, limits, memos, paylater, residuals, suppliers
+from app.helpers.finance import approvals, journal, limits, manual_journals, memos, paylater, residuals, suppliers
 from app.helpers.finance.journal import Context, Document, Entry, Line, wallet_lines
 from app.helpers.finance.money import D, q4, s4
 from app.helpers.finance.store import Store, agency_name, in_transaction
@@ -324,9 +325,11 @@ def post_event(event: str, data: Dict[str, Any], ctx: Context) -> Dict[str, Any]
         return residuals.reverse(int(data["residual_id"]), str(data.get("reason") or ""), ctx)
     if event == "opening_balance":
         return opening_balance(int(data["wallet_id"]), data["amount"], data.get("note"), data.get("approval_request_id"), ctx)
+    if event == manual_journals.EVENT:
+        return manual_journals.post(int(data["manual_journal_id"]), data.get("approval_request_id"), ctx)
     raise ValueError(f"Unknown finance event '{event}'. Expected one of {sorted(EVENTS | set(SUPPLIER_EVENTS) | MORE_EVENTS)}")
 
 
 MORE_EVENTS = {"loan_disburse", "deposit_clearing_credit", "deposit_cleared", "deposit_bounced", "memo_record",
                "memo_settle", "pay_later_collect", "opening_balance", "residual_settlement", "residual_confirm",
-               "residual_reversal"}
+               "residual_reversal", manual_journals.EVENT}

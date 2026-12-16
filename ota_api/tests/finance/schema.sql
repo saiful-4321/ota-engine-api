@@ -253,6 +253,20 @@ CREATE TABLE "fin_fee_schedules" (
     UNIQUE ("uuid")
 );
 
+CREATE TABLE "fin_manual_journals" (
+    "id" INTEGER PRIMARY KEY AUTOINCREMENT,
+    "uuid" TEXT NOT NULL,
+    "description" TEXT NOT NULL,
+    "reference" TEXT,
+    "lines" TEXT NOT NULL,
+    "reverses_id" INTEGER,
+    "journal_entry_id" INTEGER,
+    "created_by" INTEGER,
+    "created_at" TEXT,
+    "updated_at" TEXT,
+    UNIQUE ("uuid")
+);
+
 CREATE TABLE "fin_memos" (
     "id" INTEGER PRIMARY KEY AUTOINCREMENT,
     "uuid" TEXT NOT NULL,
