@@ -54,7 +54,7 @@ def record(memo_id: int, ctx: Context, store: Optional[Store] = None) -> Dict[st
                                        source_type=MEMO_MODEL, source_id=m["id"], context=ctx))
         s.update("fin_memos", m["id"], {"journal_entry_id": posted.entry_id, "updated_at": s.now()})
         return {"status": "recorded", "entry_no": posted.entry_no}
-    return in_transaction(store, run)
+    return in_transaction(store, run, ctx)
 
 
 def settle(memo_id: int, decision: str, approval_request_id: Optional[int], ctx: Context,
@@ -96,4 +96,4 @@ def settle(memo_id: int, decision: str, approval_request_id: Optional[int], ctx:
             entry_id = posted.entry_id
         s.update("fin_memos", m["id"], {"status": new_status, "settlement_entry_id": entry_id, "updated_at": s.now()})
         return {"status": new_status}
-    return in_transaction(store, run)
+    return in_transaction(store, run, ctx)

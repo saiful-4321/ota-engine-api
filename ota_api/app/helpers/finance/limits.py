@@ -87,7 +87,7 @@ def loan_disburse(request_id: int, approval_request_id: Optional[int], amount: A
                 "due_date": due, "journal_entry_id": posted.entry_id, "approval_request_id": approval_request_id})
         return {"status": "active", "entry_no": posted.entry_no, "doc_no": posted.doc_no, "due_date": str(due),
                 "fee": str(fee)}
-    return in_transaction(store, run)
+    return in_transaction(store, run, ctx)
 
 
 def recover_loans(today: Optional[datetime.date] = None) -> Dict[str, int]:
@@ -146,7 +146,7 @@ def deposit_clearing_credit(request_id: int, approval_request_id: Optional[int],
         _event(s, req, "credited", amt, ctx, "Provisional credit",
                {"approved_amount": s4(amt), "journal_entry_id": posted.entry_id, "approval_request_id": approval_request_id})
         return {"status": "credited", "entry_no": posted.entry_no, "doc_no": posted.doc_no}
-    return in_transaction(store, run)
+    return in_transaction(store, run, ctx)
 
 
 def deposit_cleared(request_id: int, ctx: Context, store: Optional[Store] = None) -> Dict[str, Any]:
@@ -173,7 +173,7 @@ def deposit_cleared(request_id: int, ctx: Context, store: Optional[Store] = None
                                        context=ctx, document=Document("receipt", agency_id, full)))
         _event(s, req, "cleared", full, ctx, memo)
         return {"status": "cleared", "entry_no": posted.entry_no, "doc_no": posted.doc_no, "credited_now": str(rest)}
-    return in_transaction(store, run)
+    return in_transaction(store, run, ctx)
 
 
 def deposit_bounced(request_id: int, bounce_fee: Any, ctx: Context, store: Optional[Store] = None) -> Dict[str, Any]:
@@ -199,4 +199,4 @@ def deposit_bounced(request_id: int, bounce_fee: Any, ctx: Context, store: Optio
                                        context=ctx, document=Document("debit_note", agency_id, provisional + fee)))
         _event(s, req, "bounced", provisional + fee, ctx, memo)
         return {"status": "bounced", "entry_no": posted.entry_no, "doc_no": posted.doc_no}
-    return in_transaction(store, run)
+    return in_transaction(store, run, ctx)

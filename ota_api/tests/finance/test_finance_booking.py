@@ -298,6 +298,19 @@ class WalletRequestTest(FinanceTestCase):
             postings.approve_transaction(request, 1, None, self.ctx)
         self.assertWallet(self.agency_id, 1500)
 
+    def test_a_large_amount_needs_a_second_person_even_for_a_super_admin(self):
+        at_limit, below = self.request("Deposit", 500000), self.request("Deposit", 499999)
+        with mock.patch.object(postings, "_is_super_admin", return_value=True):
+            self.assertRefused("maker_checker", postings.approve_transaction, at_limit, 1, None, self.ctx)
+            postings.approve_transaction(below, 1, None, self.ctx)
+            postings.approve_transaction(at_limit, 2, None, self.ctx)
+
+            self.insert("fin_settings", key=postings.SETTING_SECOND_APPROVER, value="1000")
+            withdrawal = self.request("Withdrawal", -1000)
+            self.assertRefused("maker_checker", postings.approve_transaction, withdrawal, 1, None, self.ctx)
+            self.execute("UPDATE fin_settings SET value = '0'")
+            postings.approve_transaction(withdrawal, 1, None, self.ctx)
+
     def test_a_withdrawal_needs_the_money(self):
         self.assertRefused("insufficient_funds", postings.approve_transaction, self.request("Withdrawal", -1001), 2, None, self.ctx)
         self.assertWallet(self.agency_id, 1000)

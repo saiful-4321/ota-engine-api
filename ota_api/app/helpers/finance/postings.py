@@ -31,11 +31,13 @@ calls the engine inside the approval's own transaction, so the request is accept
 open (pending) or approved, and refused once rejected / returned / cancelled; one approval posts once.
 """
 
+import dataclasses
 import datetime
 import json
+from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, Optional
 
-from app.helpers.finance import approvals, journal, limits, manual_journals, memos, paylater, residuals, suppliers
+from app.helpers.finance import approvals, audit, journal, limits, manual_journals, memos, paylater, residuals, suppliers
 from app.helpers.finance.journal import Context, Document, Entry, Line, wallet_lines
 from app.helpers.finance.money import D, q4, s4
 from app.helpers.finance.store import Store, agency_name, in_transaction
@@ -46,24 +48,34 @@ from app.helpers.finance.wallets import (
 BANK = "1100"
 SUSPENSE = "2900"
 OPENING_BALANCES = "3000"
-TRANSACTION_MODEL = "App\\Modules\\Finance\\Models\\Transaction"
+TRANSACTION_MODEL = audit.TRANSACTION_MODEL
 HOLD_MODEL = "App\\Modules\\Finance\\Models\\WalletHold"
 
 COUNTER_ACCOUNT = {"Deposit": BANK, "Withdrawal": BANK}
 
-
-
-
 SUPER_ADMIN_ROLE = "Super Admin"
-USER_MODEL_TYPE = "App\\Models\\User"  # spatie model_type written by the Laravel backoffice
+
+# Back office FinSetting::SECOND_APPROVER_FROM: from this amount (BDT) nobody approves their own request. 0 = no limit
+SETTING_SECOND_APPROVER = "second_approver_from"
+DEFAULT_SECOND_APPROVER = Decimal("500000")
+
+
+def needs_second_person(s: Store, amount: Any) -> bool:
+    """A large sum always needs a second person, even when a Super Admin asked for it."""
+    value = s.scalar("SELECT value FROM fin_settings WHERE " + s.q("key") + " = :k", k=SETTING_SECOND_APPROVER)
+    try:
+        limit = DEFAULT_SECOND_APPROVER if value is None else Decimal(str(value).strip())
+    except InvalidOperation:
+        limit = DEFAULT_SECOND_APPROVER
+    return limit > 0 and abs(q4(amount)) >= limit
 
 
 def _is_super_admin(s: Store, user_id: int) -> bool:
-    """Super Admin is the only role exempt from maker-checker (they may approve their own transaction)."""
+    """Super Admin may approve their own transaction, up to the amount in needs_second_person()."""
     try:
         return s.row("SELECT 1 AS ok FROM model_has_roles mr JOIN roles r ON r.id = mr.role_id "
                      "WHERE mr.model_id = :uid AND mr.model_type = :mt AND r.name = :role",
-                     uid=int(user_id), mt=USER_MODEL_TYPE, role=SUPER_ADMIN_ROLE) is not None
+                     uid=int(user_id), mt=audit.USER_MODEL, role=SUPER_ADMIN_ROLE) is not None
     except Exception:
         return False  # no role tables (or DB error): no exemption
 
@@ -91,7 +103,7 @@ def approve_transaction(transaction_id: int, checker_id: Optional[int], note: Op
         if tx["status"] not in ("pending", "on_hold"):
             raise WalletError("Only pending or on-hold transactions can be approved.", code="not_pending", http_status=409)
         if checker_id and tx["maker_id"] and int(tx["maker_id"]) == int(checker_id) \
-                and not _is_super_admin(s, checker_id):
+                and (needs_second_person(s, tx["amount"]) or not _is_super_admin(s, checker_id)):
             raise WalletError("Maker and checker cannot be the same user. Another authorised staff member must approve "
                               "this transaction.", code="maker_checker", http_status=403)
 
@@ -122,9 +134,14 @@ def approve_transaction(transaction_id: int, checker_id: Optional[int], note: Op
         s.update("fin_transactions", tx["id"], {"status": "approved", "balance_after": s4(new_balance),
                                                 "checker_id": checker_id, "checked_at": now,
                                                 "meta": json.dumps(meta, default=str), "updated_at": now})
+        audit.record(s, audit.UPDATED, TRANSACTION_MODEL, tx["id"], f"{tx['type']} approved: {name}, {amount} BDT",
+                     {"status": {"old": tx["status"], "new": "approved"}, "checker_id": {"old": None, "new": checker_id},
+                      "balance_after": {"old": None, "new": s4(new_balance)},
+                      "journal_entry": {"old": None, "new": posted.entry_no}, "note": {"old": None, "new": note}},
+                     dataclasses.replace(ctx, actor_id=checker_id or ctx.actor_id))
         return {"status": "approved", "entry_no": posted.entry_no, "doc_no": posted.doc_no,
                 "balance_after": str(new_balance)}
-    return in_transaction(store, run)
+    return in_transaction(store, run, ctx)
 
 
 def wallet_movement(wallet_id: int, amount: Any, tx_type: str, description: str, counter_account: str,
@@ -148,7 +165,7 @@ def wallet_movement(wallet_id: int, amount: Any, tx_type: str, description: str,
             description=f"{tx_type} — {name}", source_type=TRANSACTION_MODEL, source_id=tx_id, context=ctx,
             document=Document(doc_type, w.agency_id, abs(amt)) if doc_type else None))
         return {"status": "posted", "transaction_id": tx_id, "entry_no": posted.entry_no, "doc_no": posted.doc_no}
-    return in_transaction(store, run)
+    return in_transaction(store, run, ctx)
 
 
 def hold_place(wallet_id: int, amount: Any, reason: str, expires_at: Optional[str], ctx: Context,
@@ -159,7 +176,7 @@ def hold_place(wallet_id: int, amount: Any, reason: str, expires_at: Optional[st
         expires = datetime.datetime.fromisoformat(expires_at) if expires_at else None
         hold_id = place_hold(s, w.id, D(amount), reason, agency_name(s, w.agency_id), ref_type, ref_id, expires)
         return {"status": "held", "hold_id": hold_id}
-    return in_transaction(store, run)
+    return in_transaction(store, run, ctx)
 
 
 def hold_release(hold_id: int, capture: bool, ctx: Context, store: Optional[Store] = None) -> Dict[str, Any]:
@@ -189,7 +206,7 @@ def hold_release(hold_id: int, capture: bool, ctx: Context, store: Optional[Stor
             lines=wallet_lines(w.agency_id, w.id, -amount, SUSPENSE, description, "hold_capture"),
             description=f"{description} — {name}", source_type=HOLD_MODEL, source_id=hold_id, context=ctx))
         return {"status": "captured", "amount": str(amount), "transaction_id": tx_id, "entry_no": posted.entry_no}
-    return in_transaction(store, run)
+    return in_transaction(store, run, ctx)
 
 
 SUPPLIER_EVENTS = {
@@ -239,7 +256,7 @@ def supplier_event(event: str, supplier_account_id: int, amount: Any, approval_r
         after = suppliers.get(s, acct.id)
         return {"status": "posted", "entry_no": posted.entry_no, "doc_no": posted.doc_no,
                 "balance_after": str(after.balance) if after else None}
-    return in_transaction(store, run)
+    return in_transaction(store, run, ctx)
 
 
 def opening_key(wallet_id: int) -> str:
@@ -277,7 +294,7 @@ def opening_balance(wallet_id: int, amount: Any, note: Optional[str], approval_r
             description=f"Opening balance — {name}", source_type="App\\Modules\\Approval\\Models\\ApprovalRequest",
             source_id=approval_request_id, context=ctx, meta={"note": note} if note else None))
         return {"status": "posted", "transaction_id": tx_id, "entry_no": posted.entry_no, "balance_after": str(lock(s, w.id).balance)}
-    return in_transaction(store, run)
+    return in_transaction(store, run, ctx)
 
 
 EVENTS = {"approve_transaction", "wallet_movement", "hold_place", "hold_release"}

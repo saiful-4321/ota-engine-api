@@ -163,7 +163,7 @@ def collect(booking_id: int, ctx: Context, store: Optional[Store] = None) -> Dic
         s.update("fin_pay_later", row["id"], {"outstanding": "0", "status": "paid", "last_error": None, "updated_at": s.now()})
         return {"status": "paid", "amount": str(outstanding), "entry_no": posted.entry_no, "receipt": posted.doc_no,
                 "transaction_id": tx_id}
-    return in_transaction(store, run)
+    return in_transaction(store, run, ctx)
 
 
 def run_deadlines(cancel: Callable[[Dict[str, Any]], Dict[str, Any]], limit: int = 50) -> Dict[str, int]:

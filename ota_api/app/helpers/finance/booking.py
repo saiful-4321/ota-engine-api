@@ -334,7 +334,7 @@ def reserve(acting_agency_id: int, fare_amount: Any, fare_currency: str, passeng
                     action=HOLD, amount=t.amount, fare_amount=t.fare_amount, fare_currency=t.fare_currency,
                     rate_value=t.rate, hold_id=hold_id, event="booking", ctx=ctx)
         return key
-    return in_transaction(store, run)
+    return in_transaction(store, run, ctx)
 
 
 def attach(reservation_key: str, booking_id: int, pnr: Optional[str], expires_at: Optional[datetime.datetime],
@@ -361,7 +361,7 @@ def cancel_reservation(reservation_key: str, why: str, ctx: Context, store: Opti
         for e in _open_hold_entries(s, key=reservation_key):
             if e["booking_id"] is None:
                 _release_entry(s, e, "cancel", why, ctx)
-    in_transaction(store, run)
+    in_transaction(store, run, ctx)
 
 
 def release_holds(booking_id: int, event: str, note: Optional[str], ctx: Context, store: Optional[Store] = None) -> int:
@@ -370,7 +370,7 @@ def release_holds(booking_id: int, event: str, note: Optional[str], ctx: Context
         for e in entries:
             _release_entry(s, e, event, note, ctx)
         return len(entries)
-    return in_transaction(store, run)
+    return in_transaction(store, run, ctx)
 
 
 def expire_holds(store: Optional[Store] = None) -> int:
@@ -463,7 +463,7 @@ def prepare_issue(booking_id: int, acting_agency_id: int, fare_amount: Any, fare
                         "fee": str(issue_fee.amount) if t.tier == TIER_PLATFORM else "0",
                         "currency": t.wallet.currency, "newly_held": str(shortfall)})
         return out
-    return in_transaction(store, run)
+    return in_transaction(store, run, ctx)
 
 
 def release_issue_holds(booking_id: int, ctx: Context, store: Optional[Store] = None) -> None:
@@ -471,7 +471,7 @@ def release_issue_holds(booking_id: int, ctx: Context, store: Optional[Store] = 
     def run(s: Store) -> None:
         for e in _open_hold_entries(s, booking_id=booking_id, event="ticket_issue"):
             _release_entry(s, e, "ticket_issue", "Issue not completed", ctx)
-    in_transaction(store, run)
+    in_transaction(store, run, ctx)
 
 
 def mark_issue_unknown(booking_id: int, store: Optional[Store] = None) -> None:
@@ -589,7 +589,7 @@ def settle_issue(booking_id: int, acting_agency_id: int, fare_amount: Any, fare_
                                         "deadline_at": str(later["deadline_at"])})
             result["tiers"].append(tier_result)
         return result
-    return in_transaction(store, run)
+    return in_transaction(store, run, ctx)
 
 
 def _open_pay_later(s: Store, b: Dict[str, Any], agency_id: int, later: Dict[str, Any], price, upfront, outstanding) -> None:
@@ -685,7 +685,7 @@ def reverse_tickets(booking_id: int, ticket_numbers: Sequence[str], release_book
             for e in _open_hold_entries(s, booking_id=booking_id):
                 _release_entry(s, e, event, None, ctx)
         return result
-    return in_transaction(store, run)
+    return in_transaction(store, run, ctx)
 
 
 # ── Refund ───────────────────────────────────────────────────────────────────
@@ -837,7 +837,7 @@ def refund_tickets(booking_id: int, ticket_numbers: Sequence[str], net_refund: A
             result["tiers"].append({"tier": TIER_SUB, "agency_id": c["agency_id"], "amount": str(amount),
                                     "entry_no": posted.entry_no})
         return result
-    return in_transaction(store, run)
+    return in_transaction(store, run, ctx)
 
 
 # ── Reissue (exchange) ───────────────────────────────────────────────────────
@@ -863,14 +863,14 @@ def prepare_extra(booking_id: int, amount: Any, currency: str, ctx: Context, tic
             target = t.amount + (reissue_fee.amount if t.tier == TIER_PLATFORM else ZERO)
             if target > 0:
                 _hold_up_to(s, b, t, target, held, "reissue", "Reissue hold", ctx)
-    in_transaction(store, run)
+    in_transaction(store, run, ctx)
 
 
 def release_extra_holds(booking_id: int, ctx: Context, store: Optional[Store] = None) -> None:
     def run(s: Store) -> None:
         for e in _open_hold_entries(s, booking_id=booking_id, event="reissue"):
             _release_entry(s, e, "reissue", "Reissue not completed", ctx)
-    in_transaction(store, run)
+    in_transaction(store, run, ctx)
 
 
 def charge_extra(booking_id: int, amount: Any, currency: str, old_ticket_numbers: Sequence[str], reference: str,
@@ -988,4 +988,4 @@ def charge_extra(booking_id: int, amount: Any, currency: str, old_ticket_numbers
                 for row in s.rows("SELECT id FROM at_flight_reissues WHERE new_ticket_id = :t", t=tk["id"]):
                     s.update("at_flight_reissues", int(row["id"]), {"service_fee": s4(part)})
         return result
-    return in_transaction(store, run)
+    return in_transaction(store, run, ctx)

@@ -540,3 +540,18 @@ CREATE TABLE "at_pricing_snapshots" (
     "snapshot_type" TEXT,
     "metadata" TEXT
 );
+
+CREATE TABLE "activity_log" (
+    "id" INTEGER PRIMARY KEY AUTOINCREMENT,
+    "log_name" TEXT,
+    "description" TEXT NOT NULL,
+    "subject_type" TEXT,
+    "event" TEXT,
+    "subject_id" INTEGER,
+    "causer_type" TEXT,
+    "causer_id" INTEGER,
+    "properties" TEXT,
+    "batch_uuid" TEXT,
+    "created_at" TEXT,
+    "updated_at" TEXT
+);

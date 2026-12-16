@@ -35,6 +35,7 @@ class Store:
         self.is_mysql = db.get_bind().dialect.name == "mysql"
         self._now = now
         self._accounts: Dict[str, int] = {}
+        self.actor: Optional[Any] = None  # journal.Context of the caller, for the audit log
 
     # ── Time ─────────────────────────────────────────────────────────────
     def now(self) -> datetime.datetime:
@@ -106,12 +107,13 @@ def finance_transaction(session_factory=None) -> Iterator[Store]:
         db.close()
 
 
-def in_transaction(store: Optional[Store], fn: Callable[[Store], Any]) -> Any:
-    """Runs `fn` in the caller's transaction when one is given, else in a new one."""
-    if store is not None:
-        return fn(store)
-    with finance_transaction() as s:
-        return fn(s)
+def in_transaction(store: Optional[Store], fn: Callable[[Store], Any], ctx: Optional[Any] = None) -> Any:
+    """Runs `fn` in the caller's transaction when one is given, else in a new one. `ctx` says who is acting."""
+    if store is None:
+        with finance_transaction() as s:
+            return in_transaction(s, fn, ctx)
+    store.actor = ctx or store.actor
+    return fn(store)
 
 
 def agency_name(store: Store, agency_id: Optional[int]) -> str:

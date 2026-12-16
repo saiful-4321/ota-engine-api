@@ -14,7 +14,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.helpers.finance import integrity, postings, store
+from app.helpers.finance import audit, integrity, postings, store
 from app.helpers.finance.journal import Context
 from app.helpers.finance.wallets import AGENCY_MODEL, WalletError
 
@@ -59,6 +59,13 @@ class FinanceTestCase(unittest.TestCase):
     def tearDown(self):
         if self.books_must_agree:
             self.assertTrue(integrity.verify()["ok"], integrity.verify())
+            self.assertEqual(self.unlogged(), [], "Money moved without an audit log row")
+
+    def unlogged(self):
+        """Journal entries and approved transactions that left no activity_log row."""
+        sql = "SELECT id, uuid FROM {} AND id NOT IN (SELECT subject_id FROM activity_log WHERE subject_type = :model)"
+        return (self.query(sql.format("fin_journal_entries WHERE 1 = 1"), model=audit.ENTRY_MODEL)
+                + self.query(sql.format("fin_transactions WHERE status = 'approved'"), model=audit.TRANSACTION_MODEL))
 
     # ── Reading and writing ──────────────────────────────────────────────
     def query(self, sql, **params):

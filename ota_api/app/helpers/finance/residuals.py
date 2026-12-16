@@ -213,7 +213,7 @@ def record_residual(session_or_none, *, booking_id: int, agency_id: int, quote_i
                "refundable_source": source_of(refundable_source), "ctx": ctx.to_dict()}
     store = _as_store(session_or_none)
     try:
-        return in_transaction(store, lambda s: _record(s, payload, ctx))
+        return in_transaction(store, lambda s: _record(s, payload, ctx), ctx)
     except Exception as exc:
         queue.enqueue(QUEUE_EVENT, hold_key(int(booking_id), str(quote_id), str(old_ticket_number)), payload, exc,
                       booking_id=int(booking_id))
@@ -225,7 +225,8 @@ def record_residual(session_or_none, *, booking_id: int, agency_id: int, quote_i
 
 def retry_from_queue(payload: Dict[str, Any]) -> Dict[str, Any]:
     """Posting-queue handler: raises on failure so the queue retries."""
-    return in_transaction(None, lambda s: _record(s, payload, Context.from_dict(payload.get("ctx"))))
+    ctx = Context.from_dict(payload.get("ctx"))
+    return in_transaction(None, lambda s: _record(s, payload, ctx), ctx)
 
 
 # ── Confirmation of an assumed residual, and reversal of a held one ────────────
@@ -271,7 +272,7 @@ def confirm(residual_id: int, outcome: str, ctx: Context, reason: Optional[str] 
         s.update("fin_reissue_residuals", r["id"], {"status": HELD, "refundable": 1, "journal_entry_id": posted.entry_id,
                                                     "updated_at": now})
         return _result(s.row("SELECT * FROM fin_reissue_residuals WHERE id = :id", id=r["id"]), posted.entry_no)
-    return in_transaction(store, run)
+    return in_transaction(store, run, ctx)
 
 
 def reverse(residual_id: int, reason: str, ctx: Context, store: Optional[Store] = None) -> Dict[str, Any]:
@@ -321,7 +322,7 @@ def reverse(residual_id: int, reason: str, ctx: Context, store: Optional[Store] 
                                                     "decided_at": now, "reason": reason[:500], "updated_at": now})
         return {**_result(s.row("SELECT * FROM fin_reissue_residuals WHERE id = :id", id=r["id"]), posted.entry_no),
                 "reversal_of_id": original}
-    return in_transaction(store, run)
+    return in_transaction(store, run, ctx)
 
 
 # ── Settlement ───────────────────────────────────────────────────────────────
@@ -384,7 +385,7 @@ def settle(residual_id: int, agent_amount: Any, approval_request_id: Optional[in
             "updated_at": now})
         return {"status": SETTLED, "entry_no": posted.entry_no, "doc_no": posted.doc_no,
                 "agent_amount": s4(to_agent), "company_amount": s4(to_company)}
-    return in_transaction(store, run)
+    return in_transaction(store, run, ctx)
 
 
 # ── What agent-facing channels show ─────────────────────────────────────────

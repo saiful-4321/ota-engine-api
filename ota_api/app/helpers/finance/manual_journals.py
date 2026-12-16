@@ -86,4 +86,4 @@ def post(manual_journal_id: int, approval_request_id: Optional[int], ctx: Contex
             meta={"reference": m["reference"]} if m["reference"] else None))
         s.update("fin_manual_journals", m["id"], {"journal_entry_id": posted.entry_id, "updated_at": s.now()})
         return {"status": "posted", "entry_no": posted.entry_no}
-    return in_transaction(store, run)
+    return in_transaction(store, run, ctx)

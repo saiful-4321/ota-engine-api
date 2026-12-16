@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Dict, Optional
 
+from app.helpers.finance import audit
 from app.helpers.finance.money import D, ZERO, q4, s4
 from app.helpers.finance.store import Store, new_uuid
 
@@ -83,13 +84,19 @@ def lock(store: Store, wallet_id: int) -> Wallet:
 def _transaction(store: Store, wallet_id: int, tx_type: str, amount: Decimal, balance_after: Decimal,
                  description: str, ref_type: Optional[str], ref_id: Optional[int], meta: Dict[str, Any]) -> int:
     now = store.now()
-    return store.insert("fin_transactions", {
+    transaction_id = store.insert("fin_transactions", {
         "uuid": new_uuid(), "wallet_id": wallet_id, "type": tx_type, "status": "approved",
         "amount": s4(amount), "balance_after": s4(balance_after),
         "reference_type": ref_type, "reference_id": str(ref_id) if ref_id is not None else None,
         "description": description, "meta": json.dumps(meta, default=str) if meta else None,
         "created_at": now, "updated_at": now,
     })
+    data = {"wallet_id": wallet_id, "type": tx_type, "status": "approved", "amount": s4(amount),
+            "balance_after": s4(balance_after), "description": description}
+    if "hold_id" in meta:
+        data["hold_id"] = meta["hold_id"]
+    audit.record(store, audit.CREATED, audit.TRANSACTION_MODEL, transaction_id, f"{tx_type}: {description}", data)
+    return transaction_id
 
 
 def place_hold(store: Store, wallet_id: int, amount: Decimal, reason: str, agency_name: str,

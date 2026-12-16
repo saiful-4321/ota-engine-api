@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
-from app.helpers.finance import suppliers
+from app.helpers.finance import audit, suppliers
 from app.helpers.finance.money import BASE_CURRENCY, ZERO, q4, s4
 from app.helpers.finance.store import Store, new_uuid
 from app.helpers.finance.wallets import WalletError
@@ -308,4 +308,7 @@ def post(store: Store, entry: Entry) -> Posted:
             "issued_at": now,
         })
 
+    audit.record(store, audit.CREATED, audit.ENTRY_MODEL, entry_id, f"{entry_no}: {entry.description or entry.event_type}",
+                 {"entry_no": entry_no, "event_type": entry.event_type, "ledger": entry.ledger, "total": s4(total),
+                  "booking_id": entry.booking_id, "document": doc_no, "reversal_of_id": entry.reversal_of_id}, ctx)
     return Posted(entry_id=entry_id, entry_no=entry_no, doc_no=doc_no, created=True)
