@@ -50,7 +50,7 @@ except ImportError:          # pragma: no cover - depends on deployment order
 from app.helpers.flight.registry import resolve_request_service, resolve_supplier, resolve_booking_supplier
 from app.helpers.pricing.service import (
     CHARGED_GROSS, CHARGED_NET, MODE_LIVE, MODE_OFF, agent_charge_bdt, charged_net, price_booking, price_quote,
-    pricing_mode,
+    pricing_mode, ticket_commission_rates,
 )
 from app.helpers.pricing.flight_fare import booking_pax
 from app.utils.flight.errors import ExchangeInProgressError, OperationNotSupportedError, PartialExchangeError, PriceChangedError
@@ -513,7 +513,8 @@ def issue_ticket(request: TicketingRequest, query_supplier: Optional[str], calle
         svc.release_quote(quote)
         raise
 
-    # 4. Issue
+    # 4. Issue (the ticket claims the commission the booking recorded)
+    quote["commission_rates"] = ticket_commission_rates((snapshot or {}).get("pricing"))
     try:
         response = svc.issue_ticket(request, quote)
     except Exception as exc:

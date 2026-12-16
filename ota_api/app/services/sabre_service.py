@@ -433,6 +433,14 @@ def _is_active_fare(fare: dict) -> bool:
     return status in ("A", "ACTIVE")
 
 
+def _pax_type(code: Any) -> str:
+    """adult, child or infant for a Sabre traveller type (CNN, C07, INF, INS ...); anything else is an adult fare."""
+    code = str(code or "").upper()
+    if re.fullmatch(r"C(NN|HD|\d\d)?", code):
+        return "child"
+    return "infant" if code in ("INF", "INS") else "adult"
+
+
 def extract_booking_fares(booking: dict) -> dict:
     """
     Reads the stored price quotes from a Booking Management getBooking response (`fares`, one entry
@@ -441,7 +449,8 @@ def extract_booking_fares(booking: dict) -> dict:
     When a PNR holds several PQs for the same travellers (e.g. after a reprice), only the newest one
     per traveller group is kept, so tickets are never issued twice for the same passenger.
 
-    Returns: total_fare, base_fare, tax_amount, currency, quote_numbers (empty when no active PQ).
+    Returns: total_fare, base_fare, tax_amount, currency, quote_numbers (empty when no active PQ)
+    and quote_pax_types (adult/child/infant per quote number).
     """
     data = (booking or {}).get("trip", booking or {})
     latest: Dict[tuple, dict] = {}
@@ -453,7 +462,8 @@ def extract_booking_fares(booking: dict) -> dict:
         if group not in latest or rid > int(_to_float(latest[group].get("recordId")) or 0):
             latest[group] = fare
 
-    pricing = {"total_fare": 0.0, "base_fare": 0.0, "tax_amount": 0.0, "currency": None, "quote_numbers": []}
+    pricing = {"total_fare": 0.0, "base_fare": 0.0, "tax_amount": 0.0, "currency": None, "quote_numbers": [],
+               "quote_pax_types": {}}
     for fare in latest.values():
         totals = fare.get("totals") or {}
         travellers = len(fare.get("travelerIndices") or []) or 1
@@ -462,7 +472,10 @@ def extract_booking_fares(booking: dict) -> dict:
         pricing["tax_amount"] += _to_float(totals.get("taxes")) * travellers
         pricing["currency"] = pricing["currency"] or totals.get("currencyCode")
         if fare.get("recordId") is not None:
-            pricing["quote_numbers"].append(int(_to_float(fare["recordId"])))
+            number = int(_to_float(fare["recordId"]))
+            pricing["quote_numbers"].append(number)
+            pricing["quote_pax_types"][number] = _pax_type(
+                fare.get("requestedTravelerType") or fare.get("pricedTravelerType"))
 
     # With exactly one PQ per traveller group, Sabre's own grand total is authoritative
     flight_totals = _as_list((data.get("payments") or {}).get("flightTotals"))
@@ -978,7 +991,8 @@ class SabreFlightService(SabreBaseService):
             )
         return {
             "amount": pricing["total_fare"], "base": pricing["base_fare"], "tax": pricing["tax_amount"],
-            "currency": pricing["currency"], "context": {"quote_numbers": pricing["quote_numbers"]},
+            "currency": pricing["currency"],
+            "context": {"quote_numbers": pricing["quote_numbers"], "quote_pax_types": pricing["quote_pax_types"]},
         }
 
     def issue_ticket(self, ticketing_params: TicketingRequest, quote: dict) -> dict:
@@ -986,46 +1000,57 @@ class SabreFlightService(SabreBaseService):
         Issues e-tickets for the given PNR against the price quote record(s) from quote_issue().
 
         quote_issue() re-reads the active stored PQ(s) and the price guard confirms that amount first;
-        exactly those PQ records are ticketed. Commission comes from the supplier configuration
-        (settings.commission_percent), never from the API caller.
+        exactly those PQ records are ticketed. Each claims its passenger type's `commission_rates` percent
+        (what the booking recorded from the supplier), or 0 when the booking recorded none.
 
         DesignatePrinter notes (Sabre REST AirTicketRQ v1.3.0):
           - Ticket.CountryCode : BSP/ARC country for settlement — LNIATA is invalid on this node.
           - Hardcopy / InvoiceItinerary LNIATA: optional, only sent when configured.
         """
-        quote_numbers = ((quote or {}).get("context") or {}).get("quote_numbers") or [1]
+        context = quote.get("context") or {}
+        quote_numbers = context.get("quote_numbers") or [1]
+        pax_types = context.get("quote_pax_types") or {}
+        rates = quote.get("commission_rates") or {}
+
+        records_by_rate: Dict[float, list] = {}
+        for number in quote_numbers:
+            # A booking priced as one block (no fare breakdown) has only the adult rate, recorded for everyone
+            rate = rates.get(pax_types.get(number), rates.get("adult", 0))
+            records_by_rate.setdefault(rate, []).append({"Number": int(number)})
+
         payload = self._air_ticket_payload(
-            ticketing_params.pnr, [{"Number": int(n)} for n in quote_numbers],
+            ticketing_params.pnr, records_by_rate,
             fop_type=ticketing_params.fop_type, country=ticketing_params.country_code,
             printer=ticketing_params.printer_id,
         )
-        print(f"[Issue] Ticketing PNR {ticketing_params.pnr} with PQ records {quote_numbers}", flush=True)
+        print(f"[Issue] Ticketing PNR {ticketing_params.pnr} with PQ records by commission percent {records_by_rate}", flush=True)
         return self._post(SabreEndpoints.ISSUE_TICKET, payload, "Ticketing",
                           timeout=120, unknown_outcome_on_timeout=True)
 
-    def _air_ticket_payload(self, pnr: str, records: list, fop_type: Optional[str] = None,
+    def _air_ticket_payload(self, pnr: str, records_by_rate: Dict[float, list], fop_type: Optional[str] = None,
                             country: Optional[str] = None, printer: Optional[str] = None) -> dict:
-        """AirTicketRQ v1.3.0 for the given PQ records (or PQR records with Reissue=true)."""
+        """
+        AirTicketRQ v1.3.0 for PQ records (or PQR records with Reissue=true), grouped by the commission
+        percent they claim. The percent is always sent, 0 included: a claim the books don't hold ends in an ADM.
+        """
         lniata = printer or self.lniata
         printers: dict = {"Ticket": {"CountryCode": country or self.config.country_code or "BD"}}
         if lniata:
             printers["Hardcopy"] = {"LNIATA": lniata}
             printers["InvoiceItinerary"] = {"LNIATA": lniata}
 
-        ticketing: dict = {
+        ticketing = [{
             "FOP_Qualifiers": {"BasicFOP": {"Type": fop_type or "CA"}},
             "PricingQualifiers": {"PriceQuote": [{"Record": records}]},
-        }
-        commission = (self.config.settings or {}).get("commission_percent", 7)
-        if commission is not None:
-            ticketing["MiscQualifiers"] = {"Commission": {"Percent": float(commission)}}
+            "MiscQualifiers": {"Commission": {"Percent": float(rate)}},
+        } for rate, records in records_by_rate.items()]
 
         return {
             "AirTicketRQ": {
                 "version": "1.3.0",
                 "DesignatePrinter": {"Printers": printers},
                 "Itinerary": {"ID": pnr},
-                "Ticketing": [ticketing],
+                "Ticketing": ticketing,
                 "PostProcessing": {
                     "EndTransaction": {"Source": {"ReceivedFrom": f"{self.pcc} WEB"}}
                 }
@@ -1358,7 +1383,8 @@ class SabreFlightService(SabreBaseService):
                 self._raise_exchange_blocker(result, "Exchange commit")
             pqr = result["pqr_number"]
 
-        payload = self._air_ticket_payload(params.pnr, [{"Number": int(pqr), "Reissue": True}])
+        # No commission: the books record none from the airline on a reissue
+        payload = self._air_ticket_payload(params.pnr, {0: [{"Number": int(pqr), "Reissue": True}]})
         try:
             res = self._post(SabreEndpoints.ISSUE_TICKET, payload, "Reissue",
                              timeout=120, unknown_outcome_on_timeout=True)

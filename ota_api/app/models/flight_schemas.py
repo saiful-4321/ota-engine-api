@@ -286,7 +286,7 @@ class TicketingRequest(BaseModel):
     printer_id: Optional[str] = Field(None, description="Optional specific printer LNIATA or ID")
     validating_carrier: Optional[str] = Field(None, description="Optional two-letter airline code to use as validating carrier")
     fop_type: Optional[str] = Field("CA", description="Form of payment type (CA=Cash, CK=Check). Card FOP is not supported by this API.")
-    commission_percent: Optional[float] = Field(None, description="DEPRECATED — ignored. Commission comes from the supplier configuration.")
+    commission_percent: Optional[float] = Field(None, description="DEPRECATED — ignored. Commission comes from the pricing recorded on the booking.")
     reissue: Optional[bool] = Field(False, description="DEPRECATED — reissues must use /ticket/exchange/quote + /ticket/exchange.")
     quote_number: Optional[int] = Field(None, description="DEPRECATED — ignored. The fare is re-priced and the fresh quote is ticketed.")
     supplier: Optional[str] = Field(None, description=_SUPPLIER_DESC)

@@ -135,6 +135,26 @@ def _commission_by_pax(data: Dict[str, Any], layer_name: str) -> Dict[str, Dict[
             for line in layer.get("pax_details") or []}
 
 
+def ticket_commission_rates(record: Optional[Dict[str, Any]]) -> Dict[str, float]:
+    """
+    The commission percent to claim on the airline ticket, per passenger type: the base commission the
+    booking recorded from the supplier. The ticket then claims what the books take, and no more.
+    Additional, tax and segment commission are not a percent of the base fare, so they are not claimed here.
+    Empty (claim nothing) for a booking charged the airline fare or priced without a supplier rule.
+    """
+    if not charged_net(record):
+        return {}
+    fares = (record.get("inputs") or {}).get("fare") or {}
+    rates = {}
+    for pax_type, parts in _commission_by_pax({"trace": record.get("trace") or []}, "supplier").items():
+        fare = fares.get(pax_type) or {}
+        if not fare.get("count"):
+            continue
+        base_fare = Decimal(str(fare.get("base_fare") or 0))
+        rates[pax_type] = float(_q2(Decimal(str(parts["base"] or 0)) / base_fare * 100)) if base_fare > 0 else 0.0
+    return rates
+
+
 def _passenger_lines(data: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Per passenger type, one passenger's fare and the agency's commission (by part) and markup."""
     earned = _commission_by_pax(data, "agent_commission")
