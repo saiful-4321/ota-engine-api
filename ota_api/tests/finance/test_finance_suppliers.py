@@ -76,10 +76,15 @@ class SupplierAccountTest(FinanceTestCase):
         self.assertAccounts({"1100": 200900, "2100": -200000, "4110": -900})
         self.assertSupplierBalance(bsp, 0)
 
-    @unittest.expectedFailure   # F4: not blocked yet. Remove this line with the fix.
     def test_a_ticket_without_a_supplier_account_is_refused(self):
-        with self.assertRaises(Exception):
-            booking.prepare_issue(self.booking(self.agency_id), self.agency_id, NET, "BDT", self.ctx)
+        booking_id = self.booking(self.agency_id)
+        self.assertRefused("no_supplier_account", booking.prepare_issue, booking_id, self.agency_id, NET, "BDT", self.ctx)
+        self.assertWallet(self.agency_id, 200000)
+
+    def test_an_inactive_account_does_not_count(self):
+        self.supplier_account("bsp", is_active=0)
+        booking_id = self.booking(self.agency_id)
+        self.assertRefused("no_supplier_account", booking.prepare_issue, booking_id, self.agency_id, NET, "BDT", self.ctx)
 
 
 class MemoTest(FinanceTestCase):

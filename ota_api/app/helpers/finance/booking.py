@@ -448,7 +448,7 @@ def prepare_issue(booking_id: int, acting_agency_id: int, fare_amount: Any, fare
         pax = _pax_count(s, booking_id)
         tiers = quote(s, acting_agency_id, fare_amount, fare_currency, pax)
         platform = next(t for t in tiers if t.tier == TIER_PLATFORM)
-        suppliers.assert_can_issue(s, suppliers.for_booking(s, b), platform.amount, f"PNR {b['pnr_code']}")
+        suppliers.assert_can_issue(s, suppliers.require_for_booking(s, b), platform.amount, f"PNR {b['pnr_code']}")
         issue_fee = fees.compute(s, fees.ISSUE, platform.agency_id, platform.amount, tickets=pax)
         out = []
         for t in tiers:
@@ -856,7 +856,7 @@ def prepare_extra(booking_id: int, amount: Any, currency: str, ctx: Context, tic
         if q4(amount) <= 0 and reissue_fee.amount <= 0:
             return
         if q4(amount) > 0:
-            suppliers.assert_can_issue(s, suppliers.for_booking(s, b), platform.amount, f"the reissue of PNR {b['pnr_code']}")
+            suppliers.assert_can_issue(s, suppliers.require_for_booking(s, b), platform.amount, f"the reissue of PNR {b['pnr_code']}")
         held: Dict[int, Any] = defaultdict(lambda: ZERO)
         for t in tiers:
             _assert_base_currency(t)

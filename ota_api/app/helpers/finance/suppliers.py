@@ -90,10 +90,20 @@ def for_booking(store: Store, booking: Dict[str, Any]) -> Optional[SupplierAccou
     return SupplierAccount.from_row(row) if row else None
 
 
-def assert_can_issue(store: Store, account: Optional[SupplierAccount], amount_bdt: Decimal, label: str) -> None:
-    """Refuses before the supplier is called when a prepaid deposit is short or a credit line is full."""
+def require_for_booking(store: Store, booking: Dict[str, Any]) -> SupplierAccount:
+    """for_booking(), refusing when there is none: without an account nobody knows whom the ticket is owed to."""
+    account = for_booking(store, booking)
     if account is None:
-        return
+        name = store.scalar("SELECT name FROM suppliers WHERE id = :id", id=booking_supplier_id(store, booking))
+        raise WalletError(
+            f"{name or 'The supplier'} has no active default account, so PNR {booking['pnr_code']} can't be ticketed. "
+            "Add or activate one in Finance → Supplier Accounts.",
+            code="no_supplier_account", http_status=409)
+    return account
+
+
+def assert_can_issue(store: Store, account: SupplierAccount, amount_bdt: Decimal, label: str) -> None:
+    """Refuses before the supplier is called when a prepaid deposit is short or a credit line is full."""
     acct = get(store, account.id, lock=True) or account
     amount = q4(amount_bdt)
     if acct.settlement_type == PREPAID and acct.balance < amount:
