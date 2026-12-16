@@ -497,11 +497,10 @@ def issue_ticket(request: TicketingRequest, query_supplier: Optional[str], calle
     # 3. Payment: hold the price on the booking agency's wallet(s) — refused (402) before anything is issued
     ctx = Context.from_caller(caller)
     booking_id, agency_id = _payer(snapshot, caller)
-    if request.confirmed_total is not None:
-        charge_amount, charge_currency = request.confirmed_total, request.confirmed_currency or quote["currency"]
-    else:
-        charge_amount, charge_currency = quote["amount"], quote["currency"]
-    charge_amount, charge_currency = _issue_charge(snapshot, charge_amount, charge_currency)
+    # The charge comes from the airline's live fare and the pricing locked at booking. confirmed_total is only
+    # the client's agreement to that fare (checked above): charging it would bill whatever a client sends.
+    charge_amount, charge_currency = _issue_charge(
+        snapshot, quote["amount"], quote["currency"] or request.confirmed_currency or "BDT")
     pay_later = None
     try:
         if request.pay_later:
