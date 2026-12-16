@@ -1,0 +1,279 @@
+"""Journal rules, and the money of a ticket: hold, issue, void, refund, reissue, and the sub agent's books."""
+
+import datetime
+import unittest
+from unittest import mock
+
+from app.helpers.finance import booking, journal, postings
+from app.helpers.finance.journal import Entry, Line
+from app.helpers.finance.money import D
+from app.helpers.finance.store import finance_transaction
+
+from tests.finance.finance_db import GROSS, NET, FinanceTestCase
+
+DEPOSIT = 200000
+
+
+class JournalRulesTest(FinanceTestCase):
+    def post(self, key, lines):
+        with finance_transaction() as s:
+            return journal.post(s, Entry(event_type="test", idempotency_key=key, lines=lines))
+
+    def test_an_unbalanced_entry_is_refused(self):
+        with self.assertRaises(journal.UnbalancedEntryError):
+            self.post("k", [Line("1100", debit=D(100)), Line("2900", credit=D(99))])
+        self.assertEqual(self.count("fin_journal_entries"), 0)
+
+    def test_a_line_needs_exactly_one_positive_side(self):
+        for line in (Line("1100"), Line("1100", debit=D(5), credit=D(5)), Line("1100", debit=D(-5))):
+            with self.assertRaises(journal.UnbalancedEntryError):
+                self.post("k", [line])
+
+    def test_the_same_key_posts_once_and_leaves_no_gap_in_the_numbers(self):
+        lines = [Line("1100", debit=D(100)), Line("2900", credit=D(100))]
+        first, again, second = self.post("a", lines), self.post("a", lines), self.post("b", lines)
+
+        self.assertEqual((first.entry_no, again.entry_no, second.entry_no),
+                         ("JE-2026-000001", "JE-2026-000001", "JE-2026-000002"))
+        self.assertFalse(again.created)
+
+
+class TicketMoneyTest(FinanceTestCase):
+    def setUp(self):
+        super().setUp()
+        self.agency_id = self.agency(deposit=DEPOSIT)
+        self.bsp = self.supplier_account("bsp")
+
+    def issued(self, **options) -> int:
+        booking_id = self.booking(self.agency_id, **options)
+        booking.settle_issue(booking_id, self.agency_id, NET, "BDT", self.ctx)
+        return booking_id
+
+    # ── Hold and issue ───────────────────────────────────────────────────
+    def test_a_booking_only_holds_money(self):
+        key = booking.reserve(self.agency_id, NET, "BDT", 1, None, self.ctx)
+
+        self.assertWallet(self.agency_id, DEPOSIT, on_hold=NET)
+        self.assertAccounts({"1100": DEPOSIT, "2100": -DEPOSIT})
+
+        booking.cancel_reservation(key, "Cancelled", self.ctx)
+        self.assertWallet(self.agency_id, DEPOSIT)
+
+    def test_a_booking_needs_enough_available_money(self):
+        poor = self.agency(deposit=10000, credit_limit=28619)
+        self.assertRefused("insufficient_funds", booking.reserve, poor, NET, "BDT", 1, None, self.ctx)
+
+        self.execute("UPDATE fin_wallets SET credit_limit = 28620 WHERE payable_id = :a", a=poor)
+        booking.reserve(poor, NET, "BDT", 1, None, self.ctx)
+        self.assertWallet(poor, 10000, on_hold=NET)
+
+    def test_held_money_cannot_be_used_for_another_booking(self):
+        agency_id = self.agency(deposit=NET * 2 - 1)
+        booking.reserve(agency_id, NET, "BDT", 1, None, self.ctx)
+        self.assertRefused("insufficient_funds", booking.reserve, agency_id, NET, "BDT", 1, None, self.ctx)
+        self.assertWallet(agency_id, NET * 2 - 1, on_hold=NET)
+
+    def test_a_frozen_wallet_cannot_book(self):
+        self.execute("UPDATE fin_wallets SET is_frozen = 1")
+        self.assertRefused("wallet_frozen", booking.reserve, self.agency_id, NET, "BDT", 1, None, self.ctx)
+
+    def test_an_expired_hold_is_released(self):
+        booking.reserve(self.agency_id, NET, "BDT", 1, self.now + datetime.timedelta(hours=1), self.ctx)
+        self.assertEqual(booking.expire_holds(), 0)
+
+        self.now += datetime.timedelta(hours=2)
+        self.assertEqual(booking.expire_holds(), 1)
+        self.assertWallet(self.agency_id, DEPOSIT)
+
+    def test_issue_releases_the_hold_and_splits_the_price(self):
+        booking_id = self.booking(self.agency_id)
+        booking.attach(booking.reserve(self.agency_id, NET, "BDT", 1, None, self.ctx), booking_id, "PNR", None)
+
+        result = booking.settle_issue(booking_id, self.agency_id, NET, "BDT", self.ctx)
+
+        self.assertEqual(result["tiers"][0]["invoice"], "INV-2026-00001")
+        self.assertWallet(self.agency_id, DEPOSIT - NET)
+        self.assertSupplierBalance(self.bsp, 37200)
+        self.assertAccounts({"1100": DEPOSIT, "2100": -(DEPOSIT - NET), "2200": -37200, "4100": -2800, "4200": -500,
+                             "2400": -120, "5100": 2000})
+
+    def test_issue_charges_once(self):
+        booking_id = self.issued()
+        self.assertEqual(booking.settle_issue(booking_id, self.agency_id, NET, "BDT", self.ctx)["status"], "already_charged")
+        self.assertWallet(self.agency_id, DEPOSIT - NET)
+
+    def test_issue_holds_only_what_the_booking_did_not(self):
+        booking_id = self.booking(self.agency_id)
+        booking.attach(booking.reserve(self.agency_id, NET, "BDT", 1, None, self.ctx), booking_id, "PNR", None)
+
+        booking.prepare_issue(booking_id, self.agency_id, NET + 380, "BDT", self.ctx)
+        self.assertWallet(self.agency_id, DEPOSIT, on_hold=NET + 380)
+
+        booking.release_issue_holds(booking_id, self.ctx)   # the airline refused: the booking hold stays
+        self.assertWallet(self.agency_id, DEPOSIT, on_hold=NET)
+
+    def test_an_unknown_issue_outcome_keeps_the_money_held(self):
+        booking_id = self.booking(self.agency_id)
+        booking.prepare_issue(booking_id, self.agency_id, NET, "BDT", self.ctx)
+        booking.mark_issue_unknown(booking_id)
+
+        self.now += datetime.timedelta(hours=1)   # an ordinary issue hold lasts 30 minutes
+        self.assertEqual(booking.expire_holds(), 0)
+        self.assertWallet(self.agency_id, DEPOSIT, on_hold=NET)
+
+    def test_a_foreign_fare_is_charged_in_taka(self):
+        self.insert("currencies", code="BDT", exchange_rate=1)
+        self.insert("currencies", code="USD", exchange_rate="0.008")
+        booking_id = self.booking(self.agency_id, net=False)
+        booking.settle_issue(booking_id, self.agency_id, 300, "USD", self.ctx)
+        self.assertWallet(self.agency_id, DEPOSIT - 37500)
+
+    # ── Void ─────────────────────────────────────────────────────────────
+    def test_void_puts_every_account_back(self):
+        before = self.accounts()
+        booking_id = self.issued(tickets=2)
+
+        for _ in range(2):   # a repeat credits nothing more
+            booking.reverse_tickets(booking_id, self.tickets(booking_id), True, self.ctx)
+
+        self.assertEqual(self.accounts(), before)
+        self.assertWallet(self.agency_id, DEPOSIT)
+        self.assertSupplierBalance(self.bsp, 0)
+
+    def test_voiding_one_of_two_tickets_returns_its_half(self):
+        booking_id = self.issued(tickets=2)
+        booking.reverse_tickets(booking_id, self.tickets(booking_id)[:1], False, self.ctx)
+        self.assertWallet(self.agency_id, DEPOSIT - NET / 2)
+
+    # ── Refund ───────────────────────────────────────────────────────────
+    def refund(self, amount, **options):
+        booking_id = self.issued(**options)
+        return booking.refund_tickets(booking_id, self.tickets(booking_id), amount, "BDT", self.ctx)["tiers"][0]
+
+    def test_a_full_refund_takes_the_agent_commission_back(self):
+        result = self.refund(GROSS)
+
+        self.assertEqual((D(result["amount"]), D(result["commission_recalled"])), (D(38000), D(2000)))
+        self.assertWallet(self.agency_id, DEPOSIT - NET + 38000)
+        self.assertNotIn("5100", self.accounts())
+
+    def test_a_partial_refund_takes_commission_back_in_proportion(self):
+        result = self.refund(20000)
+        self.assertEqual((D(result["amount"]), D(result["commission_recalled"])), (D(19000), D(1000)))
+
+    def test_full_mode_takes_all_the_commission_back_on_a_partial_refund(self):
+        self.assertEqual(D(self.refund(20000, refund_mode="full")["amount"]), D(18000))
+
+    def test_a_refund_never_exceeds_what_was_charged(self):
+        self.refund(GROSS, refund_mode="none")
+        self.assertWallet(self.agency_id, DEPOSIT)
+
+    def test_a_refund_is_credited_once(self):
+        booking_id = self.issued()
+        for _ in range(2):
+            booking.refund_tickets(booking_id, self.tickets(booking_id), GROSS, "BDT", self.ctx)
+        self.assertWallet(self.agency_id, DEPOSIT - NET + 38000)
+
+    @unittest.expectedFailure   # F2: the airline's commission recall is not posted. Remove this line with the fix.
+    def test_after_a_full_refund_nothing_is_owed_and_no_commission_is_left(self):
+        self.refund(GROSS)
+        accounts = self.accounts()
+        self.assertNotIn("4100", accounts)
+        self.assertNotIn("2200", accounts)
+
+    # ── Reissue ──────────────────────────────────────────────────────────
+    def reissue(self, amount, fare_difference=0, **options) -> int:
+        booking_id = self.issued(**options)
+        old = self.query("SELECT * FROM at_flight_tickets WHERE booking_id = :b", b=booking_id)[0]
+        self.ticket(booking_id, "NEW", old["passenger_id"], GROSS + amount, replaces=old["id"])
+        for _ in range(2):   # a repeat charges nothing more
+            booking.charge_extra(booking_id, amount, "BDT", [old["ticket_number"]], "R1", self.ctx,
+                                 fare_difference=fare_difference)
+        return booking_id
+
+    def test_a_reissue_charges_the_difference_and_a_later_void_returns_everything(self):
+        booking_id = self.reissue(5000)
+        self.assertWallet(self.agency_id, DEPOSIT - NET - 5000)
+        self.assertSupplierBalance(self.bsp, 37200 + 5000)
+
+        booking.reverse_tickets(booking_id, ["NEW"], False, self.ctx)
+        self.assertWallet(self.agency_id, DEPOSIT)
+
+    def test_a_reissue_pays_commission_only_when_the_rule_says_so(self):
+        self.reissue(5000, fare_difference=4000, reissue_rate="0.05")
+        self.assertWallet(self.agency_id, DEPOSIT - NET - 4800)
+
+    def test_a_reissue_is_held_before_the_airline_is_asked(self):
+        booking_id = self.issued()
+        booking.prepare_extra(booking_id, 5000, "BDT", self.ctx)
+        self.assertWallet(self.agency_id, DEPOSIT - NET, on_hold=5000)
+        booking.release_extra_holds(booking_id, self.ctx)
+        self.assertWallet(self.agency_id, DEPOSIT - NET)
+
+
+class SubAgentTest(FinanceTestCase):
+    def test_the_sub_agent_pays_its_main_agency_in_a_separate_ledger(self):
+        main = self.agency("Main", deposit=100000)
+        sub = self.agency("Sub", deposit=100000, parent=main)
+        self.insert("sub_agency_pricing_rules", parent_agency_id=main, sub_agency_id=sub, adjustment="markup",
+                    amount_type="flat", value=1000, flat_basis="per_booking", is_active=1)
+        booking_id = self.booking(sub, net=False)
+
+        booking.settle_issue(booking_id, sub, GROSS, "BDT", self.ctx)
+        self.assertWallet(main, 60000)
+        self.assertWallet(sub, 59000)
+        self.assertAccounts({"2100": 41000, "4900": -41000}, ledger="sub")
+
+        booking.refund_tickets(booking_id, self.tickets(booking_id), GROSS, "BDT", self.ctx)
+        self.assertWallet(main, 100000)
+        self.assertWallet(sub, 99000)   # the main agency keeps its markup
+
+        self.assertEqual(self.accounts("sub"), {"2100": D("1000.0000"), "4900": D("-1000.0000")})
+
+
+class WalletRequestTest(FinanceTestCase):
+    def setUp(self):
+        super().setUp()
+        self.agency_id = self.agency(deposit=1000)
+
+    def request(self, tx_type, amount, maker=1) -> int:
+        return self.insert("fin_transactions", uuid=f"tx-{tx_type}-{amount}", wallet_id=self.wallet(self.agency_id)["id"],
+                           type=tx_type, status="pending", amount=amount, balance_after=0, maker_id=maker,
+                           description=tx_type)
+
+    def test_approval_moves_the_money_once(self):
+        request = self.request("Deposit", 500)
+        self.assertWallet(self.agency_id, 1000)
+
+        for _ in range(2):
+            result = postings.approve_transaction(request, 2, None, self.ctx)
+
+        self.assertEqual(result["status"], "already_approved")
+        self.assertWallet(self.agency_id, 1500)
+        self.assertAccounts({"1100": 1500, "2100": -1500})
+
+    def test_an_adjustment_goes_to_suspense(self):
+        postings.approve_transaction(self.request("Adjustment", -300), 2, None, self.ctx)
+        self.assertAccounts({"1100": 1000, "2100": -700, "2900": -300})
+
+    def test_a_maker_cannot_approve_their_own_request_but_a_super_admin_can(self):
+        request = self.request("Deposit", 500)
+        self.assertRefused("maker_checker", postings.approve_transaction, request, 1, None, self.ctx)
+
+        with mock.patch.object(postings, "_is_super_admin", return_value=True):
+            postings.approve_transaction(request, 1, None, self.ctx)
+        self.assertWallet(self.agency_id, 1500)
+
+    def test_a_withdrawal_needs_the_money(self):
+        self.assertRefused("insufficient_funds", postings.approve_transaction, self.request("Withdrawal", -1001), 2, None, self.ctx)
+        self.assertWallet(self.agency_id, 1000)
+
+    def test_a_hold_is_released_or_captured(self):
+        wallet_id = self.wallet(self.agency_id)["id"]
+        first, second = (postings.hold_place(wallet_id, 400, "Check", None, self.ctx)["hold_id"] for _ in range(2))
+        self.assertWallet(self.agency_id, 1000, on_hold=800)
+
+        postings.hold_release(first, False, self.ctx)
+        postings.hold_release(second, True, self.ctx)
+        self.assertWallet(self.agency_id, 600)
+        self.assertRefused("hold_cleared", postings.hold_release, first, False, self.ctx)

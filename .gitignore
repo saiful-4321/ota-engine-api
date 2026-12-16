@@ -186,10 +186,11 @@ Desktop.ini
 # Root-level ad-hoc test scripts (preserves tests inside application packages)
 /test_*.py
 
-# Local API test suite (kept on disk, not pushed), except the pricing parity tests
+# Local API test suite (kept on disk, not pushed), except the pricing and finance tests
 /ota_api/tests/*
 !/ota_api/tests/__init__.py
 !/ota_api/tests/pricing/
+!/ota_api/tests/finance/
 !/ota_api/tests/fixtures/
 /ota_api/tests/fixtures/*
 !/ota_api/tests/fixtures/pricing-parity/
