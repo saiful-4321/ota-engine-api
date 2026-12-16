@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
-from app.helpers.finance import audit, suppliers
+from app.helpers.finance import audit, bank_accounts, suppliers
 from app.helpers.finance.money import BASE_CURRENCY, ZERO, q4, s4
 from app.helpers.finance.store import Store, new_uuid
 from app.helpers.finance.wallets import WalletError
@@ -61,6 +61,7 @@ class Line:
     wallet_id: Optional[int] = None
     supplier_id: Optional[int] = None
     supplier_account_id: Optional[int] = None
+    bank_account_id: Optional[int] = None
     booking_id: Optional[int] = None
     ticket_id: Optional[int] = None
     passenger_id: Optional[int] = None
@@ -179,18 +180,22 @@ def assert_period_open(store: Store, when) -> None:
 
 
 def wallet_lines(agency_id: Optional[int], wallet_id: int, amount: Any, counter: str, memo: str,
-                 component: str) -> List[Line]:
+                 component: str, bank_account_id: Optional[int] = None) -> List[Line]:
     """+amount credits the wallet (Dr counter / Cr 2100), −amount debits it (Dr 2100 / Cr counter)."""
     amt = abs(q4(amount))
     wallet_side = dict(agency_id=agency_id, wallet_id=wallet_id, component=component, memo=memo)
+    counter_side = dict(agency_id=agency_id, bank_account_id=bank_account_id, component=component, memo=memo)
     if q4(amount) > 0:
-        return [Line(counter, debit=amt, agency_id=agency_id, component=component, memo=memo),
+        return [Line(counter, debit=amt, **counter_side),
                 Line(AGENCY_WALLETS, credit=amt, **wallet_side)]
     return [Line(AGENCY_WALLETS, debit=amt, **wallet_side),
-            Line(counter, credit=amt, agency_id=agency_id, component=component, memo=memo)]
+            Line(counter, credit=amt, **counter_side)]
 
 
 HASH_FIELDS = ("account", "debit", "credit", "agency_id", "wallet_id", "supplier_id", "supplier_account_id", "ticket_id")
+# Added later: hashed only when set, so the hashes of older entries stay valid
+LATER_HASH_FIELDS = ("bank_account_id",)
+LINE_FIELDS = HASH_FIELDS + LATER_HASH_FIELDS
 
 
 def entry_hash(prev_hash: Optional[str], entry_no: str, key: str, event_type: str, total: Any,
@@ -206,7 +211,8 @@ def entry_hash(prev_hash: Optional[str], entry_no: str, key: str, event_type: st
 
     parts = [prev_hash or "", entry_no, key, event_type, s4(total)]
     for line in lines:
-        parts.append("|".join(norm(f, line[f]) for f in HASH_FIELDS))
+        later = [f"{f}={norm(f, line[f])}" for f in LATER_HASH_FIELDS if line.get(f) is not None]
+        parts.append("|".join([norm(f, line[f]) for f in HASH_FIELDS] + later))
     return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
 
 
@@ -227,6 +233,11 @@ def post(store: Store, entry: Entry) -> Posted:
                         y=year)
         store.update("fin_document_sequences", seq["id"], {"next_no": int(seq["next_no"]) - 1})
         return existing
+
+    # A reversal mirrors its entry, even one from before bank accounts were set up or on a closed account
+    if entry.ledger == LEDGER_PLATFORM and not entry.reversal_of_id:
+        bank_accounts.check(store, [line.bank_account_id for line in entry.lines if line.account == bank_accounts.BANK],
+                            only_bank_lines=all(line.account == bank_accounts.BANK for line in entry.lines))
 
     ctx = entry.context or Context()
     entry_id = store.insert("fin_journal_entries", {
@@ -268,6 +279,7 @@ def post(store: Store, entry: Entry) -> Posted:
             "wallet_id": line.wallet_id,
             "supplier_id": line.supplier_id,
             "supplier_account_id": line.supplier_account_id,
+            "bank_account_id": line.bank_account_id,
             "booking_id": line.booking_id if line.booking_id is not None else entry.booking_id,
             "ticket_id": line.ticket_id,
             "passenger_id": line.passenger_id,
@@ -285,7 +297,7 @@ def post(store: Store, entry: Entry) -> Posted:
     prev = store.scalar("SELECT hash FROM fin_journal_entries WHERE id < :id AND hash IS NOT NULL ORDER BY id DESC LIMIT 1",
                         id=entry_id)
     digest = entry_hash(prev, entry_no, entry.idempotency_key, entry.event_type, total,
-                        [{f: getattr(line, f) for f in HASH_FIELDS} for line in entry.lines])
+                        [{f: getattr(line, f) for f in LINE_FIELDS} for line in entry.lines])
     store.update("fin_journal_entries", entry_id, {"hash": digest, "prev_hash": prev})
 
     doc_no = None

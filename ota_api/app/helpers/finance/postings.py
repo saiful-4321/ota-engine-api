@@ -35,9 +35,10 @@ import dataclasses
 import datetime
 import json
 from decimal import Decimal, InvalidOperation
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from app.helpers.finance import approvals, audit, journal, limits, manual_journals, memos, paylater, residuals, suppliers
+from app.helpers.finance.bank_accounts import BANK
 from app.helpers.finance.journal import Context, Document, Entry, Line, wallet_lines
 from app.helpers.finance.money import D, q4, s4
 from app.helpers.finance.store import Store, agency_name, in_transaction
@@ -45,8 +46,8 @@ from app.helpers.finance.wallets import (
     TX_PAYMENT, WalletError, change_balance, lock, move, place_hold, release_hold,
 )
 
-BANK = "1100"
 SUSPENSE = "2900"
+BANK_CHARGES = "5300"
 OPENING_BALANCES = "3000"
 TRANSACTION_MODEL = audit.TRANSACTION_MODEL
 HOLD_MODEL = "App\\Modules\\Finance\\Models\\WalletHold"
@@ -88,6 +89,24 @@ def _doc_type(tx_type: str, amount) -> Optional[str]:
     return "credit_note" if q4(amount) > 0 else "debit_note"
 
 
+def _request_lines(w: Any, tx: Dict[str, Any], meta: Dict[str, Any]) -> List[Line]:
+    """
+    The lines of an approved wallet request. Its meta names our bank account, and for a deposit the `charge` the
+    bank or bKash kept, which we bear: the agency gets the whole amount, our account the rest.
+    """
+    amount, kind, memo = q4(tx["amount"]), str(tx["type"]), tx["description"] or tx["type"]
+    counter = COUNTER_ACCOUNT.get(kind, SUSPENSE)
+    lines = wallet_lines(w.agency_id, w.id, amount, counter, memo, kind.lower(),
+                         bank_account_id=meta.get("bank_account_id") if counter == BANK else None)
+    charge = q4(meta.get("charge") or 0)
+    if kind == "Deposit" and charge:
+        if not 0 < charge < amount:
+            raise WalletError("The charge must be less than the deposit.", code="bad_charge")
+        lines[0].debit = amount - charge
+        lines.insert(1, Line(BANK_CHARGES, debit=charge, agency_id=w.agency_id, component="deposit_charge", memo=memo))
+    return lines
+
+
 def approve_transaction(transaction_id: int, checker_id: Optional[int], note: Optional[str], ctx: Context,
                         store: Optional[Store] = None) -> Dict[str, Any]:
     def run(s: Store) -> Dict[str, Any]:
@@ -117,16 +136,15 @@ def approve_transaction(transaction_id: int, checker_id: Optional[int], note: Op
 
         new_balance, ledger_id = change_balance(s, w.id, amount, tx["type"], tx["description"] or tx["type"], name,
                                                 TRANSACTION_MODEL, tx["id"], {"transaction_id": tx["id"]})
-        counter = COUNTER_ACCOUNT.get(tx["type"], SUSPENSE)
+        meta = tx["meta"] if isinstance(tx["meta"], dict) else json.loads(tx["meta"] or "{}")
         doc_type = _doc_type(tx["type"], amount)
         posted = journal.post(s, Entry(
             event_type=f"wallet_{str(tx['type']).lower()}", idempotency_key=key,
-            lines=wallet_lines(w.agency_id, w.id, amount, counter, tx["description"] or tx["type"], str(tx["type"]).lower()),
+            lines=_request_lines(w, tx, meta),
             description=f"{tx['type']} — {name}", source_type=TRANSACTION_MODEL, source_id=tx["id"], context=ctx,
             meta={"maker_id": tx["maker_id"], "checker_id": checker_id, "note": note},
             document=Document(doc_type, w.agency_id, abs(amount)) if doc_type else None))
 
-        meta = tx["meta"] if isinstance(tx["meta"], dict) else json.loads(tx["meta"] or "{}")
         meta.update({"ledger_id": ledger_id, "journal_entry": posted.entry_no, "document": posted.doc_no})
         if note:
             meta["admin_note"] = note
@@ -147,7 +165,7 @@ def approve_transaction(transaction_id: int, checker_id: Optional[int], note: Op
 def wallet_movement(wallet_id: int, amount: Any, tx_type: str, description: str, counter_account: str,
                     idempotency_key: str, ctx: Context, allow_overdraft: bool = False,
                     ref_type: Optional[str] = None, ref_id: Optional[int] = None,
-                    store: Optional[Store] = None) -> Dict[str, Any]:
+                    store: Optional[Store] = None, bank_account_id: Optional[int] = None) -> Dict[str, Any]:
     def run(s: Store) -> Dict[str, Any]:
         done = journal.find(s, idempotency_key)
         if done:
@@ -161,7 +179,8 @@ def wallet_movement(wallet_id: int, amount: Any, tx_type: str, description: str,
         doc_type = _doc_type(tx_type, amt)
         posted = journal.post(s, Entry(
             event_type=f"wallet_{tx_type.lower()}", idempotency_key=idempotency_key,
-            lines=wallet_lines(w.agency_id, w.id, amt, counter_account, description, tx_type.lower()),
+            lines=wallet_lines(w.agency_id, w.id, amt, counter_account, description, tx_type.lower(),
+                               bank_account_id=bank_account_id if counter_account == BANK else None),
             description=f"{tx_type} — {name}", source_type=TRANSACTION_MODEL, source_id=tx_id, context=ctx,
             document=Document(doc_type, w.agency_id, abs(amt)) if doc_type else None))
         return {"status": "posted", "transaction_id": tx_id, "entry_no": posted.entry_no, "doc_no": posted.doc_no}
@@ -223,7 +242,8 @@ SUPPLIER_EVENTS = {
 
 
 def supplier_event(event: str, supplier_account_id: int, amount: Any, approval_request_id: Optional[int],
-                   reference: Optional[str], ctx: Context, store: Optional[Store] = None) -> Dict[str, Any]:
+                   reference: Optional[str], ctx: Context, store: Optional[Store] = None,
+                   bank_account_id: Optional[int] = None) -> Dict[str, Any]:
     types, debit_acct, credit_acct, doc_type, wording = SUPPLIER_EVENTS[event]
 
     def run(s: Store) -> Dict[str, Any]:
@@ -247,9 +267,11 @@ def supplier_event(event: str, supplier_account_id: int, amount: Any, approval_r
 
         memo = f"{wording} {acct.name}" + (f" ({reference})" if reference else "")
         common = dict(supplier_id=acct.supplier_id, supplier_account_id=acct.id, component=event, memo=memo)
+        lines = [Line(debit_acct, debit=amt, **common), Line(credit_acct, credit=amt, **common)]
+        for line in lines:
+            line.bank_account_id = bank_account_id if line.account == BANK else None
         posted = journal.post(s, Entry(
-            event_type=event, idempotency_key=key,
-            lines=[Line(debit_acct, debit=amt, **common), Line(credit_acct, credit=amt, **common)],
+            event_type=event, idempotency_key=key, lines=lines,
             description=memo, source_type="App\\Modules\\Approval\\Models\\ApprovalRequest", source_id=approval_request_id,
             context=ctx, meta={"reference": reference},
             document=Document(doc_type, None, amt) if doc_type else None))
@@ -308,7 +330,8 @@ def post_event(event: str, data: Dict[str, Any], ctx: Context) -> Dict[str, Any]
         return wallet_movement(int(data["wallet_id"]), data["amount"], data["type"], data.get("description") or data["type"],
                                data.get("counter_account") or SUSPENSE, data["idempotency_key"], ctx,
                                allow_overdraft=bool(data.get("allow_overdraft")),
-                               ref_type=data.get("reference_type"), ref_id=data.get("reference_id"))
+                               ref_type=data.get("reference_type"), ref_id=data.get("reference_id"),
+                               bank_account_id=data.get("bank_account_id"))
     if event == "hold_place":
         return hold_place(int(data["wallet_id"]), data["amount"], data.get("reason") or "Manual hold",
                           data.get("expires_at"), ctx, data.get("reference_type"), data.get("reference_id"))
@@ -316,7 +339,7 @@ def post_event(event: str, data: Dict[str, Any], ctx: Context) -> Dict[str, Any]
         return hold_release(int(data["hold_id"]), bool(data.get("capture")), ctx)
     if event in SUPPLIER_EVENTS:
         return supplier_event(event, int(data["supplier_account_id"]), data["amount"], data.get("approval_request_id"),
-                              data.get("reference"), ctx)
+                              data.get("reference"), ctx, bank_account_id=data.get("bank_account_id"))
     if event == "loan_disburse":
         return limits.loan_disburse(int(data["limit_request_id"]), data.get("approval_request_id"), data.get("amount"),
                                     data.get("tenure_days"), data.get("fee_percent"), ctx)
@@ -324,7 +347,7 @@ def post_event(event: str, data: Dict[str, Any], ctx: Context) -> Dict[str, Any]
         return limits.deposit_clearing_credit(int(data["limit_request_id"]), data.get("approval_request_id"),
                                               data["amount"], ctx)
     if event == "deposit_cleared":
-        return limits.deposit_cleared(int(data["limit_request_id"]), ctx)
+        return limits.deposit_cleared(int(data["limit_request_id"]), ctx, data.get("bank_account_id"))
     if event == "deposit_bounced":
         return limits.deposit_bounced(int(data["limit_request_id"]), data.get("bounce_fee"), ctx)
     if event == "memo_record":

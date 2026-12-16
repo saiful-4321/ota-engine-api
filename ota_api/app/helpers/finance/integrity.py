@@ -10,7 +10,7 @@ Nightly checks of the books (OTA Finance Blueprint, section 16). Read-only; anyt
 
 from typing import Any, Dict, List, Optional
 
-from app.helpers.finance.journal import HASH_FIELDS, entry_hash
+from app.helpers.finance.journal import LINE_FIELDS, entry_hash
 from app.helpers.finance.money import D, q4
 from app.helpers.finance.store import Store, finance_transaction
 
@@ -64,11 +64,11 @@ def _first_broken_link(s: Store, batch: int = CHAIN_BATCH) -> Optional[str]:
             return None
         lines: Dict[int, List[Dict[str, Any]]] = {}
         for r in s.rows("SELECT l.entry_id, a.code AS account, l.debit, l.credit, l.agency_id, l.wallet_id, l.supplier_id, "
-                        "l.supplier_account_id, l.ticket_id FROM fin_journal_lines l JOIN fin_accounts a ON a.id = l.account_id "
+                        "l.supplier_account_id, l.bank_account_id, l.ticket_id FROM fin_journal_lines l JOIN fin_accounts a ON a.id = l.account_id "
                         "WHERE l.entry_id BETWEEN :lo AND :hi ORDER BY l.entry_id, l.line_no",
                         lo=entries[0]["id"], hi=entries[-1]["id"]):
             lines.setdefault(int(r["entry_id"]), []).append(
-                {f: (D(r[f]) if f in ("debit", "credit") else r[f]) for f in HASH_FIELDS})
+                {f: (D(r[f]) if f in ("debit", "credit") else r[f]) for f in LINE_FIELDS})
         for e in entries:
             expected = entry_hash(prev, e["entry_no"], e["idempotency_key"], e["event_type"], e["total"],
                                   lines.get(int(e["id"]), []))

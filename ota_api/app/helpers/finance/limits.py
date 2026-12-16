@@ -21,12 +21,13 @@ import datetime
 from typing import Any, Dict, Optional
 
 from app.helpers.finance import approvals, journal
+from app.helpers.finance.bank_accounts import BANK
 from app.helpers.finance.journal import AGENCY_WALLETS, Context, Document, Entry, Line, wallet_lines
 from app.helpers.finance.money import D, q4, s4
 from app.helpers.finance.store import Store, agency_name, finance_transaction, in_transaction
 from app.helpers.finance.wallets import TX_FEE, TX_PAYMENT, WalletError, lock, move
 
-BANK, CLEARING, LOANS, SERVICE_FEES = "1100", "1105", "1200", "4300"
+CLEARING, LOANS, SERVICE_FEES = "1105", "1200", "4300"
 REQUEST_MODEL = "App\\Modules\\Finance\\Models\\FinLimitRequest"
 
 
@@ -149,7 +150,8 @@ def deposit_clearing_credit(request_id: int, approval_request_id: Optional[int],
     return in_transaction(store, run, ctx)
 
 
-def deposit_cleared(request_id: int, ctx: Context, store: Optional[Store] = None) -> Dict[str, Any]:
+def deposit_cleared(request_id: int, ctx: Context, bank_account_id: Optional[int] = None,
+                    store: Optional[Store] = None) -> Dict[str, Any]:
     def run(s: Store) -> Dict[str, Any]:
         key = f"deposit_cleared:{request_id}"
         done = journal.find(s, key)
@@ -163,7 +165,7 @@ def deposit_cleared(request_id: int, ctx: Context, store: Optional[Store] = None
         agency_id, name = int(req["agency_id"]), agency_name(s, int(req["agency_id"]))
         w = lock(s, int(req["wallet_id"]))
         memo = f"Deposit {req['number']} cleared by the bank"
-        lines = [Line(BANK, debit=full, agency_id=agency_id, component="deposit", memo=memo),
+        lines = [Line(BANK, debit=full, agency_id=agency_id, bank_account_id=bank_account_id, component="deposit", memo=memo),
                  Line(CLEARING, credit=provisional, agency_id=agency_id, component="deposit", memo=memo)]
         if rest > 0:
             lines.append(Line(AGENCY_WALLETS, credit=rest, agency_id=agency_id, wallet_id=w.id, component="deposit", memo=memo))

@@ -76,6 +76,7 @@ CREATE TABLE "fin_journal_lines" (
     "wallet_id" INTEGER,
     "supplier_id" INTEGER,
     "supplier_account_id" INTEGER,
+    "bank_account_id" INTEGER,
     "booking_id" INTEGER,
     "ticket_id" INTEGER,
     "passenger_id" INTEGER,
@@ -554,4 +555,12 @@ CREATE TABLE "activity_log" (
     "batch_uuid" TEXT,
     "created_at" TEXT,
     "updated_at" TEXT
+);
+
+CREATE TABLE "fin_bank_accounts" (
+    "id" INTEGER PRIMARY KEY AUTOINCREMENT,
+    "uuid" TEXT NOT NULL,
+    "name" TEXT NOT NULL,
+    "type" TEXT NOT NULL,
+    "is_active" INTEGER NOT NULL DEFAULT '1'
 );

@@ -5,13 +5,15 @@ government, a bank charge, an expense), and the reversal of one that was wrong.
 The back office saves the lines in fin_manual_journals and asks for approval; the approved row is posted here.
 Accounts that follow something else can't be written by hand: agency wallets, loans, pay later, deposits in
 clearing, residuals and the sub agents' books have their own screens, which keep both sides in step.
-A line on a supplier's account (2200, 1300, 1310, 1320) must name the account, so its balance follows.
+A line on a supplier's account (2200, 1300, 1310, 1320) must name the account, so its balance follows; a line on
+1100 names our bank account. Moving money between two of ours is Dr 1100 (one) / Cr 1100 (the other).
 """
 
 import json
 from typing import Any, Dict, List, Optional
 
 from app.helpers.finance import approvals, journal, suppliers
+from app.helpers.finance.bank_accounts import BANK
 from app.helpers.finance.journal import AGENCY_WALLETS, SUB_AGENT_SALES, SUPPLIER_PAYABLES, Context, Entry, Line
 from app.helpers.finance.money import q4
 from app.helpers.finance.store import Store, in_transaction
@@ -50,6 +52,8 @@ def _line(s: Store, row: Dict[str, Any], memo: str) -> Line:
     if code in SUPPLIER_ACCOUNTS:
         account = _supplier_account(s, code, row.get("supplier_account_id"))
         line.supplier_id, line.supplier_account_id = account.supplier_id, account.id
+    if code == BANK and row.get("bank_account_id"):
+        line.bank_account_id = int(row["bank_account_id"])
     return line
 
 
