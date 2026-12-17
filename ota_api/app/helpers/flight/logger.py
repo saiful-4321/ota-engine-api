@@ -1513,6 +1513,22 @@ def _booking_pricing(db: Any, booking_id: int) -> Optional[Dict[str, Any]]:
     return metadata.get("pricing") if isinstance(metadata, dict) else None
 
 
+def _live_segments(segments: List[Any]) -> List[Any]:
+    live = [s for s in segments if str(s.segment_status or "").upper() not in ("CANCELLED", "EXCHANGED")
+            and str(s.status or "").upper() != "XX"]
+    return sorted(live, key=lambda s: (s.departure_at or datetime.datetime.max, s.segment_number or 0))
+
+
+def _policy_segment(segment: Any) -> Dict[str, Any]:
+    return {
+        "origin": str(segment.origin or "").upper(), "destination": str(segment.destination or "").upper(),
+        "marketing_carrier": segment.marketing_carrier or segment.carrier_code,
+        "operating_carrier": segment.operating_carrier, "flight_number": segment.flight_number,
+        "booking_class": segment.booking_class, "cabin_class": segment.cabin_class,
+        "departure_at": segment.departure_at, "arrival_at": segment.arrival_at,
+    }
+
+
 def get_booking_snapshot(pnr: str) -> Optional[Dict[str, Any]]:
     """
     Returns what post-booking actions need to know about a PNR from our own records:
@@ -1559,6 +1575,9 @@ def get_booking_snapshot(pnr: str) -> Optional[Dict[str, Any]]:
             "unflown_segments": unflown if segments else None,
             "pay_later_unpaid": _pay_later_unpaid(db, booking.id),
             "pricing": _booking_pricing(db, booking.id),
+            # The trip, for the sales policies (flight_policy.service)
+            "airline_code": booking.airline_code,
+            "segments": [_policy_segment(s) for s in _live_segments(segments)],
         }
     except Exception as exc:
         write_log(exc, source="flight.logger.get_booking_snapshot", type="error")

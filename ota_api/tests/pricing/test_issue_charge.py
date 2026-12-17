@@ -29,6 +29,7 @@ class IssueChargeTest(unittest.TestCase):
                                   confirmed_currency="BDT", pay_later=False)
         snapshot = {"pricing": record, "booked_fare_bdt": Decimal("0")}
         with mock.patch.object(operations, "_booking", return_value=snapshot), \
+                mock.patch.object(operations, "refuse_closed_issue"), \
                 mock.patch.object(operations, "resolve_request_service", return_value=svc), \
                 mock.patch.object(operations, "_live_tickets", return_value=[]), \
                 mock.patch.object(operations, "_payer", return_value=(1, 1)), \

@@ -156,7 +156,7 @@ def _segment_count(flight: Dict[str, Any]) -> int:
     return sum(len(leg.get("segments") or []) for leg in _legs(flight))
 
 
-def _segment(seg: Dict[str, Any]) -> Dict[str, Any]:
+def read_segment(seg: Dict[str, Any]) -> Dict[str, Any]:
     """One segment in the evaluator's terms; reads the search shape and the snake_case booking shape."""
     origin = _airport(seg, "origin", "departure")
     destination = _airport(seg, "destination", "arrival")
@@ -186,7 +186,7 @@ def flight_segments(flight: Dict[str, Any]) -> List[Dict[str, Any]]:
         for seg in leg.get("segments") or []:
             if not isinstance(seg, dict):
                 continue
-            segment = _segment(seg)
+            segment = read_segment(seg)
             if len(legs) > 1:
                 segment["leg"] = leg_index
             segments.append(segment)

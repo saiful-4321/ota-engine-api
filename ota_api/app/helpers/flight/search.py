@@ -21,6 +21,7 @@ from app.helpers.flight.registry import (
     ALL_SUPPLIERS, get_active_flight_suppliers, is_provider_key, resolve_supplier,
 )
 from app.helpers.flight.responses import error_response
+from app.helpers.flight_policy.service import sellable_flights
 from app.helpers.pricing.service import MODE_LIVE, attach_search_prices, pricing_mode
 from app.models.flight_schemas import FlightSearchRequest
 from app.utils.flight import build_search_filters, format_search_response
@@ -43,13 +44,17 @@ def _get_provider_title(integration_provider: str) -> str:
 
 
 def _tag_segments(flight: Dict[str, Any], supplier_code: str) -> None:
-    """Segments carry the supplier code too, so /price and /book route to the PCC that returned the fare."""
-    for leg in flight.get("legs") or []:
+    """
+    Segments carry the supplier code, so /price and /book route to the PCC that returned the fare, and
+    their leg, so /book reads the trip as the search did.
+    """
+    for index, leg in enumerate(flight.get("legs") or []):
         if not isinstance(leg, dict):
             continue
         for seg in leg.get("segments") or []:
             if isinstance(seg, dict):
                 seg["supplier_code"] = supplier_code
+                seg["leg"] = index
 
 
 def tag_flight_with_supplier(flight: Dict[str, Any], sup_cfg: Any) -> None:
@@ -213,6 +218,20 @@ def _fan_out(request: FlightSearchRequest, supplier: str) -> Dict[str, Any]:
     }
 
 
+def _hide_closed_flights(formatted: Dict[str, Any], agency_id: Optional[int]) -> None:
+    """Takes out the flights our sales policies close for this agency."""
+    found = formatted["flights"]
+    flights = sellable_flights(found, agency_id)
+    hidden = len(found) - len(flights)
+    if not hidden:
+        return
+    formatted["flights"] = flights
+    formatted["filters"] = build_search_filters(flights)
+    formatted["metadata"].update({"total_results": len(flights), "hidden_by_policy": hidden})
+    if not flights:
+        formatted.update({"status": "no_results", "message": "No flights found across any supplier."})
+
+
 def _price_results(flights: List[Dict[str, Any]], request: FlightSearchRequest, caller: Caller) -> None:
     """Each flight gets the agency's net fare and its breakdown (unless pricing is switched off)."""
     if flights and pricing_mode() == MODE_LIVE:
@@ -246,6 +265,7 @@ def run_flight_search(
 
     try:
         formatted = _fan_out(request, supplier)
+        _hide_closed_flights(formatted, caller.agency_id)
         meta = formatted["metadata"]
         meta["search_id"] = search_id
         meta["api_response_time_ms"] = int((time.monotonic() - t_start) * 1000)

@@ -190,10 +190,12 @@ Desktop.ini
 /ota_api/tests/*
 !/ota_api/tests/__init__.py
 !/ota_api/tests/pricing/
+!/ota_api/tests/flight_policy/
 !/ota_api/tests/finance/
 !/ota_api/tests/fixtures/
 /ota_api/tests/fixtures/*
 !/ota_api/tests/fixtures/pricing-parity/
+!/ota_api/tests/fixtures/flight-policy/
 
 # Heavy Postman reference devkit (22MB+ payload)
 /postman/

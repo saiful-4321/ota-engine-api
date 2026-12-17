@@ -9,6 +9,7 @@ HTTP error mapping for the flight endpoints:
   ValueError                  → 400
   PriceChangedError           → 409  (body carries error_code=PRICE_CHANGED and the fresh `quote`)
   ExchangeInProgressError     → 409  (error_code=EXCHANGE_IN_PROGRESS — the same quote is already being confirmed)
+  PolicyBlockedError          → 403  (error_code=POLICY_BLOCKED, policy_id, suggested_airlines)
   OperationNotSupportedError  → 501
   SupplierError               → 502
   anything else               → 500  (logged; internals are not leaked)
@@ -22,7 +23,7 @@ from app.helpers.common import write_log
 from app.helpers.finance.wallets import WalletError
 from app.helpers.flight import user_errors
 from app.utils.flight.errors import (
-    ExchangeInProgressError, OperationNotSupportedError, PriceChangedError, SupplierError,
+    ExchangeInProgressError, OperationNotSupportedError, PolicyBlockedError, PriceChangedError, SupplierError,
 )
 from app.utils.flight import format_error_response
 
@@ -48,6 +49,11 @@ def error_response(exc: Exception, operation: str = None) -> JSONResponse:
                      "user_message": "This exchange is already being processed. Wait for it to finish and check "
                                      "the booking before trying again."})
         return JSONResponse(status_code=409, content=body)
+    if isinstance(exc, PolicyBlockedError):
+        body = format_error_response(exc)
+        body.update({"error_code": "POLICY_BLOCKED", "user_message": str(exc), "policy_id": exc.policy_id,
+                     "suggested_airlines": exc.suggested_airlines})
+        return JSONResponse(status_code=403, content=body)
     if isinstance(exc, PermissionError):
         return JSONResponse(status_code=403, content=format_error_response(exc))
     if isinstance(exc, WalletError):

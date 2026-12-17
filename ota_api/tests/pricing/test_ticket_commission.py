@@ -99,6 +99,7 @@ class IssueTest(unittest.TestCase):
         with mock.patch.multiple(operations, _booking=mock.Mock(return_value={"pricing": record(line("adult", 2800))}),
                                  resolve_request_service=mock.Mock(return_value=svc),
                                  _live_tickets=mock.Mock(return_value=[]), _guard_issue_price=mock.Mock(),
+                                 refuse_closed_issue=mock.Mock(),
                                  _payer=mock.Mock(return_value=(1, 1)), money=mock.Mock(),
                                  _issue_charge=mock.Mock(return_value=(40000, "BDT")),
                                  money_hooks=mock.Mock(**{"is_unknown_outcome.return_value": False})), \

@@ -6,12 +6,13 @@ Typed exceptions for the flight stack. The controller maps each type to an HTTP 
   ValueError                  → 400  (bad input from the caller)
   PriceChangedError           → 409  (fare moved since the customer confirmed it)
   ExchangeInProgressError     → 409  (the same exchange quote is being confirmed by another request)
+  PolicyBlockedError          → 403  (closed for sale by a sales policy)
   OperationNotSupportedError  → 501  (provider integration does not support the operation)
   SupplierError               → 502  (provider rejected / failed the call)
   anything else               → 500  (bug in our code)
 """
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 
 class SupplierError(Exception):
@@ -31,6 +32,15 @@ class PartialExchangeError(SupplierError):
     def __init__(self, message: str, pqr_number: Any = None):
         super().__init__(message)
         self.pqr_number = pqr_number
+
+
+class PolicyBlockedError(Exception):
+    """A sales policy of the back office closes this flight for the agency (app/helpers/flight_policy)."""
+
+    def __init__(self, message: str, policy_id: Optional[int] = None, suggested_airlines: Optional[List[str]] = None):
+        super().__init__(message)
+        self.policy_id = policy_id
+        self.suggested_airlines = suggested_airlines or []
 
 
 class PriceChangedError(Exception):

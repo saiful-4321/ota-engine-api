@@ -48,6 +48,7 @@ try:
 except ImportError:          # pragma: no cover - depends on deployment order
     money_residuals = None
 from app.helpers.flight.registry import resolve_request_service, resolve_supplier, resolve_booking_supplier
+from app.helpers.flight_policy.service import refuse_closed_exchange, refuse_closed_issue, refuse_closed_trip
 from app.helpers.pricing.service import (
     CHARGED_GROSS, CHARGED_NET, MODE_LIVE, MODE_OFF, agent_charge_bdt, charged_net, price_booking, price_quote,
     pricing_mode, ticket_commission_rates,
@@ -274,6 +275,7 @@ def book(request: FlightBookingRequest, query_supplier: Optional[str], caller: C
     svc = resolve_request_service(request, query_supplier)
     ctx = Context.from_caller(caller)
     _refuse_unbookable_ndc(svc, request)
+    refuse_closed_trip("Booking", request.flight_segments, request.validating_carrier, _supplier_id(svc), agency_id)
 
     live = pricing_mode() == MODE_LIVE
     hold_amount, hold_currency = _booking_hold(svc, request, agency_id, live)
@@ -481,6 +483,9 @@ def issue_ticket(request: TicketingRequest, query_supplier: Optional[str], calle
             f"PNR {request.pnr} already has issued tickets {already} — nothing was issued. "
             f"Retrieve the PNR (/pnr/details) to check them; void them first if they must be re-issued."
         )
+
+    # Booked before a policy closed the flight: no ticket either
+    refuse_closed_issue(snapshot, request.validating_carrier)
 
     # 1. Live re-check of the fare, 2. price guard
     quote = svc.quote_issue(
@@ -754,6 +759,7 @@ def quote_exchange(request: ExchangeQuoteRequest, query_supplier: Optional[str],
     snapshot = _booking(request.pnr, caller)
     assert_reissuable(snapshot, request.original_ticket_number)
     svc = resolve_request_service(request, query_supplier, snapshot, post_booking=True)
+    refuse_closed_exchange(snapshot, request.replaced_segments, request.new_flight_segments)
     passenger_types = request.passenger_types or (snapshot or {}).get("passenger_types")
     quote = svc.quote_exchange(request, passenger_types)
     quote_id = save_quote("exchange", {
