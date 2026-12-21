@@ -68,7 +68,7 @@ class BankAccountTest(FinanceTestCase):
         cheque = self.insert("fin_limit_requests", uuid="lr", number="LR-1", agency_id=self.agency_id,
                              wallet_id=self.wallet(self.agency_id)["id"], type="deposit_in_clearing", requested_amount=800,
                              method="cheque", reference="CHQ-1", status="submitted")
-        limits.deposit_clearing_credit(cheque, self.approval("deposit_clearing_request"), 400, self.ctx)
+        limits.deposit_clearing_credit(cheque, self.approval("deposit_clearing_request", target=(limits.REQUEST_MODEL, cheque)), 400, self.ctx)
         self.assertRefused("no_bank_account", limits.deposit_cleared, cheque, self.ctx)
         limits.deposit_cleared(cheque, self.ctx, self.bank)
         self.assertEqual(self.balances()[self.bank], money(800))

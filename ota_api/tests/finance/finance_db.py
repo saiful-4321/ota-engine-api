@@ -111,8 +111,10 @@ class FinanceTestCase(unittest.TestCase):
             postings.supplier_event("supplier_topup", account_id, deposit, self.approval("supplier_topup"), None, self.ctx)
         return account_id
 
-    def approval(self, action, status="approved") -> int:
-        return self.insert("approval_requests", action=action, status=status)
+    def approval(self, action, status="approved", target=(None, None)) -> int:
+        """An approval request; `target` = (model type, id) of the record it approves."""
+        return self.insert("approval_requests", action=action, status=status,
+                           approved_model_type=target[0], approved_model_id=target[1])
 
     def booking(self, agency_id, tickets=1, net=True, supplier_id=1, refund_mode="proportional", reissue_rate=0,
                 departure_days=30, fare=GROSS) -> int:

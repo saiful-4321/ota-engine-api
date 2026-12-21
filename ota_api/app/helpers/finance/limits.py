@@ -55,7 +55,7 @@ def loan_disburse(request_id: int, approval_request_id: Optional[int], amount: A
         done = journal.find(s, key)
         if done:
             return {"status": "already_posted", "entry_no": done.entry_no, "doc_no": done.doc_no}
-        approvals.require(s, approval_request_id, "loan_request")
+        approvals.require(s, approval_request_id, "loan_request", target=(REQUEST_MODEL, request_id))
         req = _request(s, request_id)
         if req["type"] != "loan" or req["status"] not in ("submitted",):
             raise WalletError(f"Limit request {req['number']} is not a loan waiting to be credited.", code="not_pending",
@@ -128,7 +128,7 @@ def deposit_clearing_credit(request_id: int, approval_request_id: Optional[int],
         done = journal.find(s, key)
         if done:
             return {"status": "already_posted", "entry_no": done.entry_no, "doc_no": done.doc_no}
-        approvals.require(s, approval_request_id, "deposit_clearing_request")
+        approvals.require(s, approval_request_id, "deposit_clearing_request", target=(REQUEST_MODEL, request_id))
         req = _request(s, request_id)
         if req["type"] != "deposit_in_clearing" or req["status"] != "submitted":
             raise WalletError(f"Limit request {req['number']} is not a deposit waiting for provisional credit.",

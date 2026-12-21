@@ -136,13 +136,15 @@ class LimitRequestTest(FinanceTestCase):
 
     def loan(self) -> int:
         request = self.request("loan", 100000, tenure_days=15)
-        limits.loan_disburse(request, self.approval("loan_request"), 100000, 15, 1, self.ctx)
+        limits.loan_disburse(request, self.approval("loan_request", target=(limits.REQUEST_MODEL, request)), 100000, 15, 1,
+                             self.ctx)
         return request
 
     def test_a_loan_needs_its_approval_and_at_most_the_requested_amount(self):
         request = self.request("loan", 100000, tenure_days=15)
         self.assertRefused("no_approval", limits.loan_disburse, request, None, 100000, 15, 1, self.ctx)
-        self.assertRefused("bad_amount", limits.loan_disburse, request, self.approval("loan_request"), 100001, 15, 1, self.ctx)
+        self.assertRefused("bad_amount", limits.loan_disburse, request,
+                           self.approval("loan_request", target=(limits.REQUEST_MODEL, request)), 100001, 15, 1, self.ctx)
         self.assertWallet(self.agency_id, 1000)
 
     def test_a_loan_is_credited_less_its_fee(self):
@@ -163,10 +165,21 @@ class LimitRequestTest(FinanceTestCase):
 
     def cheque(self) -> int:
         request = self.request("deposit_in_clearing", 50000, method="cheque", reference="C1")
-        limits.deposit_clearing_credit(request, self.approval("deposit_clearing_request"), 40000, self.ctx)
+        limits.deposit_clearing_credit(request, self.approval("deposit_clearing_request", target=(limits.REQUEST_MODEL, request)),
+                                       40000, self.ctx)
         self.assertWallet(self.agency_id, 41000)
         self.assertEqual(self.accounts()["1105"], D(40000))
         return request
+
+    def test_one_loan_approval_cannot_pay_another_loan(self):
+        first = self.loan()
+        second = self.insert("fin_limit_requests", uuid="loan-2", number="LR-2", agency_id=self.agency_id,
+                             wallet_id=self.wallet(self.agency_id)["id"], type="loan", requested_amount=100000,
+                             status="submitted", tenure_days=15)
+        approval_of_first = self.approval("loan_request", target=(limits.REQUEST_MODEL, first))
+
+        self.assertRefused("no_approval", limits.loan_disburse, second, approval_of_first, 100000, 15, 1, self.ctx)
+        self.assertWallet(self.agency_id, 1000 + 100000 - 1000)
 
     def withdraw(self, amount) -> int:
         return self.insert("fin_transactions", uuid=f"tx-out-{amount}", wallet_id=self.wallet(self.agency_id)["id"],
@@ -198,8 +211,10 @@ class LimitRequestTest(FinanceTestCase):
 
 class OpeningBalanceTest(FinanceTestCase):
     def post(self, agency_id, amount, approval=True):
-        return postings.opening_balance(self.wallet(agency_id)["id"], amount, None,
-                                        self.approval("opening_balance") if approval else None, self.ctx)
+        wallet_id = self.wallet(agency_id)["id"]
+        return postings.opening_balance(wallet_id, amount, None,
+                                        self.approval("opening_balance", target=("wallet", wallet_id)) if approval else None,
+                                        self.ctx)
 
     def test_it_is_posted_once_against_opening_balances(self):
         agency_id = self.agency()

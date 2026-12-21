@@ -310,7 +310,8 @@ def opening_balance(wallet_id: int, amount: Any, note: Optional[str], approval_r
         done = journal.find(s, key)
         if done:
             return {"status": "already_posted", "entry_no": done.entry_no}
-        approvals.require(s, approval_request_id, "opening_balance", "An opening balance needs its approval.")
+        approvals.require(s, approval_request_id, "opening_balance", "An opening balance needs its approval.",
+                          target=(approvals.WALLET_MODEL, wallet_id))
         amt = q4(amount)
         if amt == 0:
             raise WalletError("The opening balance must not be zero.", code="zero_amount")

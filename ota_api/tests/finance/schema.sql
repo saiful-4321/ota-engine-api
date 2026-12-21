@@ -483,7 +483,9 @@ CREATE TABLE "suppliers" (
 CREATE TABLE "approval_requests" (
     "id" INTEGER PRIMARY KEY AUTOINCREMENT,
     "action" TEXT,
-    "status" TEXT DEFAULT 'pending'
+    "status" TEXT DEFAULT 'pending',
+    "approved_model_type" TEXT,
+    "approved_model_id" INTEGER
 );
 
 CREATE TABLE "roles" (
