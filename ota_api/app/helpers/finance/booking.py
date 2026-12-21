@@ -528,7 +528,7 @@ def settle_issue(booking_id: int, acting_agency_id: int, fare_amount: Any, fare_
         if existing:
             return {"status": "already_charged", "entry_no": existing.entry_no, "invoice": existing.doc_no}
 
-        tiers = quote(s, acting_agency_id, fare_amount, fare_currency, len(tickets))
+        tiers = quote(s, acting_agency_id, fare_amount, fare_currency, len(tickets), already_issued=True)
         for e in _open_hold_entries(s, booking_id=booking_id):
             _release_entry(s, e, "ticket_issue", "Released into ticket payment", ctx)
 
@@ -544,6 +544,8 @@ def settle_issue(booking_id: int, acting_agency_id: int, fare_amount: Any, fare_
 
         for t in tiers:
             _assert_base_currency(t)
+            if t.tier == TIER_SUB and t.amount <= 0:
+                continue   # a sub agent its main agency gives the ticket free to owes nothing: no entry
             later = pay_later if (pay_later and t.tier == TIER_PLATFORM) else None
             pays_now = min(q4(later["upfront"]), t.amount) if later else t.amount
             receivable = q4(t.amount - pays_now)
@@ -945,7 +947,8 @@ def charge_extra(booking_id: int, amount: Any, currency: str, old_ticket_numbers
         weights = [t["total_amount"] for t in targets] if targets else [1]
         supplier_id = _supplier_id(s, b)
         account = suppliers.for_booking(s, b)
-        tiers = quote(s, int(b["agency_id"]), max(D(amount), ZERO), currency, _pax_count(s, booking_id), apply_sub_rule=False)
+        tiers = quote(s, int(b["agency_id"]), max(D(amount), ZERO), currency, _pax_count(s, booking_id), apply_sub_rule=False,
+                      already_issued=True)
         platform = next(t for t in tiers if t.tier == TIER_PLATFORM)
         platform_agency = platform.agency_id
         fare_difference_bdt = q4(max(D(fare_difference or 0), ZERO) * rate(s, currency, BASE_CURRENCY))

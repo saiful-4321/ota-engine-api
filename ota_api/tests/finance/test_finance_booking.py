@@ -129,6 +129,14 @@ class TicketMoneyTest(FinanceTestCase):
         self.assertWallet(self.agency_id, DEPOSIT - 37500)
 
     # ── Void ─────────────────────────────────────────────────────────────
+    def test_a_frozen_wallet_still_pays_for_a_ticket_the_airline_issued(self):
+        booking_id = self.booking(self.agency_id)
+        self.execute("UPDATE fin_wallets SET is_frozen = 1")
+
+        booking.settle_issue(booking_id, self.agency_id, NET, "BDT", self.ctx)
+
+        self.assertWallet(self.agency_id, DEPOSIT - NET)
+
     def test_void_puts_every_account_back(self):
         before = self.accounts()
         booking_id = self.issued(tickets=2)
@@ -282,6 +290,19 @@ class SubAgentTest(FinanceTestCase):
         self.assertWallet(sub, 99000)   # the main agency keeps its markup
 
         self.assertEqual(self.accounts("sub"), {"2100": D("1000.0000"), "4900": D("-1000.0000")})
+
+
+    def test_a_sub_agent_with_a_full_discount_pays_nothing_and_the_main_agency_is_charged(self):
+        main = self.agency("Main", deposit=100000)
+        sub = self.agency("Sub", deposit=100000, parent=main)
+        self.insert("sub_agency_pricing_rules", parent_agency_id=main, sub_agency_id=sub, adjustment="discount",
+                    amount_type="percentage", value=100, flat_basis="per_booking", is_active=1)
+        booking_id = self.booking(sub, net=False)
+
+        booking.settle_issue(booking_id, sub, GROSS, "BDT", self.ctx)
+
+        self.assertWallet(main, 60000)
+        self.assertWallet(sub, 100000)
 
 
 class WalletRequestTest(FinanceTestCase):

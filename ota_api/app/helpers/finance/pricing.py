@@ -82,11 +82,13 @@ def apply_rule(rule: Optional[Dict[str, Any]], platform_amount: Decimal, passeng
     return max(ZERO, q4(result))
 
 
-def _tier(store: Store, tier: str, agency_row: Dict[str, Any], fare: Decimal, fare_currency: str) -> Tier:
+def _tier(store: Store, tier: str, agency_row: Dict[str, Any], fare: Decimal, fare_currency: str,
+          already_issued: bool = False) -> Tier:
     wallet = for_agency(store, int(agency_row["id"]))
     if wallet is None:
         raise WalletError(f"{agency_row['name']} has no wallet. Create one before booking.", code="no_wallet")
-    if wallet.frozen:
+    # A frozen wallet can't start a sale, but a ticket the airline already issued is still owed
+    if wallet.frozen and not already_issued:
         raise WalletError(f"{agency_row['name']}'s wallet is frozen.", code="wallet_frozen")
     r = rate(store, fare_currency, wallet.currency)
     return Tier(tier=tier, agency_id=int(agency_row["id"]), agency_name=agency_row["name"], wallet=wallet,
@@ -94,16 +96,16 @@ def _tier(store: Store, tier: str, agency_row: Dict[str, Any], fare: Decimal, fa
 
 
 def quote(store: Store, acting_agency_id: int, fare_amount: Any, fare_currency: str, passengers: int = 1,
-          apply_sub_rule: bool = True) -> List[Tier]:
+          apply_sub_rule: bool = True, already_issued: bool = False) -> List[Tier]:
     """
     What each tier pays for a platform-priced fare. With apply_sub_rule=False the sub agent pays the
     same fare amount as the main agency (used for amounts the main agency has no rule for, such as a
-    reissue collection).
+    reissue collection). already_issued=True charges a frozen wallet too: the airline already issued.
     """
     fare = q4(fare_amount)
     acting = agency(store, acting_agency_id)
     billing = billing_agency(store, acting)
-    tiers = [_tier(store, TIER_PLATFORM, billing, fare, fare_currency)]
+    tiers = [_tier(store, TIER_PLATFORM, billing, fare, fare_currency, already_issued)]
     if acting.get("parent_agency_id") and int(billing["id"]) != int(acting["id"]):
         sub_fare = fare
         if apply_sub_rule:
@@ -112,5 +114,5 @@ def quote(store: Store, acting_agency_id: int, fare_amount: Any, fare_currency: 
                 "FROM sub_agency_pricing_rules WHERE sub_agency_id = :id", id=acting["id"])
             if rule and int(rule["parent_agency_id"]) == int(billing["id"]):
                 sub_fare = apply_rule(rule, fare, passengers)
-        tiers.append(_tier(store, TIER_SUB, acting, sub_fare, fare_currency))
+        tiers.append(_tier(store, TIER_SUB, acting, sub_fare, fare_currency, already_issued))
     return tiers
