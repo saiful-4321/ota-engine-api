@@ -30,6 +30,9 @@ class User(OtaDbBase):
     email = Column(String, unique=True, index=True)
     photo = Column(String)
     users_roles = Column(String)
+    user_type = Column(String)      # Staff, Agent, Customer or System (back office)
+    agency_id = Column(Integer)     # empty for our own staff
+    deleted_at = Column(DateTime)
     acc_type = Column(String)
     user_id = Column(String)
     name = Column(String)

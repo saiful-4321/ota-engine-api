@@ -11,7 +11,6 @@ def get_controllers(version: str):
         "SystemController",
         "IpWhitelistController",
         "PermissionController",
-        "PublicController",
         "ReportController",
         "ExportController",
         "IDMController",

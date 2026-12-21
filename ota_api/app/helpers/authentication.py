@@ -18,7 +18,7 @@ from fastapi import Depends, Request
 from fastapi.security import OAuth2PasswordBearer
 from app.models.otadb.User import User as UserModel, UserRoleEnum
 from app.models.otadb.PasswordPolicySettings import PasswordPolicySettings
-from config import JWT_SECRET_KEY, JWT_ALGORITHM, ACCESS_TOKEN_EXPIRE_MINUTES, REFRESH_TOKEN_EXPIRE_MINUTES, BASIC_AUTH_TOKEN, REDIS_DB, REDIS_AUTH_WEB_DB
+from config import JWT_SECRET_KEY, JWT_ALGORITHM, ACCESS_TOKEN_EXPIRE_MINUTES, REFRESH_TOKEN_EXPIRE_MINUTES, REDIS_DB, REDIS_AUTH_WEB_DB
 from app.helpers.constants import *
 from app.services.login_activity import login_activity
 from app.utils.mqtt_utils import mqtt_service
@@ -29,7 +29,6 @@ from redis import RedisError
 import random
 import string
 import time
-import base64
 import json
 from typing import Optional
 
@@ -47,9 +46,27 @@ from app.services.mail import MailFunctions
 from app.services.otp import OTPFunctions
 from app.utils.masking import mask_email, mask_phone
 from app.utils.sms_utils import send_sms
-from config import IS_EMAIL_ENABLED, IS_SMS_ENABLED, OTP_EXPIRES_TIME, SECRET_2FA
+from config import IS_EMAIL_ENABLED, IS_SMS_ENABLED, OTP_EXPIRES_TIME
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/login")
+
+SYSTEM_USER_TYPE = "system"   # users.user_type of the accounts made in the back office's Engine Connections
+
+
+def may_use_role(user: UserModel) -> bool:
+    """The system role moves money for others, so it needs a real system account, not only the role's name."""
+    if (user.users_roles or "").strip().lower() != UserRoleEnum.SYSTEM.value:
+        return True
+    return (user.user_type or "").strip().lower() == SYSTEM_USER_TYPE
+
+
+def _token_owner(otadb, user_id) -> Optional[UserModel]:
+    """The account behind a token, as it is now: a switched off or changed account loses its old token."""
+    user = otadb.query(UserModel).filter(UserModel.id == user_id, UserModel.deleted_at.is_(None)).first()
+    if not user or user.account_status != "active" or not may_use_role(user):
+        return None
+    return user
+
 
 # async def token_validation(token: str = Depends(oauth2_scheme)):
 async def token_validation(token, refresh_token: bool = False):
@@ -64,12 +81,16 @@ async def token_validation(token, refresh_token: bool = False):
         if not payload or type(payload) is not dict or payload.get("username") is None:
             return None
 
+        owner = _token_owner(otadb, payload.get("id"))
+        if not owner:
+            return None
+
         token_data = {
-            "id": payload.get("id"),
-            "user_id": payload.get("user_id"),
-            "username": payload.get("username"),
-            "users_roles": payload.get("users_roles"),
-            "acc_type": payload.get("acc_type"),
+            "id": owner.id,
+            "user_id": owner.user_id,
+            "username": owner.username,
+            "users_roles": owner.users_roles,
+            "acc_type": owner.acc_type,
             "device_os": payload.get("device_os", "ANR"),
             "device": payload.get("device"),
             "device_id": payload.get("device_id")
@@ -99,6 +120,7 @@ async def token_validation(token, refresh_token: bool = False):
             
         except RedisError as redis_ex:
             write_log(f"Redis error: {get_error_info(redis_ex)}", "token_validation()")
+            return None  # the session cannot be checked, so the token is not accepted
         
         try:
             if token_data["device"].lower() == UserDevices.MOBILE.value.lower():
@@ -117,54 +139,6 @@ async def token_validation(token, refresh_token: bool = False):
         if otadb is not None:
             otadb.close()
 
-async def validate_basic_token(token: str):
-    try:
-        if not token:
-            return False
-        if token != BASIC_AUTH_TOKEN:
-            return False
-        return True
-    except Exception as e:
-        write_log(get_error_info(e), "validate_sync_token")
-
-async def validate_sync_token(token: str = Depends(oauth2_scheme)):
-    otadb = None
-    try:
-        otadb = next(get_ota_db_session())
-        payload = jwt.decode(token, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM])
-        username: str = payload.get("username")
-        if username is None:
-            return None
-        
-        user_info = otadb.query(
-            UserModel.id, UserModel.user_id, UserModel.username, UserModel.email, UserModel.account_status, UserModel.acc_type, UserModel.users_roles,
-        ).filter(
-            func.lower(UserModel.username) == username.lower()
-        ).order_by(UserModel.id.asc()).first()
-
-        if not user_info:
-            return False
-        
-        user_dict = dict(user_info)
-        user_roles = user_dict.get('users_roles')
-        token_data = {
-            "username": username, 
-            "id": user_dict.get('id'), 
-            "user_id": user_dict.get('user_id'), 
-            "users_roles": user_roles, 
-            "acc_type": user_dict.get('acc_type'), 
-            "account_status": user_dict.get('account_status'),
-        }
-        
-        return token_data
-    except JWTError as jwt_error:
-        return None
-    except Exception as e:
-        write_log(get_error_info(e), "validate_sync_token()")
-    finally:
-        if otadb is not None:
-            otadb.close()
-    
 def authenticate_user(username: str, password: str, user: UserModel | None = None):
     db = None
     try:
@@ -196,6 +170,9 @@ def authenticate_user(username: str, password: str, user: UserModel | None = Non
                 "status": 403,
                 "message": f"Access denied: '{user.users_roles}' type user is not allowed."
             }
+
+        if not may_use_role(user):
+            return {"status": 403, "message": "Access denied: this is not a system account."}
 
         if not verify_password(password, user.password):
             return {"status": 401, "message": INCORRECT_PASSWORD}
@@ -674,6 +651,7 @@ def remove_tokens_except_current(username: str, device: str, token: str, device_
 
 OTP_SUBJECT = "One-Time Password (OTP)"
 INVALID_INFO_TOKEN = "Invalid information token."
+TWO_FACTOR_PURPOSE = "two-factor"
 _PASSWORD_RESET_OTP_BODY = f"""
             Please use the following OTP to proceed with resetting your password.<br><br>
             This OTP is valid for the next <b>{OTP_EXPIRES_TIME}</b> minutes.<br><br>
@@ -686,6 +664,13 @@ _TWO_FACTOR_OTP_BODY = f"""
 
 # ── Lookups ──────────────────────────────────────────────────────────────────
 
+def _find_resettable_user(otadb: Session, username: str):
+    """Only agency users reset here. Our staff use the back office, and system accounts its Engine Connections."""
+    user = _find_user(otadb, username, oldest_first=True)
+    is_system = user and (user.users_roles or "").strip().lower() == UserRoleEnum.SYSTEM.value
+    return user if user and user.agency_id and not is_system else None
+
+
 def _find_user(otadb: Session, username: str, active_only: bool = True, oldest_first: bool = False):
     query = otadb.query(UserModel).filter(func.lower(UserModel.username) == username.lower())
     if active_only:
@@ -696,20 +681,19 @@ def _find_user(otadb: Session, username: str, active_only: bool = True, oldest_f
 
 
 # ── 2FA information token ────────────────────────────────────────────────────
-# The login context is carried between /login and /verify-2fa-otp in an XOR-obfuscated token.
-
-def _xor(data: bytes) -> bytes:
-    key_bytes = SECRET_2FA.encode("utf-8")
-    return bytes(b ^ key_bytes[i % len(key_bytes)] for i, b in enumerate(data))
-
+# The login context is carried between /login and /verify-2fa-otp in a signed token: it says the password was right.
 
 def encode_info_token(activity: dict) -> str:
-    json_bytes = json.dumps(activity, separators=(',', ':'), sort_keys=True).encode('utf-8')
-    return base64.b64encode(_xor(json_bytes)).decode('utf-8')
+    expires = datetime.now(BD_TIMEZONE) + timedelta(minutes=OTP_EXPIRES_TIME)
+    claims = {"purpose": TWO_FACTOR_PURPOSE, "activity": activity, "exp": expires}
+    return jwt.encode(claims, JWT_SECRET_KEY, algorithm=JWT_ALGORITHM)
 
 
 def decode_info_token(info_token: str) -> dict:
-    return json.loads(_xor(base64.b64decode(info_token.encode("utf-8"))).decode("utf-8"))
+    claims = jwt.decode(info_token, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM])
+    if claims.get("purpose") != TWO_FACTOR_PURPOSE:
+        raise ValueError("Not a two factor token")
+    return claims["activity"]
 
 
 # ── OTP delivery ─────────────────────────────────────────────────────────────
@@ -835,11 +819,10 @@ async def verify_two_factor_otp(request: Request, input: Verify2FAOtpRequest, ba
         if not user:
             return common_response(status.HTTP_404_NOT_FOUND, USER_NOT_FOUND)
 
-        valid_otp = OTPFunctions(otadb).check_otp_validity(input.otp, user.id)
+        valid_otp = OTPFunctions(otadb).check_otp(input.otp, user.id)
         if not valid_otp:
             return common_response(status.HTTP_422_UNPROCESSABLE_ENTITY, INVALID_OTP)
-        valid_otp.status = OtpStatus.Verified
-        otadb.commit()
+        OTPFunctions(otadb).use_up(valid_otp)
 
         fcm_token = activity.pop("fcm_token", None)
         return await _complete_login(user, request, activity, fcm_token, background_tasks)
@@ -957,7 +940,7 @@ async def refresh_access_token(otadb: Session, refresh_token: Optional[str], dev
 
 def forgot_password(request: ForgotPasswordRequest, background_tasks: BackgroundTasks, otadb: Session) -> dict:
     try:
-        user = _find_user(otadb, request.username, active_only=False, oldest_first=True)
+        user = _find_resettable_user(otadb, request.username)
         if not user:
             return common_response(status.HTTP_404_NOT_FOUND, USER_NOT_FOUND)
         if not user.email:
@@ -983,7 +966,7 @@ def forgot_password(request: ForgotPasswordRequest, background_tasks: Background
 
 def resend_otp(request: ForgotPasswordRequest, background_tasks: BackgroundTasks, otadb: Session) -> dict:
     try:
-        user = _find_user(otadb, request.username, oldest_first=True)
+        user = _find_resettable_user(otadb, request.username)
         if not user:
             return common_response(status.HTTP_404_NOT_FOUND, USER_NOT_FOUND)
         if not user.email:
@@ -1012,15 +995,15 @@ def resend_otp(request: ForgotPasswordRequest, background_tasks: BackgroundTasks
 
 def verify_otp(request: VerifyOtpRequest, otadb: Session) -> dict:
     try:
-        user = _find_user(otadb, request.username)
+        user = _find_resettable_user(otadb, request.username)
         if not user:
             return common_response(status.HTTP_404_NOT_FOUND, USER_NOT_FOUND)
 
-        valid_otp = OTPFunctions(otadb).check_otp_validity(request.otp, user.id)
+        valid_otp = OTPFunctions(otadb).check_otp(request.otp, user.id)
         if not valid_otp:
             return common_response(status.HTTP_422_UNPROCESSABLE_ENTITY, INVALID_OTP)
 
-        valid_otp.status = OtpStatus.Verified
+        valid_otp.status = int(OtpStatus.Verified)
         otadb.commit()
         return common_response(status.HTTP_200_OK, OTP_VERIFIED)
     except Exception as e:
@@ -1032,7 +1015,7 @@ def verify_otp(request: VerifyOtpRequest, otadb: Session) -> dict:
 
 async def reset_forgot_password(request: ResetForgetPasswordRequest, otadb: Session) -> dict:
     try:
-        user = _find_user(otadb, request.username)
+        user = _find_resettable_user(otadb, request.username)
         if not user:
             return common_response(status.HTTP_404_NOT_FOUND, USER_NOT_FOUND)
         if request.password != request.confirm_password:
@@ -1040,8 +1023,10 @@ async def reset_forgot_password(request: ResetForgetPasswordRequest, otadb: Sess
         policy_errors = await validate_password_policy(request.password)
         if policy_errors:
             return common_response(status.HTTP_422_UNPROCESSABLE_ENTITY, policy_errors)
-        if not OTPFunctions(otadb).check_verified_otp_validity(user.id):
+        verified_otp = OTPFunctions(otadb).check_otp(request.otp, user.id, OtpStatus.Verified)
+        if not verified_otp:
             return common_response(status.HTTP_422_UNPROCESSABLE_ENTITY, SESSION_EXPIRED)
+        OTPFunctions(otadb).use_up(verified_otp)
 
         user.password = hash_password(request.password)
         otadb.add(ChangePasswordLogs(username=user.username, password=user.password, changed_by=user.username))

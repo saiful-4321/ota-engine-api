@@ -57,6 +57,13 @@ class RedisHelper:
         with self._with_db_context(db) as client:
             return bool(client.set(key, json.dumps(value), nx=True, ex=int(ttl_seconds)))
 
+    def count_within(self, key, seconds) -> int:
+        """Counts one more use of `key` and returns the total; it starts again `seconds` after the first one."""
+        pipe = self.redis_client.pipeline()
+        pipe.set(key, 0, ex=int(seconds), nx=True)
+        pipe.incr(key)
+        return int(pipe.execute()[1])
+
     def get_data(self, key, db=None):
         with self._with_db_context(db) as client:
             stored_data = client.get(key)

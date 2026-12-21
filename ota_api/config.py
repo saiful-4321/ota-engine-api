@@ -4,13 +4,29 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+# Secrets that were once in this repository: anyone may know them, so they are never accepted
+PUBLISHED_SECRETS = {"your-secret-key", "b171368344a038f1f5b23e61bb731458"}
+MIN_SECRET_LENGTH = 32
+
+
+def own_secret(name: str) -> str:
+    """A secret of this server, from its own environment. The engine does not start without one."""
+    value = (os.environ.get(name) or "").strip()
+    if len(value) < MIN_SECRET_LENGTH or value in PUBLISHED_SECRETS:
+        raise RuntimeError(f"{name} must be set in .env to a private value of {MIN_SECRET_LENGTH}+ characters. "
+                           "Make one with: python -c \"import secrets; print(secrets.token_hex(32))\"")
+    return value
+
+
 # Application settings
 APP_NAME = os.environ.get("APP_NAME", 'OTA API')  # Name of the application
 APP_ENV = os.environ.get("APP_ENV", 'UAT')  # Environment type (e.g., UAT, Stg, Prod)
 
 # Error Logging & Monitoring
 ERROR_LOG_ENABLED = os.environ.get("ERROR_LOG_ENABLED", 1)
-# ERROR_MONITORING_URL = os.environ.get("ERROR_MONITORING_URL", 'https://monitoring.quantbd.com')  # Monitoring service URL
+# OTA Monitoring Panel: address, and a token from its Settings > API Manager. Empty address = off.
+MONITORING_URL = os.environ.get("MONITORING_URL", "").strip()
+MONITORING_TOKEN = os.environ.get("MONITORING_TOKEN", "").strip()
 
 # MQTT Configuration (Message Queue Telemetry Transport)
 MQTT_HOST = os.environ.get("MQTT_HOST", '192.168.155.22')  # MQTT broker host
@@ -31,7 +47,7 @@ OTP_EXPIRES_TIME = int(os.environ.get("OTP_EXPIRES_TIME", 5))  # OTP expiration 
 RESEND_OTP_TIME = int(os.environ.get("RESEND_OTP_TIME", 30))  # OTP resend cooldown time in seconds
 
 # JWT (JSON Web Token) Authentication
-JWT_SECRET_KEY = os.environ.get("JWT_SECRET_KEY", "your-secret-key")  # Secret key for signing JWT
+JWT_SECRET_KEY = own_secret("JWT_SECRET_KEY")  # Signs every login token
 JWT_ALGORITHM = os.environ.get("JWT_ALGORITHM", "HS256")  # Algorithm used for JWT
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.environ.get("ACCESS_TOKEN_EXPIRE_MINUTES", 30))  # JWT token expiry time in minutes
 
@@ -73,11 +89,8 @@ REDIS_DB = int(os.environ.get("REDIS_DB", 1))  # Redis database index
 # See app/helpers/pricing/service.py
 PRICING_MODE = os.environ.get("PRICING_MODE", "live").strip().lower()
 
-#Alliase Configuration
-ACCESS_TOKEN_ALIAS = os.environ.get("ACCESS_TOKEN_ALIAS", "accessToken:")
 
 REFRESH_TOKEN_EXPIRE_MINUTES = int(os.environ.get("REFRESH_TOKEN_EXPIRE_MINUTES", 20))
-BASIC_AUTH_TOKEN = os.environ.get("BASIC_AUTH_TOKEN", "1OBfkob2kR6i6iECMRWmSO0ejX5CH1QOEpIesP0shg6cwfZ8scoqpizqPPSbSQTb")
 REDIS_AUTH_WEB_DB = int(os.environ.get("REDIS_AUTH_WEB_DB", 2))
 
 
@@ -85,7 +98,6 @@ REDIS_AUTH_WEB_DB = int(os.environ.get("REDIS_AUTH_WEB_DB", 2))
 BASE_DIR = "/app"
 UPLOAD_DIR = "exports"
 ALLOWED_CORS = os.environ.get("ALLOWED_CORS", "*").split(",")
-SECRET_2FA = os.environ.get("SECRET_2FA", "secretkey")
 IS_SELF_SIGNUP_ENABLED=os.environ.get("IS_SELF_SIGNUP_ENABLED", 0)
 
 # Passport OCR microservice (internal — only reachable from the server)

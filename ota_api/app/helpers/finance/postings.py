@@ -3,7 +3,7 @@ Money events that start in the back office, posted by the engine (the only write
 
   approve_transaction  an approved deposit / withdrawal / adjustment request (fin_transactions row
                        created as `pending` by the back office): balance + journal + document
-  wallet_movement      a direct credit or debit with a named counter account (opening balances …)
+  wallet_movement      a direct credit or debit without an approval: sample data on a LOCAL engine only
   hold_place           reserve funds (no journal entry — a hold is not accounting)
   hold_release         give held funds back, or capture them (capture = a debit with a journal entry)
   supplier_remittance  we paid a BSP / consolidator account        (approved in the back office)
@@ -45,6 +45,7 @@ from app.helpers.finance.store import Store, agency_name, in_transaction
 from app.helpers.finance.wallets import (
     TX_PAYMENT, WalletError, change_balance, lock, move, place_hold, release_hold,
 )
+from config import APP_ENV
 
 SUSPENSE = "2900"
 BANK_CHARGES = "5300"
@@ -322,14 +323,20 @@ def opening_balance(wallet_id: int, amount: Any, note: Optional[str], approval_r
 EVENTS = {"approve_transaction", "wallet_movement", "hold_place", "hold_release"}
 
 
+def _only_for_sample_data() -> None:
+    """A direct credit or debit has no approval, so only the seeders of a local computer may ask for one."""
+    if APP_ENV != "LOCAL":
+        raise WalletError("Money is added or taken only through an approved request.", code="no_approval", http_status=403)
+
+
 def post_event(event: str, data: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
     """Entry point of POST /finance/postings."""
     if event == "approve_transaction":
         return approve_transaction(int(data["transaction_id"]), data.get("checker_id") or ctx.actor_id, data.get("note"), ctx)
     if event == "wallet_movement":
+        _only_for_sample_data()
         return wallet_movement(int(data["wallet_id"]), data["amount"], data["type"], data.get("description") or data["type"],
                                data.get("counter_account") or SUSPENSE, data["idempotency_key"], ctx,
-                               allow_overdraft=bool(data.get("allow_overdraft")),
                                ref_type=data.get("reference_type"), ref_id=data.get("reference_id"),
                                bank_account_id=data.get("bank_account_id"))
     if event == "hold_place":

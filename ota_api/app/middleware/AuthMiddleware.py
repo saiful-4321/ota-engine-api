@@ -2,7 +2,7 @@ from fastapi import HTTPException, status, Request, Response
 from fastapi.security import OAuth2PasswordBearer
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
-from app.helpers.authentication import token_validation, validate_sync_token
+from app.helpers.authentication import token_validation
 from app.helpers.common import common_response
 from app.utils.data_utils import DictionaryToInstance
 from app.models.otadb.IPWhitelist import IPWhitelist
@@ -20,9 +20,9 @@ logger = logging.getLogger(__name__)
 UNAUTHENTICATED = "Unauthenticated"
 INVALID_TOKEN = "Invalid token"
 
-# Routers that need no token: /api/<version>/auth/* (login, OTP, refresh) and /api/<version>/public/*.
+# The only router that needs no token: /api/<version>/auth/* (login, OTP, refresh).
 # Matched on the path prefix only, so other routes stay protected whatever their path contains.
-OPEN_ROUTERS = re.compile(r"^/api/v\d+/(auth|public)(/|$)")
+OPEN_ROUTERS = re.compile(r"^/api/v\d+/auth(/|$)")
 
 
 def is_open_path(path: str, skip_paths: Iterable[str]) -> bool:
@@ -86,8 +86,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 content=common_response(status.HTTP_401_UNAUTHORIZED, UNAUTHENTICATED)
             )
 
-        token_type = request.headers.get("tokentype")
-        user = await validate_sync_token(token) if token_type == "sync-token" else await token_validation(token)
+        user = await token_validation(token)
 
         if not user:
             return JSONResponse(

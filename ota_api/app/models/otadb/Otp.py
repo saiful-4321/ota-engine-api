@@ -1,25 +1,30 @@
 # models.Otp.py
-from sqlalchemy import Column, Integer, String, BigInteger, Enum, DateTime
-from databases.database import OtaDbBase
-from datetime import datetime, timedelta
-from enum import Enum as PyEnum
-from config import OTP_EXPIRES_TIME
+from datetime import datetime
+from enum import IntEnum
 
-class OtpStatus(str, PyEnum):
-    Pending = "Pending"
-    Verified = "Verified"
+from sqlalchemy import BigInteger, Column, DateTime, Integer, String
+
+from databases.database import OtaDbBase
+
+
+class OtpStatus(IntEnum):
+    """The numbers of the back office's OtpStatusEnum; both applications share the table."""
+    Pending = 0
+    Verified = 1
+
 
 class Otp(OtaDbBase):
     __tablename__ = "otps"
 
     id = Column(Integer, primary_key=True)
+    to = Column(String)
     username = Column(String, index=True)
     user_id = Column(BigInteger, index=True)
     email = Column(String, index=True)
     phone = Column(String)
     otp = Column(String)
-    status = Column(Enum(OtpStatus), default=OtpStatus.Pending, index=True)
-    expired_time = Column(DateTime, default=datetime.utcnow() + timedelta(minutes=OTP_EXPIRES_TIME))
-    expires_at = Column(DateTime, default=datetime.utcnow() + timedelta(minutes=OTP_EXPIRES_TIME))
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    status = Column(Integer, default=OtpStatus.Pending, index=True)
+    expired_time = Column(DateTime)
+    expires_at = Column(DateTime)
+    created_at = Column(DateTime, default=datetime.now)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)

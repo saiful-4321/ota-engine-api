@@ -78,6 +78,7 @@ class User2FASetting(BaseModel):
 
 class ResetForgetPasswordRequest(BaseModel):
     username: constr(min_length=1, max_length=30, strip_whitespace=True) #type: ignore
+    otp: int   # the code confirmed at /verify-otp
     password: constr(min_length=3, max_length=30, strip_whitespace=True) #type: ignore
     confirm_password: constr(min_length=3, max_length=30, strip_whitespace=True) #type: ignore
 

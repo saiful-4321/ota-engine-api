@@ -24,7 +24,7 @@ Denials raise PermissionError, mapped to HTTP 403 by responses.handle_errors.
 from dataclasses import dataclass
 from typing import Any, Dict, FrozenSet, List, Optional
 
-from fastapi import Request
+from fastapi import HTTPException, Request, status
 from sqlalchemy import text
 
 from app.helpers.common import get_ota_db_session
@@ -209,6 +209,13 @@ def may_read_outside_pnr(caller: Caller, snapshot: Optional[Dict[str, Any]]) -> 
 def can_run_jobs(caller: Caller) -> bool:
     """Maintenance jobs (e.g. expiring holds): background system calls and engine staff."""
     return caller.is_background or caller.is_staff
+
+
+def require_staff(request: Request) -> None:
+    """Route guard: 403 unless the token belongs to engine staff."""
+    role = str(getattr(getattr(request.state, "user", None), "users_roles", "") or "").strip().lower()
+    if role not in STAFF_ROLES:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only engine staff can open this")
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
