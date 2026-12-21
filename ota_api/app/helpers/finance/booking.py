@@ -173,12 +173,20 @@ def _supplier_recall_lines(account: Optional[suppliers.SupplierAccount], supplie
     return lines
 
 
+# What the airline pays us on a reissue's extra fare: nothing, the reissue ticket claims no commission
+# (sabre_service reissue). Raise it only when reissues really claim commission from the airline.
+SUPPLIER_REISSUE_COMMISSION_RATE = ZERO
+
+
 def _reissue_commission(pricing: Optional[Dict[str, Any]], fare_difference_bdt: Decimal, collection: Decimal) -> Decimal:
-    """Agent commission on a reissue's extra fare, at the rate locked on the booking (zero unless its rule allows it)."""
+    """
+    Agent commission on a reissue's extra fare, at the rate locked on the booking (zero unless its rule allows it).
+    Margin guard: never more than the airline pays us on that extra fare, so a reissue can't cost us money.
+    """
     if not pricing or fare_difference_bdt <= 0:
         return ZERO
-    commission = fare_difference_bdt * D(pricing.get("reissue_commission_rate") or 0)
-    return q4(min(commission, collection))
+    rate_given = min(D(pricing.get("reissue_commission_rate") or 0), SUPPLIER_REISSUE_COMMISSION_RATE)
+    return q4(min(fare_difference_bdt * rate_given, collection))
 
 
 def _earnings_per_ticket(earnings: Optional[Dict[str, Decimal]], weights: List[Any]) -> List[Optional[Dict[str, Decimal]]]:

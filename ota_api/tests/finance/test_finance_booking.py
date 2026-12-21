@@ -260,9 +260,14 @@ class TicketMoneyTest(FinanceTestCase):
         booking.reverse_tickets(booking_id, ["NEW"], False, self.ctx)
         self.assertWallet(self.agency_id, DEPOSIT)
 
-    def test_a_reissue_pays_commission_only_when_the_rule_says_so(self):
+    def test_a_reissue_pays_no_commission_while_the_airline_pays_us_none(self):
         self.reissue(5000, fare_difference=4000, reissue_rate="0.05")
-        self.assertWallet(self.agency_id, DEPOSIT - NET - 4800)
+        self.assertWallet(self.agency_id, DEPOSIT - NET - 5000)
+
+    def test_a_reissue_pays_commission_up_to_what_the_airline_pays_us(self):
+        with mock.patch.object(booking, "SUPPLIER_REISSUE_COMMISSION_RATE", D("0.03")):
+            self.reissue(5000, fare_difference=4000, reissue_rate="0.05")
+        self.assertWallet(self.agency_id, DEPOSIT - NET - 4880)
 
     def test_a_reissue_is_held_before_the_airline_is_asked(self):
         booking_id = self.issued()

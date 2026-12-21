@@ -4,6 +4,7 @@ Phase 5: agent commission on refund (taken back by the booking's refund_commissi
 """
 import unittest
 from decimal import Decimal
+from unittest import mock
 
 from app.helpers.finance import booking
 from app.helpers.finance.journal import AGENCY_DISCOUNTS, SUPPLIER_PAYABLES
@@ -61,12 +62,21 @@ class ReissueCommissionTest(unittest.TestCase):
     def test_no_rate_unless_the_agent_rule_allows_it(self):
         self.assertEqual(reissue_commission_rate(evaluated(False)), Decimal("0"))
 
-    def test_commission_on_the_extra_fare(self):
+    def test_no_commission_while_the_airline_pays_us_none_on_a_reissue(self):
         commission = booking._reissue_commission(pricing(reissue_rate="0.05"), Decimal("8000"), Decimal("12000"))
-        self.assertEqual(commission, Decimal("400"))
+        self.assertEqual(commission, Decimal("0"))
+
+    def test_commission_on_the_extra_fare_up_to_the_airline_s_rate(self):
+        with mock.patch.object(booking, "SUPPLIER_REISSUE_COMMISSION_RATE", Decimal("0.05")):
+            self.assertEqual(booking._reissue_commission(pricing(reissue_rate="0.05"), Decimal("8000"), Decimal("12000")),
+                             Decimal("400"))
+        with mock.patch.object(booking, "SUPPLIER_REISSUE_COMMISSION_RATE", Decimal("0.03")):
+            self.assertEqual(booking._reissue_commission(pricing(reissue_rate="0.05"), Decimal("8000"), Decimal("12000")),
+                             Decimal("240"))
 
     def test_commission_never_more_than_the_collection(self):
-        commission = booking._reissue_commission(pricing(reissue_rate="0.05"), Decimal("8000"), Decimal("300"))
+        with mock.patch.object(booking, "SUPPLIER_REISSUE_COMMISSION_RATE", Decimal("0.05")):
+            commission = booking._reissue_commission(pricing(reissue_rate="0.05"), Decimal("8000"), Decimal("300"))
         self.assertEqual(commission, Decimal("300"))
 
     def test_no_commission_without_extra_fare_or_net_pricing(self):
