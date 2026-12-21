@@ -43,7 +43,7 @@ from app.helpers.finance.journal import Context, Document, Entry, Line, wallet_l
 from app.helpers.finance.money import D, q4, s4
 from app.helpers.finance.store import Store, agency_name, in_transaction
 from app.helpers.finance.wallets import (
-    TX_PAYMENT, WalletError, change_balance, lock, move, place_hold, release_hold,
+    TX_PAYMENT, InsufficientFundsError, WalletError, change_balance, lock, move, place_hold, release_hold, withdrawable,
 )
 from config import APP_ENV
 
@@ -80,6 +80,13 @@ def _is_super_admin(s: Store, user_id: int) -> bool:
                      uid=int(user_id), mt=audit.USER_MODEL, role=SUPER_ADMIN_ROLE) is not None
     except Exception:
         return False  # no role tables (or DB error): no exemption
+
+
+def _assert_own_money(s: Store, w: Any, name: str, amount: Decimal) -> None:
+    """A withdrawal pays out only the agency's own money, never its credit limit, a loan or uncleared credit."""
+    cash = withdrawable(s, w)
+    if amount >= 0 or cash < -amount:
+        raise InsufficientFundsError(name, cash, abs(amount), w.currency)
 
 
 def _doc_type(tx_type: str, amount) -> Optional[str]:
@@ -134,6 +141,9 @@ def approve_transaction(transaction_id: int, checker_id: Optional[int], note: Op
         amount = q4(tx["amount"])
         if amount == 0:
             raise WalletError("A zero-amount transaction can't be approved.", code="zero_amount")
+
+        if tx["type"] == "Withdrawal":
+            _assert_own_money(s, w, name, amount)
 
         new_balance, ledger_id = change_balance(s, w.id, amount, tx["type"], tx["description"] or tx["type"], name,
                                                 TRANSACTION_MODEL, tx["id"], {"transaction_id": tx["id"]})

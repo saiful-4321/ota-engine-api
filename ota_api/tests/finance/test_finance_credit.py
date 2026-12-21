@@ -168,6 +168,21 @@ class LimitRequestTest(FinanceTestCase):
         self.assertEqual(self.accounts()["1105"], D(40000))
         return request
 
+    def withdraw(self, amount) -> int:
+        return self.insert("fin_transactions", uuid=f"tx-out-{amount}", wallet_id=self.wallet(self.agency_id)["id"],
+                           type="Withdrawal", status="pending", amount=-amount, balance_after=0, maker_id=1,
+                           description="Out")
+
+    def test_loan_money_cannot_be_withdrawn(self):
+        self.loan()   # 1,000 own money, less the 1,000 loan fee: nothing of its own is left
+        self.assertRefused("insufficient_funds", postings.approve_transaction, self.withdraw(500), 2, None, self.ctx)
+
+    def test_uncleared_cheque_credit_cannot_be_withdrawn(self):
+        self.cheque()
+        self.assertRefused("insufficient_funds", postings.approve_transaction, self.withdraw(1001), 2, None, self.ctx)
+        postings.approve_transaction(self.withdraw(1000), 2, None, self.ctx)
+        self.assertWallet(self.agency_id, 40000)
+
     def test_a_cleared_cheque_adds_the_rest(self):
         request = self.cheque()
         limits.deposit_cleared(request, self.ctx)

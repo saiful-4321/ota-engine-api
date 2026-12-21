@@ -64,6 +64,18 @@ class Wallet:
                    frozen=bool(row["is_frozen"]))
 
 
+def withdrawable(store: Store, w: Wallet) -> Decimal:
+    """
+    Cash the agency may take out: its own money only. The credit limit, an unpaid loan and a cheque
+    credited before it cleared are our money, so they never count.
+    """
+    borrowed = store.row(
+        "SELECT COALESCE(SUM(CASE WHEN type = 'loan' THEN outstanding ELSE approved_amount END), 0) AS total "
+        "FROM fin_limit_requests WHERE wallet_id = :w AND ((type = 'loan' AND status = 'active') "
+        "OR (type = 'deposit_in_clearing' AND status = 'credited'))", w=w.id)
+    return max(ZERO, q4(w.balance - w.on_hold - D(borrowed["total"])))
+
+
 _COLUMNS = "id, payable_type, payable_id, balance, balance_on_hold, credit_limit, currency_code, is_frozen"
 
 

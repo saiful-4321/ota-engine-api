@@ -334,6 +334,19 @@ class WalletRequestTest(FinanceTestCase):
         self.assertRefused("insufficient_funds", postings.approve_transaction, self.request("Withdrawal", -1001), 2, None, self.ctx)
         self.assertWallet(self.agency_id, 1000)
 
+    def test_a_withdrawal_never_takes_the_credit_limit(self):
+        agency_id = self.agency("Credit", deposit=1000, credit_limit=50000)
+        wallet_id = self.wallet(agency_id)["id"]
+        request = self.insert("fin_transactions", uuid="tx-credit", wallet_id=wallet_id, type="Withdrawal",
+                              status="pending", amount=-40000, balance_after=0, maker_id=1, description="Out")
+
+        self.assertRefused("insufficient_funds", postings.approve_transaction, request, 2, None, self.ctx)
+        self.assertWallet(agency_id, 1000)
+
+    def test_a_withdrawal_with_a_plus_amount_is_refused(self):
+        self.assertRefused("insufficient_funds", postings.approve_transaction, self.request("Withdrawal", 500), 2, None, self.ctx)
+        self.assertWallet(self.agency_id, 1000)
+
     def test_a_hold_is_released_or_captured(self):
         wallet_id = self.wallet(self.agency_id)["id"]
         first, second = (postings.hold_place(wallet_id, 400, "Check", None, self.ctx)["hold_id"] for _ in range(2))
