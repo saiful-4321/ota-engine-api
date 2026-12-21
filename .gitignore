@@ -194,6 +194,7 @@ Desktop.ini
 !/ota_api/tests/finance/
 !/ota_api/tests/security/
 !/ota_api/tests/monitoring/
+!/ota_api/tests/flight/
 !/ota_api/tests/fixtures/
 /ota_api/tests/fixtures/*
 !/ota_api/tests/fixtures/pricing-parity/

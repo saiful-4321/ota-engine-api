@@ -81,6 +81,7 @@ class BookingTest(PolicyTestCase):
         with mock.patch.object(operations, "require_agency", return_value=5), \
                 mock.patch.object(operations, "resolve_request_service", return_value=svc), \
                 mock.patch.object(operations, "_refuse_unbookable_ndc"), \
+                mock.patch.object(operations, "check_passengers"), \
                 mock.patch.object(operations.Context, "from_caller", return_value=None), \
                 mock.patch.object(operations, "_booking_hold", side_effect=RuntimeError("reached the wallet")) as hold:
             try:

@@ -47,6 +47,7 @@ try:
     from app.helpers.finance import residuals as money_residuals
 except ImportError:          # pragma: no cover - depends on deployment order
     money_residuals = None
+from app.helpers.flight.passenger_rules import check_passengers
 from app.helpers.flight.registry import resolve_request_service, resolve_supplier, resolve_booking_supplier
 from app.helpers.flight_policy.service import refuse_closed_exchange, refuse_closed_issue, refuse_closed_trip
 from app.helpers.pricing.service import (
@@ -275,6 +276,7 @@ def book(request: FlightBookingRequest, query_supplier: Optional[str], caller: C
     svc = resolve_request_service(request, query_supplier)
     ctx = Context.from_caller(caller)
     _refuse_unbookable_ndc(svc, request)
+    check_passengers(request.passengers, request.flight_segments)
     refuse_closed_trip("Booking", request.flight_segments, request.validating_carrier, _supplier_id(svc), agency_id)
 
     live = pricing_mode() == MODE_LIVE

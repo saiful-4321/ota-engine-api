@@ -16,7 +16,7 @@ from app.utils.flight.errors import PolicyBlockedError
 
 # ── Trips ────────────────────────────────────────────────────────────────────
 
-def _moment(seg: Dict[str, Any], side: str) -> Any:
+def trip_moment(seg: Dict[str, Any], side: str) -> Any:
     """Local time at the airport: {"departure": {"date", "time"}} from a search, or one date-time field."""
     point = seg.get(side)
     if isinstance(point, dict) and point.get("date"):
@@ -30,7 +30,7 @@ def _moment(seg: Dict[str, Any], side: str) -> Any:
 def _trip_segment(seg: Dict[str, Any], leg: Any) -> Dict[str, Any]:
     """A flight as a search result or a client sends it, in the words of the policies."""
     return {**read_segment(seg), "leg": leg, "stops": seg.get("stops"),
-            "departure_at": _moment(seg, "departure"), "arrival_at": _moment(seg, "arrival")}
+            "departure_at": trip_moment(seg, "departure"), "arrival_at": trip_moment(seg, "arrival")}
 
 
 def trip_of_flight(flight: Dict[str, Any]) -> Trip:
@@ -95,7 +95,7 @@ def _after_exchange(booked: List[Dict[str, Any]], replaced: Optional[List[Dict[s
         kept = [s for s in booked if (s["origin"], s["destination"], str(s["departure_at"])[:10]) not in gone]
     else:
         kept = [s for s in booked if s["departure_at"] and s["departure_at"] < local_now()]
-    return sorted(kept + new, key=lambda s: str(_moment(s, "departure") or "")[:16].replace("T", " "))
+    return sorted(kept + new, key=lambda s: str(trip_moment(s, "departure") or "")[:16].replace("T", " "))
 
 
 def _decide(policies: List[Policy], trip: Trip, supplier_id: Any, agency_id: Any) -> Decision:
