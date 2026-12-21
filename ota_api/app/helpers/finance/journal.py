@@ -196,11 +196,16 @@ HASH_FIELDS = ("account", "debit", "credit", "agency_id", "wallet_id", "supplier
 # Added later: hashed only when set, so the hashes of older entries stay valid
 LATER_HASH_FIELDS = ("bank_account_id",)
 LINE_FIELDS = HASH_FIELDS + LATER_HASH_FIELDS
+# Entry fields hashed since 22 December 2026: older entries were hashed without them and still verify
+HEADER_FIELDS = ("accounting_date", "ledger", "ledger_agency_id", "booking_id")
 
 
 def entry_hash(prev_hash: Optional[str], entry_no: str, key: str, event_type: str, total: Any,
-               lines: List[Dict[str, Any]]) -> str:
-    """sha256 over the entry, its lines and the previous entry's hash — any later edit breaks the chain."""
+               lines: List[Dict[str, Any]], header: Optional[Dict[str, Any]] = None) -> str:
+    """
+    sha256 over the entry, its lines and the previous entry's hash — any later edit breaks the chain.
+    `header` (HEADER_FIELDS) covers the date and the books the entry is in, so they can't be moved either.
+    """
     def norm(field: str, value: Any) -> str:
         if field in ("debit", "credit"):
             return s4(value or 0)
@@ -213,6 +218,9 @@ def entry_hash(prev_hash: Optional[str], entry_no: str, key: str, event_type: st
     for line in lines:
         later = [f"{f}={norm(f, line[f])}" for f in LATER_HASH_FIELDS if line.get(f) is not None]
         parts.append("|".join([norm(f, line[f]) for f in HASH_FIELDS] + later))
+    if header is not None:
+        parts.append("|".join(f"{f}={norm(f, str(header[f])[:10] if f == 'accounting_date' else header[f])}"
+                              for f in HEADER_FIELDS))
     return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
 
 
@@ -296,8 +304,10 @@ def post(store: Store, entry: Entry) -> Posted:
     # Tamper evidence: chain this entry to the previous one (the journal sequence lock orders them)
     prev = store.scalar("SELECT hash FROM fin_journal_entries WHERE id < :id AND hash IS NOT NULL ORDER BY id DESC LIMIT 1",
                         id=entry_id)
+    header = {"accounting_date": now.date(), "ledger": entry.ledger, "ledger_agency_id": entry.ledger_agency_id,
+              "booking_id": entry.booking_id}
     digest = entry_hash(prev, entry_no, entry.idempotency_key, entry.event_type, total,
-                        [{f: getattr(line, f) for f in LINE_FIELDS} for line in entry.lines])
+                        [{f: getattr(line, f) for f in LINE_FIELDS} for line in entry.lines], header)
     store.update("fin_journal_entries", entry_id, {"hash": digest, "prev_hash": prev})
 
     doc_no = None

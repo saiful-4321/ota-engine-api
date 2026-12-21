@@ -3,7 +3,8 @@
 import datetime
 from unittest import mock
 
-from app.helpers.finance import booking, hooks, integrity, postings, queue
+from app.helpers.finance import booking, hooks, integrity, journal, postings, queue
+from app.helpers.finance.store import finance_transaction
 
 from tests.finance.finance_db import GROSS, NET, FinanceTestCase
 
@@ -39,6 +40,42 @@ class TamperTest(FinanceTestCase):
         self.execute("DELETE FROM fin_journal_lines WHERE entry_id = 2")
         self.execute("DELETE FROM fin_journal_entries WHERE id = 2")
         self.assertEqual(integrity.verify()["chain_broken"], "JE-2026-000003")
+
+    def test_a_backdated_entry_is_found(self):
+        self.execute("UPDATE fin_journal_entries SET accounting_date = '2026-01-01' WHERE id = 2")
+        self.assertEqual(integrity.verify()["chain_broken"], "JE-2026-000002")
+
+    def test_an_entry_moved_into_other_books_is_found(self):
+        self.execute("UPDATE fin_journal_entries SET ledger = 'sub', ledger_agency_id = 1 WHERE id = 2")
+        self.assertEqual(integrity.verify()["chain_broken"], "JE-2026-000002")
+
+    def test_a_blanked_hash_is_found(self):
+        self.execute("UPDATE fin_journal_entries SET hash = NULL WHERE id = 3")
+        self.assertEqual(integrity.verify()["chain_broken"], "JE-2026-000003")
+
+    def test_deleting_the_newest_entry_is_found(self):
+        self.execute("DELETE FROM fin_journal_lines WHERE entry_id = 3")
+        self.execute("DELETE FROM fin_journal_entries WHERE id = 3")
+        self.assertEqual(integrity.verify()["chain_broken"], "JE-2026-000003")
+
+    def test_entries_hashed_before_the_date_and_books_were_added_still_verify(self):
+        self.rehash_the_old_way()
+        self.assertIsNone(integrity.verify()["chain_broken"])
+
+        self.execute("UPDATE fin_journal_lines SET debit = debit * 2, credit = credit * 2 WHERE entry_id = 2")
+        self.assertEqual(integrity.verify()["chain_broken"], "JE-2026-000002")
+
+    def rehash_the_old_way(self):
+        """The chain as it was before 22 December 2026: lines only, without the entry's date and books."""
+        prev = None
+        entries = self.query("SELECT * FROM fin_journal_entries ORDER BY id")
+        with finance_transaction() as store:
+            lines = integrity._lines_of(store, entries[0]["id"], entries[-1]["id"])
+        for e in entries:
+            digest = journal.entry_hash(prev, e["entry_no"], e["idempotency_key"], e["event_type"], e["total"],
+                                        lines.get(int(e["id"]), []))
+            self.execute("UPDATE fin_journal_entries SET hash = :h, prev_hash = :p WHERE id = :id", h=digest, p=prev, id=e["id"])
+            prev = digest
 
     def test_a_changed_wallet_or_supplier_balance_is_found(self):
         self.execute("UPDATE fin_wallets SET balance = 1500 WHERE payable_id = :a", a=self.agency_id)
