@@ -40,7 +40,8 @@ def _void(p: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _refund(p: Dict[str, Any]) -> Dict[str, Any]:
-    return booking.refund_tickets(p["booking_id"], p["tickets"], p["amount"], p["currency"], Context.from_dict(p.get("ctx")))
+    return booking.refund_tickets(p["booking_id"], p["tickets"], p["amount"], p["currency"], Context.from_dict(p.get("ctx")),
+                                  reference=p.get("reference"))
 
 
 def _reissue(p: Dict[str, Any]) -> Dict[str, Any]:
@@ -68,11 +69,13 @@ def voided(booking_id: int, tickets: Sequence[str], release_holds: bool, ctx: Co
     return _after("void", f"void:{booking_id}:{','.join(sorted(tickets))}", payload, booking_id, lambda: _void(payload))
 
 
-def refunded(booking_id: int, tickets: Sequence[str], amount: Any, currency: str, ctx: Context) -> Dict[str, Any]:
+def refunded(booking_id: int, tickets: Sequence[str], amount: Any, currency: str, ctx: Context,
+             reference: Optional[str] = None) -> Dict[str, Any]:
+    """`reference`: the airline's refund number, needed for a second refund of the same tickets."""
     payload = {"booking_id": booking_id, "tickets": list(tickets), "amount": str(amount), "currency": currency,
-               "ctx": ctx.to_dict()}
-    return _after("refund", f"refund:{booking_id}:{','.join(sorted(tickets))}", payload, booking_id,
-                  lambda: _refund(payload))
+               "ctx": ctx.to_dict(), "reference": reference}
+    key = f"refund:{booking_id}:{','.join(sorted(tickets))}" + (f":{reference}" if reference else "")
+    return _after("refund", key, payload, booking_id, lambda: _refund(payload))
 
 
 def reissued(booking_id: int, amount: Any, currency: str, old_tickets: Sequence[str], reference: str,

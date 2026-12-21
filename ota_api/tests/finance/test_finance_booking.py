@@ -201,6 +201,17 @@ class TicketMoneyTest(FinanceTestCase):
             booking.refund_tickets(booking_id, self.tickets(booking_id), GROSS, "BDT", self.ctx)
         self.assertWallet(self.agency_id, DEPOSIT - NET + 38000)
 
+    def test_taxes_refunded_weeks_later_reach_the_agency(self):
+        booking_id = self.issued()
+        booking.refund_tickets(booking_id, self.tickets(booking_id), 20000, "BDT", self.ctx)
+        after_fare = D(self.wallet(self.agency_id)["balance"])
+
+        for _ in range(2):   # the same refund number posts once
+            booking.refund_tickets(booking_id, self.tickets(booking_id), 5000, "BDT", self.ctx, reference="RF-2")
+
+        self.assertGreater(D(self.wallet(self.agency_id)["balance"]), after_fare)
+        self.assertWallet(self.agency_id, DEPOSIT - NET + 19000 + 4750)
+
     def test_after_a_full_refund_nothing_is_owed_and_no_commission_is_left(self):
         for mode in ("proportional", "full", "none"):
             with self.subTest(mode=mode):

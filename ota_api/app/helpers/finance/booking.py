@@ -717,17 +717,19 @@ def reverse_tickets(booking_id: int, ticket_numbers: Sequence[str], release_book
 # ── Refund ───────────────────────────────────────────────────────────────────
 
 def refund_tickets(booking_id: int, ticket_numbers: Sequence[str], net_refund: Any, refund_currency: str,
-                   ctx: Context, store: Optional[Store] = None) -> Dict[str, Any]:
+                   ctx: Context, store: Optional[Store] = None, reference: Optional[str] = None) -> Dict[str, Any]:
     """
     Credits the supplier's refund for the tickets. The main agency gets the refund — first settling any
     pay-later receivable (1210), then crediting its wallet — never more than it was charged; then our
     refund fee (capped at what was credited). Its sub agent gets the same fare amount back, never more than
     it paid — the main agency keeps its own markup on a voluntary refund (blueprint default).
+    `reference` is the airline's refund number: a later refund of the same tickets (unused taxes returned
+    weeks after the fare) posts under its own reference; the same reference posts once.
     """
     def run(s: Store) -> Dict[str, Any]:
         b = _booking(s, booking_id)
         tickets = _tickets_by_number(s, booking_id, ticket_numbers)
-        key = f"refund:{booking_id}:" + ",".join(sorted(ticket_numbers))
+        key = f"refund:{booking_id}:" + ",".join(sorted(ticket_numbers)) + (f":{reference}" if reference else "")
         existing = journal.find(s, key)
         if existing:
             return {"status": "already_posted", "entry_no": existing.entry_no, "credit_note": existing.doc_no}
