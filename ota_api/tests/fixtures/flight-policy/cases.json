@@ -2608,6 +2608,40 @@
    }
   },
   {
+   "name": "Flight number sent with the airline",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Rule",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "flight_number",
+       "operator": "is_in",
+       "value": [
+        "803"
+       ]
+      }
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "JED",
+      "marketing_carrier": "SV",
+      "flight_number": "SV-0803"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Rule"
+   }
+  },
+  {
    "name": "Same number of another airline",
    "policies": [
     {

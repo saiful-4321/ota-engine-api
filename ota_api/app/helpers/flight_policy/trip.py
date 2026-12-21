@@ -50,6 +50,14 @@ def flight_number(value: Any) -> str:
     return parts.group(1) + parts.group(2) if parts else number
 
 
+def _airline_and_digits(number: str):
+    """ "SV803" → ("SV", "803"); "803" → (None, "803"); anything else is kept whole."""
+    if number.isdigit():
+        return None, number
+    parts = re.match(r"^([A-Z][A-Z0-9]|[0-9][A-Z])(\d+[A-Z]?)$", number)
+    return (parts.group(1), parts.group(2)) if parts else (None, number)
+
+
 def journey(value: Any) -> Optional[str]:
     value = (value[0] if value else None) if isinstance(value, list) else value
     name = re.sub(r"[_\- ]", "", str(value or "")).lower()
@@ -201,13 +209,17 @@ class Trip:
         return False
 
     def _flight_numbers(self) -> List[str]:
-        """Both "203" and "SV203", so a policy may be written either way."""
+        """
+        Both "203" and "SV203", so a policy may be written either way, whether the supplier sends
+        "203" or "SV-0203".
+        """
         numbers = []
         for segment in self._segments or [self._search]:
             for raw in as_list(segment.get("flight_number")):
                 number = flight_number(raw)
-                airline = code(segment.get("marketing_carrier") or segment.get("airline"))
-                numbers += [number, f"{airline}{number}" if number.isdigit() and airline else None]
+                prefix, digits = _airline_and_digits(number)
+                airline = prefix or code(segment.get("marketing_carrier") or segment.get("airline"))
+                numbers += [digits, f"{airline}{digits}" if airline else None]
         return numbers
 
     def _stops(self) -> int:
