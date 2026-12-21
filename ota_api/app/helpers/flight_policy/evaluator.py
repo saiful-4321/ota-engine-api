@@ -12,6 +12,7 @@ import datetime
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
+from app.helpers.common import write_log
 from app.helpers.flight_policy.conditions import Condition
 from app.helpers.flight_policy.trip import Trip, as_list, clean, journey
 
@@ -124,9 +125,23 @@ def _only_airlines(policy: Policy) -> Optional[set]:
 
 def load_policies(rows: List[Dict[str, Any]]) -> PolicyBook:
     """The usable policies among these rows, strongest first."""
-    policies = [Policy.from_row(row) for row in rows if row.get("is_active") in (None, True, 1)]
+    read = (_read(row) for row in rows if row.get("is_active") in (None, True, 1))
+    policies = [p for p in read if p is not None]
     return PolicyBook(sorted((p for p in policies if p.is_usable()),
                              key=lambda p: (p.action != NEVER, -p.priority, RANK[p.action], -p.id)))
+
+
+def _read(row: Dict[str, Any]) -> Optional[Policy]:
+    """
+    One saved policy. A row that can't be read (priority "high", agency "abc") is left out and logged as an
+    error, like a policy with an unreadable condition: one bad row must not stop every sale.
+    """
+    try:
+        return Policy.from_row(row)
+    except (TypeError, ValueError) as exc:
+        write_log(f"Flight policy {row.get('id')} ({row.get('name')}) is left out: it can't be read ({exc}). "
+                  "Fix it in the back office.", source="flight_policy.load", type="error")
+        return None
 
 
 def decide(policies: List[Policy], trip: Trip, supplier_id: Optional[int], agency_id: Optional[int],
