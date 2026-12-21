@@ -560,10 +560,13 @@ def issue_ticket(request: TicketingRequest, query_supplier: Optional[str], calle
 
 def assert_voidable(snapshot: Optional[Dict[str, Any]], ticket_number: str) -> None:
     """
+    A refunded or voided ticket can't be voided again: the agency already has its money back.
     A REISSUE_PENDING ticket can't be voided: the itinerary was already changed and a reissue record (and a
     wallet hold) wait for "Retry reissue". Voiding it would leave a stored reissue with no ticket behind it.
     """
     status = str(((snapshot or {}).get("ticket_statuses") or {}).get(ticket_number) or "").upper()
+    if status in ("REFUNDED", "VOIDED"):
+        raise ValueError(f"Ticket {ticket_number} is already {status.lower()}, so it can't be voided.")
     if status == "REISSUE_PENDING":
         raise ValueError(f"Ticket {ticket_number} has a reissue in progress, so it can't be voided. Finish it with "
                          f"\"Retry reissue\" (or have the pending reissue resolved) first.")

@@ -145,6 +145,25 @@ class TicketMoneyTest(FinanceTestCase):
         booking.reverse_tickets(booking_id, self.tickets(booking_id)[:1], False, self.ctx)
         self.assertWallet(self.agency_id, DEPOSIT - NET / 2)
 
+    def test_a_void_after_a_refund_pays_nothing_more(self):
+        booking_id = self.issued()
+        booking.refund_tickets(booking_id, self.tickets(booking_id), GROSS, "BDT", self.ctx)
+
+        result = booking.reverse_tickets(booking_id, self.tickets(booking_id), True, self.ctx)
+
+        self.assertEqual(result["status"], "already_refunded")
+        self.assertWallet(self.agency_id, DEPOSIT - NET + 38000)
+
+    def test_a_void_after_one_ticket_is_refunded_returns_only_the_other(self):
+        booking_id = self.issued(tickets=2)
+        first, second = self.tickets(booking_id)
+        booking.refund_tickets(booking_id, [first], GROSS / 2, "BDT", self.ctx)
+        after_refund = D(self.wallet(self.agency_id)["balance"])
+
+        booking.reverse_tickets(booking_id, [first, second], False, self.ctx)
+
+        self.assertWallet(self.agency_id, after_refund + D(NET) / 2)
+
     # ── Refund ───────────────────────────────────────────────────────────
     def refund(self, amount, **options):
         booking_id = self.issued(**options)

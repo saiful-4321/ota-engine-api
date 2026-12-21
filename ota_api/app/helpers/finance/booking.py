@@ -256,6 +256,17 @@ def _ticket_nets(store: Store, booking_id: int, ticket_ids: Sequence[int]) -> Li
     return out
 
 
+def _refunded_ticket_ids(store: Store, booking_id: int, ticket_ids: Sequence[int]) -> set:
+    """Tickets that already have a refund posted: voiding them as well would pay the agency twice."""
+    if not ticket_ids:
+        return set()
+    clause, params = _ids_clause("t", ticket_ids)
+    rows = store.rows(
+        "SELECT DISTINCT l.ticket_id FROM fin_journal_lines l JOIN fin_journal_entries e ON e.id = l.entry_id "
+        f"WHERE l.booking_id = :b AND e.event_type = 'refund' AND l.ticket_id IN ({clause})", b=booking_id, **params)
+    return {int(r["ticket_id"]) for r in rows}
+
+
 def _wallet_charged(nets: List[Dict[str, Any]]) -> Dict[Tuple[str, int], Dict[str, Any]]:
     """What is still charged per (ledger, wallet): the debit-side net of 2100 lines."""
     out: Dict[Tuple[str, int], Dict[str, Any]] = {}
@@ -645,6 +656,11 @@ def reverse_tickets(booking_id: int, ticket_numbers: Sequence[str], release_book
         existing = journal.find(s, key)
         if existing:
             return {"status": "already_posted", "entry_no": existing.entry_no, "credit_note": existing.doc_no}
+
+        refunded = _refunded_ticket_ids(s, booking_id, [int(t["id"]) for t in tickets])
+        tickets = [t for t in tickets if int(t["id"]) not in refunded]
+        if not tickets:
+            return {"status": "already_refunded", "tiers": []}
 
         nets = _ticket_nets(s, booking_id, [int(t["id"]) for t in tickets])
         charged = _wallet_charged(nets)
