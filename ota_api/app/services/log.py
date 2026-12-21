@@ -1,11 +1,9 @@
 import logging
 from datetime import datetime
 from enum import Enum
-import requests
-import json
-from config import APP_NAME, APP_ENV, BROKER_NAME, ERROR_LOG_ENABLED
-# ERROR_MONITORING_URL
+from config import BROKER_NAME, ERROR_LOG_ENABLED
 from app.helpers.constants import BD_TIMEZONE
+from app.services.monitoring import capture_log
 
 class LogLevel(Enum):
     ERR = "ERR"
@@ -41,34 +39,4 @@ def log_exception(exception, source, type = 'error', broker = "UFTCL"):
 
 
     if ERROR_LOG_ENABLED:
-        log_monitoring(exception=exception, source=source, type=type)
-    
-# Monitoring system call
-def log_monitoring(exception, source, type = 'error'):
-    try:
-        # The data you want to send to the API endpoint
-        if type == 'error':
-            level = "ERR"
-        elif type == 'debug':
-            level = "DEBUG"
-        else:
-            level = "INFO"
-        json_data = {
-            'source': source,
-            'exception': f"{exception}"
-        }
-        data = {
-            'broker': BROKER_NAME,
-            'envr': APP_ENV,
-            'source': APP_NAME,
-            'level': level,
-            'json_data': json.dumps(json_data)
-        }
-        # post_url=f'{ERROR_MONITORING_URL}/add_monitoring_log'
-        # response = requests.post(post_url, json=data)
-        return
-    except Exception as ex:
-        print(f"Error monitoring: {ex}")
-        logging.error(f"[{datetime.now(BD_TIMEZONE).strftime('%Y-%m-%d %H:%M:%S')}], Failed to write monitoring log!")
-        logging.error(f"[{datetime.now(BD_TIMEZONE).strftime('%Y-%m-%d %H:%M:%S')}], BROKER: {BROKER_NAME},\n    Source: {source} \n    {ex}")
-        return
+        capture_log(exception, source, type)

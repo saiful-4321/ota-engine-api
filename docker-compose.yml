@@ -13,6 +13,9 @@ services:
     restart: unless-stopped
     volumes:
       - ./ota_api:/app
+    extra_hosts:
+      # The monitoring panel served by Herd on this computer (MONITORING_URL=http://ota-monitoring-panel.test)
+      - "ota-monitoring-panel.test:host-gateway"
     environment:
       - APP_NAME=OTA API
       - APP_ENV=LOCAL
