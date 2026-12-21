@@ -321,6 +321,29 @@ class SubAgentTest(FinanceTestCase):
         self.assertWallet(sub, 100000)
 
 
+    def test_a_sub_agent_of_a_suspended_or_deleted_main_agency_cannot_issue(self):
+        for change in ("UPDATE agencies SET status = 'suspended' WHERE id = :m",
+                       "UPDATE agencies SET deleted_at = '2026-12-01' WHERE id = :m"):
+            with self.subTest(change=change):
+                main = self.agency("Main", deposit=100000)
+                sub = self.agency("Sub", deposit=100000, parent=main)
+                booking_id = self.booking(sub, net=False)
+                self.execute(change, m=main)
+
+                self.assertRefused("agency_inactive", booking.prepare_issue, booking_id, sub, GROSS, "BDT", self.ctx)
+                self.assertWallet(sub, 100000)
+
+    def test_a_suspended_main_agency_still_pays_for_a_ticket_already_issued(self):
+        main = self.agency("Main", deposit=100000)
+        sub = self.agency("Sub", deposit=100000, parent=main)
+        booking_id = self.booking(sub, net=False)
+        self.execute("UPDATE agencies SET status = 'suspended' WHERE id = :m", m=main)
+
+        booking.settle_issue(booking_id, sub, GROSS, "BDT", self.ctx)
+
+        self.assertWallet(main, 60000)
+
+
 class WalletRequestTest(FinanceTestCase):
     def setUp(self):
         super().setUp()

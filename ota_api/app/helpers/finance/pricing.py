@@ -44,13 +44,22 @@ def agency(store: Store, agency_id: int) -> Dict[str, Any]:
 
 
 def billing_agency(store: Store, agency_row: Dict[str, Any]) -> Dict[str, Any]:
-    """The main agency the platform bills (itself for a main agency)."""
-    if agency_row.get("parent_agency_id"):
-        parent = store.row("SELECT id, name, parent_agency_id, is_house, status FROM agencies WHERE id = :id",
-                           id=agency_row["parent_agency_id"])
-        if parent:
-            return parent
-    return agency_row
+    """The main agency the platform bills (itself for a main agency). A deleted main agency bills no one."""
+    if not agency_row.get("parent_agency_id"):
+        return agency_row
+    parent = store.row("SELECT id, name, parent_agency_id, is_house, status FROM agencies "
+                       "WHERE id = :id AND deleted_at IS NULL", id=agency_row["parent_agency_id"])
+    if not parent:
+        raise WalletError(f"{agency_row['name']}'s main agency no longer exists, so it can't book.",
+                          code="agency_inactive", http_status=403)
+    return parent
+
+
+def _assert_active(agency_row: Dict[str, Any]) -> None:
+    """Only an active agency starts a sale. A suspended main agency stops its sub agents too."""
+    if str(agency_row.get("status") or "").strip().lower() != "active":
+        raise WalletError(f"{agency_row['name']} is not active, so it can't book, issue or reissue.",
+                          code="agency_inactive", http_status=403)
 
 
 def rate(store: Store, from_currency: str, to_currency: str) -> Decimal:
@@ -105,6 +114,9 @@ def quote(store: Store, acting_agency_id: int, fare_amount: Any, fare_currency: 
     fare = q4(fare_amount)
     acting = agency(store, acting_agency_id)
     billing = billing_agency(store, acting)
+    if not already_issued:   # a ticket the airline already issued is still owed
+        _assert_active(acting)
+        _assert_active(billing)
     tiers = [_tier(store, TIER_PLATFORM, billing, fare, fare_currency, already_issued)]
     if acting.get("parent_agency_id") and int(billing["id"]) != int(acting["id"]):
         sub_fare = fare
