@@ -403,6 +403,14 @@ class WalletRequestTest(FinanceTestCase):
         self.assertRefused("insufficient_funds", postings.approve_transaction, request, 2, None, self.ctx)
         self.assertWallet(agency_id, 1000)
 
+    def test_a_deposit_with_a_minus_amount_is_refused(self):
+        self.assertRefused("wrong_sign", postings.approve_transaction, self.request("Deposit", -500), 2, None, self.ctx)
+        self.assertWallet(self.agency_id, 1000)
+
+    def test_an_approval_without_a_checker_is_refused(self):
+        self.assertRefused("no_checker", postings.approve_transaction, self.request("Deposit", 500), None, None, self.ctx)
+        self.assertWallet(self.agency_id, 1000)
+
     def test_a_withdrawal_with_a_plus_amount_is_refused(self):
         self.assertRefused("insufficient_funds", postings.approve_transaction, self.request("Withdrawal", 500), 2, None, self.ctx)
         self.assertWallet(self.agency_id, 1000)

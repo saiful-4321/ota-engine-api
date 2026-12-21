@@ -129,6 +129,8 @@ def approve_transaction(transaction_id: int, checker_id: Optional[int], note: Op
             raise WalletError(f"Transaction {transaction_id} does not exist", code="no_transaction", http_status=404)
         if tx["status"] not in ("pending", "on_hold"):
             raise WalletError("Only pending or on-hold transactions can be approved.", code="not_pending", http_status=409)
+        if not checker_id:
+            raise WalletError("An approval must name the person who approved it.", code="no_checker", http_status=403)
         if checker_id and tx["maker_id"] and int(tx["maker_id"]) == int(checker_id) \
                 and (needs_second_person(s, tx["amount"]) or not _is_super_admin(s, checker_id)):
             raise WalletError("Maker and checker cannot be the same user. Another authorised staff member must approve "
@@ -144,6 +146,8 @@ def approve_transaction(transaction_id: int, checker_id: Optional[int], note: Op
 
         if tx["type"] == "Withdrawal":
             _assert_own_money(s, w, name, amount)
+        if tx["type"] == "Deposit" and amount < 0:
+            raise WalletError("A deposit can only add money.", code="wrong_sign")
 
         new_balance, ledger_id = change_balance(s, w.id, amount, tx["type"], tx["description"] or tx["type"], name,
                                                 TRANSACTION_MODEL, tx["id"], {"transaction_id": tx["id"]})
