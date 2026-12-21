@@ -18,6 +18,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.helpers.pricing.conditions import NOT_IN_OPERATORS, coalesce, matcher_for
+from app.helpers.pricing.rule_book import RuleBook, carriers_of
 from app.helpers.pricing.php_compat import (
     first, is_empty, last, lower_trim, php_round, text, to_float, to_int, unique,
 )
@@ -39,6 +40,10 @@ def _today(zone: str) -> str:
     except Exception:
         tz = timezone(timedelta(hours=6))
     return datetime.now(tz).strftime("%Y-%m-%d")
+
+
+# The rule books of the last packet: a packet stays the same object until a new version is published
+_books_of: Tuple[Any, Dict[str, RuleBook]] = (None, {})
 
 
 def _value_or(value: Any, default: Any) -> Any:
@@ -80,7 +85,8 @@ class PricingEvaluator:
         total_ait = 0
 
         # Layer 1: what the supplier pays us
-        supplier_rule = self._first_match(self._supplier_rules(supplier_id), search, context)
+        carriers = carriers_of(search)
+        supplier_rule = self._first_match(self._supplier_rules(supplier_id, carriers), search, context)
         supplier_commission = 0
         if supplier_rule:
             fx = self._fx(supplier_rule, fare_currency)
@@ -97,7 +103,7 @@ class PricingEvaluator:
         fmg_ids = self._fmg_ids(search)
         search["fmg_ids"] = [to_int(i) for i in fmg_ids]
 
-        agent_rule = self._first_match(self._agent_rules(supplier_id, fmg_ids), search, context)
+        agent_rule = self._first_match(self._agent_rules(supplier_id, fmg_ids, carriers), search, context)
         agent_commission = 0
         agent_markup = 0
         calc = None
@@ -231,17 +237,29 @@ class PricingEvaluator:
         return sorted(rules, key=lambda r: (to_int(r.get("priority")), int(not is_empty(r.get("supplier_id"))),
                                             int(bool(r.get("fmg_ids"))), to_int(r.get("id"))), reverse=True)
 
-    def _supplier_rules(self, supplier_id: Any) -> List[Dict[str, Any]]:
-        rules = [r for r in self.packet.get("rules") or [] if r.get("rule_type") == "supplier"]
-        rules = self._rules_for_supplier(rules, supplier_id)
-        return [r for r in self._by_precedence(rules) if self._date_valid(r)]
+    def _rule_books(self) -> Dict[str, RuleBook]:
+        """Supplier and agent rules in precedence order, grouped by airline; made once for each packet."""
+        global _books_of
+        rules = self.packet.get("rules") or []
+        packet_rules, books = _books_of
+        if packet_rules is not rules:
+            books = {
+                "supplier": RuleBook(self._by_precedence([r for r in rules if r.get("rule_type") == "supplier"])),
+                "agent": RuleBook(self._by_precedence([r for r in rules if r.get("rule_type") in ("agent", "markup")])),
+            }
+            _books_of = (rules, books)
+        return books
 
-    def _agent_rules(self, supplier_id: Any, fmg_ids: List[int]) -> List[Dict[str, Any]]:
-        rules = [r for r in self.packet.get("rules") or [] if r.get("rule_type") in ("agent", "markup")]
-        rules = self._rules_for_supplier(rules, supplier_id)
+    def _supplier_rules(self, supplier_id: Any, carriers: Optional[set] = None) -> List[Dict[str, Any]]:
+        """carriers: the fare's carriers, to read only the rules that can match them (None: all)."""
+        rules = self._rules_for_supplier(self._rule_books()["supplier"].for_carriers(carriers), supplier_id)
+        return [r for r in rules if self._date_valid(r)]
+
+    def _agent_rules(self, supplier_id: Any, fmg_ids: List[int], carriers: Optional[set] = None) -> List[Dict[str, Any]]:
+        rules = self._rules_for_supplier(self._rule_books()["agent"].for_carriers(carriers), supplier_id)
         wanted = {int(i) for i in fmg_ids}
         rules = [r for r in rules if not r.get("fmg_ids") or wanted & {int(i) for i in r["fmg_ids"]}]
-        return [r for r in self._by_precedence(rules) if self._date_valid(r)]
+        return [r for r in rules if self._date_valid(r)]
 
     def _fmg_ids(self, search: Dict[str, Any]) -> List[int]:
         """The agency's FMGs (given, or looked up from the agency), keeping only active, date-valid ones."""

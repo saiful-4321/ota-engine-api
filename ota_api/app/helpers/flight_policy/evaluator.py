@@ -84,16 +84,56 @@ class Decision:
     suggested_airlines: List[str] = field(default_factory=list)
 
 
-def load_policies(rows: List[Dict[str, Any]]) -> List[Policy]:
+AIRLINE_CONDITIONS = ("airline", "operating_airline", "plating_carrier", "any_airline")
+
+
+class PolicyBook(list):
+    """
+    The policies, strongest first, grouped by airline: a trip reads only the policies naming one of its
+    airlines and those naming no airline. A policy goes under its airlines only when it can match nothing
+    else (AND, "is in" an airline condition), so the decision is the same as reading every policy.
+    """
+
+    def __init__(self, policies: List[Policy]):
+        super().__init__(policies)
+        self._any_airline: List[int] = []
+        self._by_airline: Dict[str, List[int]] = {}
+        for position, policy in enumerate(policies):
+            airlines = _only_airlines(policy)
+            if airlines is None:
+                self._any_airline.append(position)
+            for airline in airlines or ():
+                self._by_airline.setdefault(airline, []).append(position)
+
+    def for_trip(self, trip: Trip) -> List[Policy]:
+        positions = set(self._any_airline)
+        for airline in trip.values("any_airline"):
+            positions.update(self._by_airline.get(airline, ()))
+        return [self[p] for p in sorted(positions)]
+
+
+def _only_airlines(policy: Policy) -> Optional[set]:
+    """The only airlines this policy can match, or None when it may match any airline."""
+    if policy.match_any:
+        return None
+    for condition in policy.conditions:
+        if condition.type in AIRLINE_CONDITIONS and condition.operator == "is_in" and condition.values:
+            return set(condition.values)
+    return None
+
+
+def load_policies(rows: List[Dict[str, Any]]) -> PolicyBook:
     """The usable policies among these rows, strongest first."""
     policies = [Policy.from_row(row) for row in rows if row.get("is_active") in (None, True, 1)]
-    return sorted((p for p in policies if p.is_usable()),
-                  key=lambda p: (p.action != NEVER, -p.priority, RANK[p.action], -p.id))
+    return PolicyBook(sorted((p for p in policies if p.is_usable()),
+                             key=lambda p: (p.action != NEVER, -p.priority, RANK[p.action], -p.id)))
 
 
 def decide(policies: List[Policy], trip: Trip, supplier_id: Optional[int], agency_id: Optional[int],
            today: Optional[str] = None) -> Decision:
     today = today or datetime.date.today().isoformat()
+    if isinstance(policies, PolicyBook):
+        policies = policies.for_trip(trip)
     for policy in policies:
         if policy.applies(supplier_id, agency_id, today) and policy.matches(trip):
             return Decision(policy.action == OPEN, policy.action, policy.id, policy.name, policy.suggested_airlines)
