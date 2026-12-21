@@ -17,6 +17,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional
 
 import pytz
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 LOCAL_TZ = pytz.timezone("Asia/Dhaka")
 
@@ -108,12 +109,28 @@ def finance_transaction(session_factory=None) -> Iterator[Store]:
 
 
 def in_transaction(store: Optional[Store], fn: Callable[[Store], Any], ctx: Optional[Any] = None) -> Any:
-    """Runs `fn` in the caller's transaction when one is given, else in a new one. `ctx` says who is acting."""
+    """
+    Runs `fn` in the caller's transaction when one is given, else in a new one. `ctx` says who is acting.
+    Two requests with the same key at the same moment: the second can't see the first's entry until it is
+    committed, so its insert hits the unique key. It then runs once more, finds that entry and returns it.
+    """
     if store is None:
-        with finance_transaction() as s:
-            return in_transaction(s, fn, ctx)
+        try:
+            with finance_transaction() as s:
+                return in_transaction(s, fn, ctx)
+        except IntegrityError as exc:
+            if not _same_entry_posted_meanwhile(exc):
+                raise
+            with finance_transaction() as s:
+                return in_transaction(s, fn, ctx)
     store.actor = ctx or store.actor
     return fn(store)
+
+
+def _same_entry_posted_meanwhile(exc: IntegrityError) -> bool:
+    """A journal entry's idempotency key already taken: MySQL error 1062 or SQLite's UNIQUE failure."""
+    message = str(exc.orig if exc.orig is not None else exc)
+    return "idempotency_key" in message and "fin_journal_entries" in message
 
 
 def agency_name(store: Store, agency_id: Optional[int]) -> str:

@@ -84,6 +84,26 @@ class TamperTest(FinanceTestCase):
         self.assertEqual((len(report["wallet_mismatch"]), len(report["supplier_mismatch"]), report["ok"]), (1, 1, False))
 
 
+class SameKeyAtTheSameMomentTest(FinanceTestCase):
+    def test_the_second_request_gets_the_first_result_not_an_error(self):
+        agency_id = self.agency(deposit=1000)
+        wallet_id = self.wallet(agency_id)["id"]
+        first = postings.wallet_movement(wallet_id, 500, "Deposit", "Slip", "1100", "same-key", self.ctx)
+
+        # The second request started before the first was committed, so it can't see the entry yet
+        real_find, calls = journal.find, []
+
+        def find_after_two_misses(s, key):
+            calls.append(key)
+            return None if len(calls) <= 2 else real_find(s, key)
+
+        with mock.patch.object(journal, "find", side_effect=find_after_two_misses):
+            second = postings.wallet_movement(wallet_id, 500, "Deposit", "Slip", "1100", "same-key", self.ctx)
+
+        self.assertEqual(second["entry_no"], first["entry_no"])
+        self.assertWallet(agency_id, 1500)
+
+
 class PostingQueueTest(FinanceTestCase):
     def setUp(self):
         super().setUp()
