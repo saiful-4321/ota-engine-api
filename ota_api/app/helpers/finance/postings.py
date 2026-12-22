@@ -16,6 +16,7 @@ Money events that start in the back office, posted by the engine (the only write
   residual_reversal    a held residual the airline kept (direct, with a reason): Dr 2150 / Cr 2200 (1310),
                        reversal_of_id = the hold entry; row forfeited
   manual_journal       an entry the accounts team wrote, or its reversal (manual_journals.py; approved)
+  offline_entry        a ticket, refund or reissue done outside the system (offline.py; approved)
 
 Journal:
   Deposit     Dr 1100 bank          / Cr 2100 agency wallet   (receipt)
@@ -37,7 +38,9 @@ import json
 from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List, Optional
 
-from app.helpers.finance import approvals, audit, journal, limits, manual_journals, memos, paylater, residuals, suppliers
+from app.helpers.finance import (
+    approvals, audit, journal, limits, manual_journals, memos, offline, paylater, residuals, suppliers,
+)
 from app.helpers.finance.bank_accounts import BANK
 from app.helpers.finance.journal import Context, Document, Entry, Line, wallet_lines
 from app.helpers.finance.money import D, q4, s4
@@ -393,9 +396,11 @@ def post_event(event: str, data: Dict[str, Any], ctx: Context) -> Dict[str, Any]
         return opening_balance(int(data["wallet_id"]), data["amount"], data.get("note"), data.get("approval_request_id"), ctx)
     if event == manual_journals.EVENT:
         return manual_journals.post(int(data["manual_journal_id"]), data.get("approval_request_id"), ctx)
+    if event == offline.EVENT:
+        return offline.post(int(data["offline_entry_id"]), data.get("approval_request_id"), ctx)
     raise ValueError(f"Unknown finance event '{event}'. Expected one of {sorted(EVENTS | set(SUPPLIER_EVENTS) | MORE_EVENTS)}")
 
 
 MORE_EVENTS = {"loan_disburse", "deposit_clearing_credit", "deposit_cleared", "deposit_bounced", "memo_record",
                "memo_settle", "pay_later_collect", "opening_balance", "residual_settlement", "residual_confirm",
-               "residual_reversal", manual_journals.EVENT}
+               "residual_reversal", manual_journals.EVENT, offline.EVENT}

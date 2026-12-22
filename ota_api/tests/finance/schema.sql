@@ -254,6 +254,25 @@ CREATE TABLE "fin_fee_schedules" (
     UNIQUE ("uuid")
 );
 
+CREATE TABLE "fin_offline_entries" (
+    "id" INTEGER PRIMARY KEY AUTOINCREMENT,
+    "uuid" TEXT NOT NULL,
+    "kind" TEXT NOT NULL,
+    "agency_id" INTEGER,
+    "supplier_id" INTEGER,
+    "booking_id" INTEGER,
+    "pnr" TEXT,
+    "reference" TEXT,
+    "data" TEXT NOT NULL,
+    "note" TEXT,
+    "result" TEXT,
+    "posted_at" TEXT,
+    "created_by" INTEGER,
+    "created_at" TEXT,
+    "updated_at" TEXT,
+    UNIQUE ("uuid")
+);
+
 CREATE TABLE "fin_manual_journals" (
     "id" INTEGER PRIMARY KEY AUTOINCREMENT,
     "uuid" TEXT NOT NULL,
@@ -501,6 +520,20 @@ CREATE TABLE "model_has_roles" (
 
 CREATE TABLE "at_bookings" (
     "id" INTEGER PRIMARY KEY AUTOINCREMENT,
+    "uuid" TEXT,
+    "code" TEXT,
+    "booking_reference" TEXT,
+    "pnr" TEXT,
+    "airline_code" TEXT,
+    "status" TEXT,
+    "booking_status" TEXT,
+    "currency" TEXT,
+    "total_amount" NUMERIC DEFAULT '0.00',
+    "booking_date" TEXT,
+    "issued_at" TEXT,
+    "created_by" INTEGER,
+    "created_at" TEXT,
+    "updated_at" TEXT,
     "supplier_id" INTEGER,
     "booking_expiry" TEXT,
     "pnr_code" TEXT,
@@ -512,7 +545,13 @@ CREATE TABLE "at_bookings" (
 
 CREATE TABLE "at_booking_passengers" (
     "id" INTEGER PRIMARY KEY AUTOINCREMENT,
-    "booking_id" INTEGER
+    "uuid" TEXT,
+    "booking_id" INTEGER,
+    "passenger_type" TEXT,
+    "first_name" TEXT,
+    "last_name" TEXT,
+    "created_at" TEXT,
+    "updated_at" TEXT
 );
 
 CREATE TABLE "at_booking_segments" (
@@ -528,7 +567,16 @@ CREATE TABLE "at_flight_tickets" (
     "ticket_number" TEXT,
     "status" TEXT,
     "total_amount" NUMERIC DEFAULT '0.0000',
-    "original_ticket_id" INTEGER
+    "original_ticket_id" INTEGER,
+    "uuid" TEXT,
+    "pnr" TEXT,
+    "validating_carrier" TEXT,
+    "ticket_status" TEXT DEFAULT 'issued',
+    "base_fare" NUMERIC DEFAULT '0.0000',
+    "tax_amount" NUMERIC DEFAULT '0.0000',
+    "issue_date" TEXT,
+    "created_at" TEXT,
+    "updated_at" TEXT
 );
 
 CREATE TABLE "at_flight_reissues" (
@@ -539,6 +587,8 @@ CREATE TABLE "at_flight_reissues" (
 
 CREATE TABLE "at_pricing_snapshots" (
     "id" INTEGER PRIMARY KEY AUTOINCREMENT,
+    "uuid" TEXT,
+    "created_at" TEXT,
     "booking_id" INTEGER,
     "snapshot_type" TEXT,
     "metadata" TEXT
