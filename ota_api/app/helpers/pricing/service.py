@@ -44,9 +44,12 @@ def pricing_mode() -> str:
     return MODE_OFF if config.PRICING_MODE == MODE_OFF else MODE_LIVE
 
 
-def _live_packet() -> Tuple[PricingEvaluator, Dict[str, Any]]:
-    """An evaluator over the live config packet, and the packet itself (raises if there is none)."""
-    packet = pricing_config().get()
+def _live_packet(fresh: bool = False) -> Tuple[PricingEvaluator, Dict[str, Any]]:
+    """
+    An evaluator over the live config packet, and the packet itself (raises if there is none).
+    `fresh`: ask for the newest packet now (booking and issue), not the copy a search may reuse for a moment.
+    """
+    packet = pricing_config().get(fresh=fresh)
     return PricingEvaluator(packet["data"]), packet
 
 
@@ -86,6 +89,7 @@ def agent_view(result: Dict[str, Any], version: Any, full: bool = False) -> Dict
     if not result.get("success"):
         return {"bookable": False, "message": result.get("message"), "config_version": version}
     data = result["data"]
+    refusal = why_not_sellable(data)
     passengers = _passenger_lines(data)
     view = {
         "base": round(sum(p["base"] * p["count"] for p in passengers), 2),
@@ -101,9 +105,11 @@ def agent_view(result: Dict[str, Any], version: Any, full: bool = False) -> Dict
         "passengers": passengers,
         "ait_detail": data.get("ait_detail"),
         "currency": data["currency"],
-        "bookable": data["bookable"],
+        "bookable": refusal is None,
         "config_version": version,
     }
+    if refusal:
+        view["message"] = refusal
     if full:
         view["earnings"] = _earnings(data)
     return view
@@ -195,6 +201,17 @@ def attach_search_prices(flights: List[Dict[str, Any]], request: Any, agency_id:
 
 # ── Booking and re-price ─────────────────────────────────────────────────────
 
+def why_not_sellable(data: Dict[str, Any]) -> Optional[str]:
+    """Why a priced fare can't be sold, or None when it can."""
+    if any(p["base_fare"] < 0 or p["gross_fare"] < 0 for p in data["pax_totals"].values()):
+        return "This fare can't be booked: the supplier sent a fare below zero."
+    if not data["bookable"]:
+        return "This fare can't be booked: the agent commission is higher than what the supplier pays us."
+    if data["ota_profit"] < 0 and data["margin_guard"] == "block":
+        return "This fare can't be booked: it would be sold below cost (a markup below zero)."
+    return None
+
+
 class PricedFare(NamedTuple):
     result: Dict[str, Any]     # the evaluator's result
     packet: Dict[str, Any]     # the config packet it was priced with
@@ -209,7 +226,7 @@ def _price_fare(segments: List[Dict[str, Any]], booked: Dict[str, Any], pax: Dic
     Raises PricingRefused when there is no pricing config.
     """
     try:
-        evaluator, packet = _live_packet()
+        evaluator, packet = _live_packet(fresh=True)
     except Exception as exc:
         raise PricingRefused("Fares can't be priced right now (no pricing configuration). Please try again shortly.") from exc
 
@@ -229,8 +246,9 @@ def price_booking(request: Any, booked: Dict[str, Any], supplier_id: Any, agency
         raise PricingRefused(priced.result.get("message") or NOT_PRICED["message"])
 
     data = priced.result["data"]
-    if not data["bookable"]:
-        raise PricingRefused("This fare can't be booked: the agent commission is higher than what the supplier pays us.")
+    refusal = why_not_sellable(data)
+    if refusal:
+        raise PricingRefused(refusal)
 
     return {
         "config_version": priced.packet.get("version"),

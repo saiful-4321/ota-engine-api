@@ -47,6 +47,12 @@ def one_or_many(values: List[Any]) -> Any:
     return values or None
 
 
+def listed_values(expected: Any) -> List[str]:
+    """A condition's values, lower case. "EK, QR" saved in one box counts as two values."""
+    values = list(expected.values()) if isinstance(expected, dict) else as_list(expected)
+    return [part.strip().lower() for value in values for part in text(value).split(",")]
+
+
 # ── The base matcher ─────────────────────────────────────────────────────────
 
 class Matcher:
@@ -62,8 +68,7 @@ class Matcher:
             return is_not_in
 
         expected = coalesce(condition, "values", "value")
-        expected = [] if expected is None else expected
-        wanted = [lower_trim(v) for v in (list(expected.values()) if isinstance(expected, dict) else as_list(expected))]
+        wanted = listed_values([] if expected is None else expected)
 
         if operator in COMPARE_OPERATORS:
             target = wanted[0] if wanted else None

@@ -89,7 +89,7 @@ class PricingEvaluator:
         supplier_rule = self._first_match(self._supplier_rules(supplier_id, carriers), search, context)
         supplier_commission = 0
         if supplier_rule:
-            fx = self._fx(supplier_rule, fare_currency)
+            fx = self._rule_fx(supplier_rule, fare_currency, pax, fare, search)
             if fx is None:
                 return self._no_rate(supplier_rule, fare_currency)
             calc = self._commissions(supplier_rule, pax, fare, search, fx)
@@ -108,7 +108,7 @@ class PricingEvaluator:
         agent_markup = 0
         calc = None
         if agent_rule:
-            fx = self._fx(agent_rule, fare_currency)
+            fx = self._rule_fx(agent_rule, fare_currency, pax, fare, search)
             if fx is None:
                 return self._no_rate(agent_rule, fare_currency)
             calc = self._commissions(agent_rule, pax, fare, search, fx)
@@ -655,6 +655,17 @@ class PricingEvaluator:
         rate_from = to_float(self.rates.get(rule_currency, 0))
         rate_to = to_float(self.rates.get(fare_currency, 0))
         return rate_to / rate_from if rate_from > 0 and rate_to > 0 else None
+
+    def _rule_fx(self, rule, fare_currency: str, pax, fare, search) -> Optional[float]:
+        """The rate for a rule's fixed amounts. A rule of percentages only needs none: any rate gives the same."""
+        fx = self._fx(rule, fare_currency)
+        if fx is None and self._same_at_any_rate(rule, pax, fare, search):
+            return 1.0
+        return fx
+
+    def _same_at_any_rate(self, rule, pax, fare, search) -> bool:
+        at_zero, at_one = (self._commissions(rule, pax, fare, search, rate) for rate in (0.0, 1.0))
+        return (at_zero["total_comm"], at_zero["total_markup"]) == (at_one["total_comm"], at_one["total_markup"])
 
     def _no_rate(self, rule, fare_currency: str) -> Dict[str, Any]:
         return {

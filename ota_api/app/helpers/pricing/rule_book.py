@@ -9,7 +9,7 @@ every fare, so the result is always the same as reading all rules.
 """
 from typing import Any, Dict, List, Optional, Set
 
-from app.helpers.pricing.conditions import COMPARE_OPERATORS, NOT_IN_OPERATORS, coalesce, segments_of
+from app.helpers.pricing.conditions import COMPARE_OPERATORS, NOT_IN_OPERATORS, coalesce, listed_values, segments_of
 from app.helpers.pricing.php_compat import as_list, is_empty, is_numeric, lower_trim, text
 
 AIRLINE_CONDITIONS = ("airline", "airlines", "carrier", "carriers", "marketing_carrier")
@@ -50,7 +50,7 @@ def only_airlines(rule: Dict[str, Any]) -> Optional[Set[str]]:
         if operator in NOT_IN_OPERATORS or (operator in COMPARE_OPERATORS and operator != "="):
             continue
         expected = coalesce(condition, "values", "value")
-        wanted = [lower_trim(v) for v in (list(expected.values()) if isinstance(expected, dict) else as_list(expected))]
+        wanted = listed_values([] if expected is None else expected)
         wanted = [w for w in wanted if w]
         if wanted and not any(is_numeric(w) for w in wanted):
             return set(wanted)

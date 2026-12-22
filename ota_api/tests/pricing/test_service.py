@@ -243,6 +243,50 @@ class PricingServiceTest(unittest.TestCase):
             with self.assertRaises(service.PricingRefused):
                 service.price_booking(booking_request({}), booked, 3, 7)
 
+    def test_a_markup_below_zero_is_not_sold_at_a_loss(self):
+        packet = copy.deepcopy(PACKET)
+        packet["rules"][1]["payout_structure"]["markup"] = {"type": "fixed", "adult": -3000, "child": -3000, "infant": 0}
+        booked = {"total": 120000, "base": 100000, "tax": 20000, "currency": "BDT"}
+
+        with mock.patch.object(service, "pricing_config", return_value=store_with(packet)):
+            with self.assertRaisesRegex(service.PricingRefused, "below cost"):
+                service.price_booking(booking_request({}), booked, 3, 7)
+
+    def test_a_loss_is_sold_when_the_owner_chose_to_warn_only(self):
+        packet = copy.deepcopy(PACKET)
+        packet["policies"]["margin_guard"] = "warn"
+        packet["rules"][1]["payout_structure"]["markup"] = {"type": "fixed", "adult": -3000, "child": -3000, "infant": 0}
+        booked = {"total": 120000, "base": 100000, "tax": 20000, "currency": "BDT"}
+
+        with mock.patch.object(service, "pricing_config", return_value=store_with(packet)):
+            priced = service.price_booking(booking_request({}), booked, 3, 7)
+        self.assertLess(priced["amounts"]["ota_profit"], 0)
+
+    def test_a_fare_below_zero_is_refused(self):
+        booked = {"total": -50000, "base": -60000, "tax": 10000, "currency": "BDT"}
+
+        with mock.patch.object(service, "pricing_config", return_value=store_with(PACKET)):
+            with self.assertRaisesRegex(service.PricingRefused, "below zero"):
+                service.price_booking(booking_request({}), booked, 3, 7)
+
+    def test_booking_reads_the_newest_pricing_and_search_the_kept_copy(self):
+        store = store_with(PACKET)
+        booked = {"total": 120000, "base": 100000, "tax": 20000, "currency": "BDT"}
+        with mock.patch.object(service, "pricing_config", return_value=store):
+            service.price_booking(booking_request({}), booked, 3, 7)
+            self.assertEqual({"fresh": True}, store.get.call_args.kwargs)
+            service.attach_search_prices([], request(), 7)
+            self.assertEqual({"fresh": False}, store.get.call_args.kwargs)
+
+    def test_the_search_view_says_why_a_loss_is_not_bookable(self):
+        packet = copy.deepcopy(PACKET)
+        packet["rules"][1]["payout_structure"]["markup"] = {"type": "fixed", "adult": -3000, "child": -3000, "infant": 0}
+        result = service.price_flight(travelport_flight(), pax(1), "one_way", 7, PricingEvaluator(packet, today="2026-12-12"))
+
+        view = service.agent_view(result, 5)
+        self.assertFalse(view["bookable"])
+        self.assertIn("below cost", view["message"])
+
     def test_price_booking_refuses_without_config(self):
         store = mock.Mock()
         store.get.side_effect = RuntimeError("no packet")

@@ -1,12 +1,12 @@
 {
     "world": "settings",
-    "today": "2026-12-13",
+    "today": "2026-12-22",
     "packet": {
         "timezone": "Asia/Dhaka",
         "rules": [
             {
                 "id": 1,
-                "uuid": "8a5a9a08-08d7-48a4-9fad-9726337c62a1",
+                "uuid": "189b3af7-fda5-480d-93b4-6930b312af00",
                 "name": "Supplier 2",
                 "rule_type": "supplier",
                 "priority": 10,
@@ -28,11 +28,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-13T22:31:19+06:00"
+                "updated_at": "2026-12-22T06:47:23+06:00"
             },
             {
                 "id": 2,
-                "uuid": "3066dd58-8c87-4740-9ba3-a88e31ee41a8",
+                "uuid": "bd25720b-4391-40cf-b76b-d3849c0ade91",
                 "name": "Agent 3 (loss, warn only)",
                 "rule_type": "agent",
                 "priority": 10,
@@ -62,11 +62,11 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-13T22:31:19+06:00"
+                "updated_at": "2026-12-22T06:47:23+06:00"
             },
             {
                 "id": 3,
-                "uuid": "05b48d20-461f-40aa-b14b-17132b4a1178",
+                "uuid": "e5160332-0eb3-4ddc-985d-38bea521195e",
                 "name": "Agent in EUR (no rate)",
                 "rule_type": "agent",
                 "priority": 10,
@@ -94,11 +94,79 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-13T22:31:19+06:00"
+                "updated_at": "2026-12-22T06:47:23+06:00"
             },
             {
                 "id": 4,
-                "uuid": "5c0d75cc-8f20-4041-a523-ba0f881304cc",
+                "uuid": "ab909449-ea02-4092-9750-542160605cd9",
+                "name": "Agent percent in EUR (no rate needed)",
+                "rule_type": "agent",
+                "priority": 10,
+                "supplier_id": null,
+                "fmg_ids": [],
+                "currency": "EUR",
+                "carrier_match_mode": "plating",
+                "commission_on_reissue": false,
+                "logical_operator": "AND",
+                "journey_types": [],
+                "conditions": [
+                    {
+                        "type": "airline",
+                        "operator": "is_in",
+                        "values": [
+                            "TK"
+                        ]
+                    }
+                ],
+                "payout_structure": {
+                    "base": {
+                        "type": "percentage",
+                        "adult": 4,
+                        "child": 4,
+                        "infant": 0
+                    }
+                },
+                "valid_from": null,
+                "valid_to": null,
+                "updated_at": "2026-12-22T06:47:23+06:00"
+            },
+            {
+                "id": 5,
+                "uuid": "0d21383e-7080-4db2-8596-8afd92fce2f9",
+                "name": "Agent for \"PK, WY\" saved in one box",
+                "rule_type": "agent",
+                "priority": 10,
+                "supplier_id": null,
+                "fmg_ids": [],
+                "currency": "BDT",
+                "carrier_match_mode": "plating",
+                "commission_on_reissue": false,
+                "logical_operator": "AND",
+                "journey_types": [],
+                "conditions": [
+                    {
+                        "type": "airline",
+                        "operator": "is_in",
+                        "values": [
+                            "PK, WY"
+                        ]
+                    }
+                ],
+                "payout_structure": {
+                    "base": {
+                        "type": "percentage",
+                        "adult": 1,
+                        "child": 1,
+                        "infant": 0
+                    }
+                },
+                "valid_from": null,
+                "valid_to": null,
+                "updated_at": "2026-12-22T06:47:23+06:00"
+            },
+            {
+                "id": 6,
+                "uuid": "ad8f59e4-2360-4bd9-80ad-ffa80f1bb937",
                 "name": "Agent fixed USD",
                 "rule_type": "agent",
                 "priority": 10,
@@ -128,7 +196,7 @@
                 },
                 "valid_from": null,
                 "valid_to": null,
-                "updated_at": "2026-12-13T22:31:19+06:00"
+                "updated_at": "2026-12-22T06:47:23+06:00"
             }
         ],
         "fmgs": [],
@@ -354,6 +422,304 @@
             }
         },
         {
+            "name": "Percentages need no exchange rate",
+            "fare": {
+                "adult": {
+                    "count": 1,
+                    "base_fare": 10000.0,
+                    "tax_fare": 2000.0
+                },
+                "child": {
+                    "count": 0,
+                    "base_fare": 0,
+                    "tax_fare": 0
+                },
+                "infant": {
+                    "count": 0,
+                    "base_fare": 0,
+                    "tax_fare": 0
+                },
+                "taxes": {
+                    "BD": 500,
+                    "UT": 300,
+                    "E5": 200,
+                    "YQ": 1000
+                },
+                "segments": 1
+            },
+            "search": {
+                "plating_carrier": "TK",
+                "journey_type": "oneway",
+                "segments_data": [
+                    {
+                        "marketing_carrier": "TK",
+                        "rbd": "Y",
+                        "cabin_class": "Economy",
+                        "origin_airport": "DAC",
+                        "destination_airport": "IST",
+                        "origin_country": "BD",
+                        "destination_country": "TR"
+                    }
+                ]
+            },
+            "expected": {
+                "success": true,
+                "data": {
+                    "total_gross": 12000.0,
+                    "supplier_net": 11800.0,
+                    "trace": [
+                        {
+                            "layer": "supplier",
+                            "status": "matched",
+                            "rule_name": "Supplier 2",
+                            "direction": "outbound",
+                            "total_commission": 200.0,
+                            "pax_details": [
+                                {
+                                    "pax_type": "adult",
+                                    "count": 1,
+                                    "direction": "outbound",
+                                    "base_commission": 200.0,
+                                    "base_rate": 2.0,
+                                    "base_type": "percentage",
+                                    "additional_commission": 0.0,
+                                    "tax_commission": 0.0,
+                                    "segment_commission": 0.0,
+                                    "total_pax_commission": 200.0,
+                                    "markup": 0.0,
+                                    "total_pax_markup": 0.0
+                                }
+                            ]
+                        },
+                        {
+                            "layer": "agent_commission",
+                            "status": "matched",
+                            "rule_name": "Agent percent in EUR (no rate needed)",
+                            "direction": "outbound",
+                            "total_commission": 400.0,
+                            "total_ait": 60.0,
+                            "pax_details": [
+                                {
+                                    "pax_type": "adult",
+                                    "count": 1,
+                                    "direction": "outbound",
+                                    "base_commission": 400.0,
+                                    "base_rate": 4.0,
+                                    "base_type": "percentage",
+                                    "additional_commission": 0.0,
+                                    "tax_commission": 0.0,
+                                    "segment_commission": 0.0,
+                                    "total_pax_commission": 400.0,
+                                    "markup": 0.0,
+                                    "total_pax_markup": 0.0
+                                }
+                            ]
+                        },
+                        {
+                            "layer": "margin_guard",
+                            "status": "alert",
+                            "message": "Agent commission is higher than supplier commission.",
+                            "shortfall": 200.0
+                        },
+                        {
+                            "layer": "summary",
+                            "total_gross": 12000.0,
+                            "supplier_commission": 200.0,
+                            "supplier_net": 11800.0,
+                            "agent_commission": 400.0,
+                            "agent_markup": 0.0,
+                            "total_ait": 60.0,
+                            "vendor_charge": 0.0,
+                            "ota_profit": -200.0,
+                            "agent_net_fare": 11660.0
+                        }
+                    ],
+                    "net_fare": 11660.0,
+                    "ota_profit": -200.0,
+                    "supplier_commission": 200.0,
+                    "agent_commission": 400.0,
+                    "agent_markup": 0.0,
+                    "total_ait": 60.0,
+                    "vendor_charge": 0.0,
+                    "matched_rule_ids": [
+                        1,
+                        4
+                    ],
+                    "pax_totals": {
+                        "adult": {
+                            "count": 1,
+                            "base_fare": 10000.0,
+                            "tax_fare": 2000.0,
+                            "gross_fare": 12000.0
+                        },
+                        "child": {
+                            "count": 0,
+                            "base_fare": 0.0,
+                            "tax_fare": 0.0,
+                            "gross_fare": 0.0
+                        },
+                        "infant": {
+                            "count": 0,
+                            "base_fare": 0.0,
+                            "tax_fare": 0.0,
+                            "gross_fare": 0.0
+                        }
+                    },
+                    "pos_country": null,
+                    "currency": "BDT",
+                    "margin_alert": true,
+                    "margin_guard": "warn",
+                    "bookable": true
+                }
+            }
+        },
+        {
+            "name": "Airlines saved as one \"PK, WY\" text still match WY",
+            "fare": {
+                "adult": {
+                    "count": 1,
+                    "base_fare": 10000.0,
+                    "tax_fare": 2000.0
+                },
+                "child": {
+                    "count": 0,
+                    "base_fare": 0,
+                    "tax_fare": 0
+                },
+                "infant": {
+                    "count": 0,
+                    "base_fare": 0,
+                    "tax_fare": 0
+                },
+                "taxes": {
+                    "BD": 500,
+                    "UT": 300,
+                    "E5": 200,
+                    "YQ": 1000
+                },
+                "segments": 1
+            },
+            "search": {
+                "plating_carrier": "WY",
+                "journey_type": "oneway",
+                "segments_data": [
+                    {
+                        "marketing_carrier": "WY",
+                        "rbd": "Y",
+                        "cabin_class": "Economy",
+                        "origin_airport": "DAC",
+                        "destination_airport": "MCT",
+                        "origin_country": "BD",
+                        "destination_country": "XX"
+                    }
+                ]
+            },
+            "expected": {
+                "success": true,
+                "data": {
+                    "total_gross": 12000.0,
+                    "supplier_net": 11800.0,
+                    "trace": [
+                        {
+                            "layer": "supplier",
+                            "status": "matched",
+                            "rule_name": "Supplier 2",
+                            "direction": "outbound",
+                            "total_commission": 200.0,
+                            "pax_details": [
+                                {
+                                    "pax_type": "adult",
+                                    "count": 1,
+                                    "direction": "outbound",
+                                    "base_commission": 200.0,
+                                    "base_rate": 2.0,
+                                    "base_type": "percentage",
+                                    "additional_commission": 0.0,
+                                    "tax_commission": 0.0,
+                                    "segment_commission": 0.0,
+                                    "total_pax_commission": 200.0,
+                                    "markup": 0.0,
+                                    "total_pax_markup": 0.0
+                                }
+                            ]
+                        },
+                        {
+                            "layer": "agent_commission",
+                            "status": "matched",
+                            "rule_name": "Agent for \"PK, WY\" saved in one box",
+                            "direction": "outbound",
+                            "total_commission": 100.0,
+                            "total_ait": 60.0,
+                            "pax_details": [
+                                {
+                                    "pax_type": "adult",
+                                    "count": 1,
+                                    "direction": "outbound",
+                                    "base_commission": 100.0,
+                                    "base_rate": 1.0,
+                                    "base_type": "percentage",
+                                    "additional_commission": 0.0,
+                                    "tax_commission": 0.0,
+                                    "segment_commission": 0.0,
+                                    "total_pax_commission": 100.0,
+                                    "markup": 0.0,
+                                    "total_pax_markup": 0.0
+                                }
+                            ]
+                        },
+                        {
+                            "layer": "summary",
+                            "total_gross": 12000.0,
+                            "supplier_commission": 200.0,
+                            "supplier_net": 11800.0,
+                            "agent_commission": 100.0,
+                            "agent_markup": 0.0,
+                            "total_ait": 60.0,
+                            "vendor_charge": 0.0,
+                            "ota_profit": 100.0,
+                            "agent_net_fare": 11960.0
+                        }
+                    ],
+                    "net_fare": 11960.0,
+                    "ota_profit": 100.0,
+                    "supplier_commission": 200.0,
+                    "agent_commission": 100.0,
+                    "agent_markup": 0.0,
+                    "total_ait": 60.0,
+                    "vendor_charge": 0.0,
+                    "matched_rule_ids": [
+                        1,
+                        5
+                    ],
+                    "pax_totals": {
+                        "adult": {
+                            "count": 1,
+                            "base_fare": 10000.0,
+                            "tax_fare": 2000.0,
+                            "gross_fare": 12000.0
+                        },
+                        "child": {
+                            "count": 0,
+                            "base_fare": 0.0,
+                            "tax_fare": 0.0,
+                            "gross_fare": 0.0
+                        },
+                        "infant": {
+                            "count": 0,
+                            "base_fare": 0.0,
+                            "tax_fare": 0.0,
+                            "gross_fare": 0.0
+                        }
+                    },
+                    "pos_country": null,
+                    "currency": "BDT",
+                    "margin_alert": false,
+                    "margin_guard": "warn",
+                    "bookable": true
+                }
+            }
+        },
+        {
             "name": "USD rule on a BDT fare",
             "fare": {
                 "adult": {
@@ -475,7 +841,7 @@
                     "vendor_charge": 0.0,
                     "matched_rule_ids": [
                         1,
-                        4
+                        6
                     ],
                     "pax_totals": {
                         "adult": {
