@@ -20,12 +20,20 @@ from config import ALLOWED_CORS, APP_NAME, APP_ENV
 import logging
 # from app.models import otadb  # Ensure all models are registered
 
-if APP_ENV == "PROD":
-    app = FastAPI(title=APP_NAME, docs_url=None, redoc_url=None)
-elif APP_ENV == "STG":
-    app = FastAPI(title=APP_NAME, docs_url='/swg-docs', redoc_url='/swg-redocs')
-else:
-    app = FastAPI(title=APP_NAME)
+def docs_pages(env: str) -> dict:
+    """
+    The API docs are for our own machines only: open on LOCAL, DEV and UAT, moved on STG, and
+    switched off everywhere else, so a live server named "Prod" or "production" shows none of them.
+    """
+    env = str(env or "").strip().upper()
+    if env in ("LOCAL", "DEV", "UAT"):
+        return {}
+    if env == "STG":
+        return {"docs_url": "/swg-docs", "redoc_url": "/swg-redocs"}
+    return {"docs_url": None, "redoc_url": None, "openapi_url": None}
+
+
+app = FastAPI(title=APP_NAME, **docs_pages(APP_ENV))
 
 
 # Paths that need no token (exact match). The /api/<version>/auth router is open too —
