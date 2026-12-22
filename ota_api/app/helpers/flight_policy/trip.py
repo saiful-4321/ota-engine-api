@@ -136,7 +136,7 @@ class Trip:
             return given
         if len(self._legs) == 1:
             return "oneway"
-        return "roundtrip" if len(self._legs) == 2 and self._goes_home(1) else "multicity"
+        return "roundtrip" if len(self._legs) == 2 and self._goes_home(1) and self._turns_back_where_it_went() else "multicity"
 
     def summary(self) -> Dict[str, Any]:
         def places(read):
@@ -175,6 +175,15 @@ class Trip:
         """"BD-AE" for every leg."""
         ends = [(leg[0][f"origin_{kind}"], leg[-1][f"destination_{kind}"]) for leg in self._legs]
         return [f"{start}-{end}" for start, end in ends if start and end]
+
+    def _turns_back_where_it_went(self) -> bool:
+        """The way back starts where the way out ended (same airport or country). DAC-DXB then DOH-DAC is an open jaw."""
+        out_end, back_start = self._legs[0][-1], self._legs[1][0]
+        airport = out_end["destination_airport"]
+        if airport and airport == back_start["origin_airport"]:
+            return True
+        country = out_end["destination_country"]
+        return bool(country) and country == back_start["origin_country"]
 
     def _goes_home(self, index: int) -> bool:
         if index == 0:

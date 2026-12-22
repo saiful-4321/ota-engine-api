@@ -3037,6 +3037,60 @@
     "allowed": false,
     "policy": "Rule"
    }
+  },
+  {
+   "name": "Open jaw DAC-DXB then DOH-DAC is multi-city",
+   "policies": "sheet",
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "DXB",
+      "marketing_carrier": "EK",
+      "leg": 0
+     },
+     {
+      "origin_airport": "DOH",
+      "destination_airport": "DAC",
+      "marketing_carrier": "QR",
+      "leg": 1
+     }
+    ]
+   },
+   "expect": {
+    "allowed": true,
+    "policy": null,
+    "trip": {
+     "journey_type": "multicity"
+    }
+   }
+  },
+  {
+   "name": "A return to the same city is still a round trip",
+   "policies": "sheet",
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "DXB",
+      "marketing_carrier": "EK",
+      "leg": 0
+     },
+     {
+      "origin_airport": "DXB",
+      "destination_airport": "DAC",
+      "marketing_carrier": "EK",
+      "leg": 1
+     }
+    ]
+   },
+   "expect": {
+    "allowed": true,
+    "policy": null,
+    "trip": {
+     "journey_type": "roundtrip"
+    }
+   }
   }
  ]
 }
