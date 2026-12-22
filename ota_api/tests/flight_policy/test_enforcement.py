@@ -100,6 +100,60 @@ class BookingTest(PolicyTestCase):
             self.book(found("DAC", "JED"), found("JED", "DAC", date="2027-01-20"))
 
 
+def sabre_booked(airline, origin="JED", destination="DAC"):
+    """One flight as Sabre's PNR answer lists it."""
+    return {"flightNumber": "803", "airline": {"marketing": airline, "marketingFlightNumber": "803"},
+            "origin": {"code": origin}, "destination": {"code": destination}}
+
+
+class BookedPnrTest(PolicyTestCase):
+    """The client names EK where the policies read and SV where Sabre books from."""
+
+    def book(self, booked_airline):
+        svc = mock.Mock(config=SimpleNamespace(supplier_id=1))
+        segment = {**found("JED", "DAC", "EK"), "carrier_code": "SV"}
+        request = SimpleNamespace(flight_segments=[segment], validating_carrier="EK", passengers=[1], price_info={})
+        formatted = {"status": "success", "pnr": "ABC123", "booking": {"itinerary": [sabre_booked(booked_airline)]}}
+        with mock.patch.object(operations, "require_agency", return_value=5), \
+                mock.patch.object(operations, "resolve_request_service", return_value=svc), \
+                mock.patch.object(operations, "_refuse_unbookable_ndc"), \
+                mock.patch.object(operations, "check_passengers"), \
+                mock.patch.object(operations.Context, "from_caller", return_value=None), \
+                mock.patch.object(operations, "pricing_mode", return_value="off"), \
+                mock.patch.object(operations, "_booking_hold", return_value=(100, "BDT")), \
+                mock.patch.object(operations.money, "reserve", return_value="hold-1"), \
+                mock.patch.object(operations.money_hooks, "safely") as safely, \
+                mock.patch.object(operations, "format_pnr_response", return_value=formatted), \
+                mock.patch.object(operations, "_verified_booking_price", side_effect=RuntimeError("went on")):
+            self.svc, self.safely = svc, safely
+            operations.book(request, None, SimpleNamespace(user_id="1"))
+
+    def test_the_airline_the_supplier_booked_is_checked(self):
+        with self.assertRaises(PolicyBlockedError):
+            self.book("SV")
+        self.assertEqual("ABC123", self.svc.cancel_itinerary.call_args[0][0].pnr)
+        self.assertEqual("hold-1", self.safely.call_args[0][2])
+
+    def test_a_booking_the_policies_allow_is_kept(self):
+        with self.assertRaisesRegex(RuntimeError, "went on"):
+            self.book("EK")
+        self.svc.cancel_itinerary.assert_not_called()
+
+    def test_the_hold_is_given_back_even_when_the_cancel_fails(self):
+        with mock.patch.object(operations, "write_log") as log, self.assertRaises(PolicyBlockedError):
+            with mock.patch.object(operations, "CancelItineraryRequest", side_effect=RuntimeError("supplier down")):
+                self.book("SV")
+        self.assertIn("NOT cancelled", log.call_args[0][0])
+        self.assertEqual("hold-1", self.safely.call_args[0][2])
+
+    def test_an_answer_that_does_not_match_is_logged_not_refused(self):
+        with mock.patch.object(operations, "_as_booked", return_value=None), \
+                mock.patch.object(operations, "write_log") as log, \
+                self.assertRaisesRegex(RuntimeError, "went on"):
+            self.book("SV")
+        self.assertIn("could not be matched", log.call_args[0][0])
+
+
 class IssueTest(PolicyTestCase):
     def issue(self, snapshot):
         svc = mock.Mock()

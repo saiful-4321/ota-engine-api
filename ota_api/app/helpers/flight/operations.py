@@ -55,7 +55,9 @@ from app.helpers.pricing.service import (
     pricing_mode, ticket_commission_rates,
 )
 from app.helpers.pricing.flight_fare import booking_pax
-from app.utils.flight.errors import ExchangeInProgressError, OperationNotSupportedError, PartialExchangeError, PriceChangedError
+from app.utils.flight.errors import (
+    ExchangeInProgressError, OperationNotSupportedError, PartialExchangeError, PolicyBlockedError, PriceChangedError,
+)
 from app.models.flight_schemas import (
     BaggageAllowanceRequest, CancelItineraryRequest, ExchangeQuoteRequest, ExchangeTicketRequest,
     FareRulesRequest, FlightBookingRequest, FlightPricingRequest, PNRDetailsRequest, QueueRequest,
@@ -266,6 +268,56 @@ def _agent_price(snapshot: Optional[Dict[str, Any]], amount: Any, currency: str)
     }
 
 
+def _booked_flight(seg: Dict[str, Any]) -> Dict[str, Any]:
+    """Airline, flight number and airports of one flight the supplier booked (Sabre and Travelport shapes)."""
+    airline = seg.get("airline")
+    carrier = (airline.get("marketing") if isinstance(airline, dict) else airline) or seg.get("carrier")
+    flight = {"airline": carrier, "marketing_carrier": carrier, "carrier_code": carrier,
+              "flightNumber": seg.get("flightNumber"), "origin": seg.get("origin"), "destination": seg.get("destination")}
+    return {key: value for key, value in flight.items() if value}
+
+
+def _as_booked(requested: List[Dict[str, Any]], formatted: Any) -> Optional[List[Dict[str, Any]]]:
+    """
+    The requested flights with what the supplier says it booked laid over them. The client's fields
+    can't be trusted: it can name one airline where the policies read and another where the supplier books.
+    None when the supplier's answer can't be matched flight by flight.
+    """
+    itinerary = ((formatted.get("booking") or {}).get("itinerary") if isinstance(formatted, dict) else None) or []
+    if len(itinerary) != len(requested):
+        return None
+    return [{**asked, **_booked_flight(got)} for asked, got in zip(requested, itinerary) if isinstance(got, dict)]
+
+
+def _undo_booking(svc: Any, pnr: str, reservation: Any, ctx: Any) -> None:
+    """Cancels a PNR we must not keep and gives the agency its hold back."""
+    try:
+        svc.cancel_itinerary(CancelItineraryRequest(pnr=pnr))
+    except Exception as exc:
+        write_log(f"[Book] PNR {pnr} is on a closed flight and was NOT cancelled at the supplier: {exc}",
+                  source="flight.operations.book", type="error")
+    if reservation:
+        money_hooks.safely("Release booking hold", money.cancel_reservation, reservation, "Flight closed by policy", ctx)
+
+
+def _refuse_closed_booked_trip(svc: Any, request: FlightBookingRequest, formatted: Any, reservation: Any,
+                               agency_id: int, ctx: Any) -> None:
+    """The policies again, on the flights the supplier actually booked: a closed one is cancelled at once."""
+    pnr = _pnr_of(formatted)
+    if not pnr or pnr == "N/A":
+        return
+    booked = _as_booked(request.flight_segments, formatted)
+    if booked is None:
+        write_log(f"[Book] PNR {pnr}: the supplier's flights could not be matched to the request; policy not re-checked",
+                  source="flight.operations.book", type="warning")
+        return
+    try:
+        refuse_closed_trip("Booked PNR", booked, request.validating_carrier, _supplier_id(svc), agency_id)
+    except PolicyBlockedError:
+        _undo_booking(svc, pnr, reservation, ctx)
+        raise
+
+
 def book(request: FlightBookingRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
     """
     Creates the PNR and records it as a booking of the caller's agency, made by the acting user.
@@ -293,6 +345,7 @@ def book(request: FlightBookingRequest, query_supplier: Optional[str], caller: C
             money_hooks.safely("Release booking hold", money.cancel_reservation, reservation, "Supplier did not create the booking", ctx)
         raise
     formatted = format_pnr_response(svc.integration_provider, response)
+    _refuse_closed_booked_trip(svc, request, formatted, reservation, agency_id, ctx)
 
     price_check, log_request = _verified_booking_price(svc, request, response)
     priced = _price_booked_fare(svc, log_request, agency_id)
