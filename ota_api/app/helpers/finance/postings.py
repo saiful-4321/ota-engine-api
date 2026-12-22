@@ -221,9 +221,13 @@ def hold_release(hold_id: int, capture: bool, ctx: Context, store: Optional[Stor
             done = journal.find(s, key)
             if done:
                 return {"status": "already_captured", "entry_no": done.entry_no}
-        hold = s.row("SELECT id, wallet_id, reason FROM fin_wallet_holds WHERE id = :id", id=hold_id)
+        hold = s.row("SELECT id, wallet_id, reason, (expires_at IS NOT NULL AND expires_at < :now) AS expired "
+                     "FROM fin_wallet_holds WHERE id = :id", id=hold_id, now=s.now())
         if not hold:
             raise WalletError(f"Hold {hold_id} does not exist", code="no_hold", http_status=404)
+        if capture and hold["expired"]:
+            raise WalletError(f"Hold {hold_id} passed its time limit, so it can only be released.",
+                              code="hold_expired", http_status=409)
         amount = release_hold(s, hold_id)
         if amount is None:
             raise WalletError(f"Hold {hold_id} was already cleared.", code="hold_cleared", http_status=409)

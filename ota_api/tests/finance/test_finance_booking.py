@@ -415,6 +415,16 @@ class WalletRequestTest(FinanceTestCase):
         self.assertRefused("insufficient_funds", postings.approve_transaction, self.request("Withdrawal", 500), 2, None, self.ctx)
         self.assertWallet(self.agency_id, 1000)
 
+    def test_a_hold_past_its_time_limit_is_released_not_captured(self):
+        wallet_id = self.wallet(self.agency_id)["id"]
+        a_minute_ago = (self.now - datetime.timedelta(minutes=1)).isoformat()
+        hold = postings.hold_place(wallet_id, 400, "Check", a_minute_ago, self.ctx)["hold_id"]
+
+        self.assertRefused("hold_expired", postings.hold_release, hold, True, self.ctx)
+        self.assertWallet(self.agency_id, 1000, on_hold=400)
+        postings.hold_release(hold, False, self.ctx)
+        self.assertWallet(self.agency_id, 1000)
+
     def test_a_hold_is_released_or_captured(self):
         wallet_id = self.wallet(self.agency_id)["id"]
         first, second = (postings.hold_place(wallet_id, 400, "Check", None, self.ctx)["hold_id"] for _ in range(2))
