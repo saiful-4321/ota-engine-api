@@ -684,8 +684,14 @@ class TravelportFlightService(TravelportBaseService):
         Every document Travelport lists on the reservation, live or not. The document list carries no
         coupon statuses, so `coupons_known` is False (callers must not read "no coupons" as "all used").
         """
+        try:
+            documents = self._list_tickets(pnr, strict=True)
+        except SupplierError as exc:
+            if not _says_no_tickets(exc):
+                raise
+            documents = []
         return {"tickets": [{"ticket_number": t["TicketNumber"], "live": not t["inactive"], "status": None, "coupons": []}
-                            for t in self._list_tickets(pnr, strict=True)],
+                            for t in documents],
                 "coupons_known": False}
 
     # ── Ticketing ────────────────────────────────────────────────────────────
@@ -1374,6 +1380,11 @@ def _find_all(obj: Any, key: str) -> list:
         for item in obj:
             found.extend(_find_all(item, key))
     return found
+
+
+def _says_no_tickets(error: Exception) -> bool:
+    """Travelport answers "[VALIDATION #4132] DOCUMENT TICKET DOES NOT EXIST" for a PNR that is not ticketed yet."""
+    return "DOCUMENT TICKET DOES NOT EXIST" in str(error).upper()
 
 
 def _is_inactive_document(doc: Dict[str, Any]) -> bool:
