@@ -5,6 +5,7 @@ from typing import Dict, Optional
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+from app.services.monitoring import SupplierSession
 from app.services.supplier_config_service import SupplierConfigService, SupplierConfig
 from app.utils.redis_utils import redis_helper
 from app.helpers.common import write_log
@@ -13,8 +14,8 @@ from app.services.supplier_token_service import SupplierTokenService
 from app.utils.flight.errors import SupplierError
 
 
-def create_http_session() -> requests.Session:
-    session = requests.Session()
+def create_http_session(supplier: str = "") -> requests.Session:
+    session = SupplierSession(supplier)      # every call is shown in the monitoring panel
 
     # Only connection failures (request never reached the supplier) are retried for every
     # method. Read timeouts and 5xx responses are retried for GET only: retrying a POST
@@ -43,7 +44,7 @@ class TravelportAuthService:
         self.client_id     = self.config.client_id
         self.client_secret = self.config.client_secret
         self.auth_url      = self.config.auth_url   # from the endpoint registry (provider + environment)
-        self.session       = create_http_session()
+        self.session       = create_http_session(self.config.supplier_code)
 
     def get_access_token(self) -> Dict:
         url = self.auth_url
@@ -104,7 +105,7 @@ class TravelportBaseService:
         # Access Group is specifically required for Travelport API
         self.access_group        = self.config.access_group
         self.token_expiry_days   = self.config.token_expiry_days
-        self.session             = create_http_session()
+        self.session             = create_http_session(self.config.supplier_code)
 
         self._access_token: Optional[str] = None
         self._token_expiry: float          = 0.0

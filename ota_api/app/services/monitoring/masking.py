@@ -39,6 +39,49 @@ def mask_answer(body: bytes) -> str:
         return mask_text(text)
 
 
+# Who the passenger is stays out of supplier logs (same rule as utils/masking.py)
+_PERSON_KEYS = re.compile(r"^given(_?name)?$|sur_?name|(first|last|middle)_?name|birth|membership_?id", re.IGNORECASE)
+_PERSON_GROUPS = re.compile(r"^((travel|identity)_?)?documents?$|e?mail|phone|contact_?numbers?$", re.IGNORECASE)
+_PERSON_SERVICES = re.compile(r"^(DOC[SOA]|CTC\w|INFT|FOID|CHLD)$")
+
+
+def mask_supplier_body(body: Any) -> str:
+    """What we sent to a supplier or got back, without secrets and passenger identity."""
+    text = body.decode("utf-8", "replace") if isinstance(body, bytes) else str(body or "")
+    try:
+        return json.dumps(_mask_person(json.loads(text)), ensure_ascii=False)
+    except ValueError:
+        return mask_text(text)
+
+
+def _mask_person(data: Any) -> Any:
+    if isinstance(data, list):
+        return [_mask_person(item) for item in data]
+    if not isinstance(data, dict):
+        return mask(data)
+    service = str(data.get("SSR_Code") or data.get("code") or "")
+    masked = {}
+    for key, value in data.items():
+        if _PERSON_GROUPS.search(key) or _PERSON_KEYS.search(key):
+            masked[key] = _hide_values(value)
+        elif key.lower() in ("text", "message") and _PERSON_SERVICES.match(service):
+            masked[key] = HIDDEN
+        elif isinstance(value, (dict, list)):
+            masked[key] = _mask_person(value)
+        else:
+            masked[key] = mask({key: value})[key]
+    return masked
+
+
+def _hide_values(data: Any) -> Any:
+    """Keeps the shape, so it is still visible that a phone or passport was sent"""
+    if isinstance(data, dict):
+        return {key: _hide_values(value) for key, value in data.items()}
+    if isinstance(data, list):
+        return [_hide_values(item) for item in data]
+    return HIDDEN if data not in (None, "") else data
+
+
 def safe_context(context: dict) -> dict:
     """Masked, plain JSON, and never too big to send."""
     text = json.dumps(mask(json.loads(json.dumps(context, default=str))))

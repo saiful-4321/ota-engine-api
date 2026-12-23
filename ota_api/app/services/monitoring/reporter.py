@@ -41,6 +41,7 @@ class RequestErrors:
         self.request_id = self.headers.get("x-request-id") or str(uuid.uuid4())
         self.events: List[Dict[str, Any]] = []
         self.seen: List[BaseException] = []
+        self.finished = False
 
     @property
     def has_problem(self) -> bool:
@@ -53,7 +54,7 @@ class RequestErrors:
                 event["response"] = answer[:MAX_TEXT]
             event["duration_ms"] = int((time.monotonic() - self.started) * 1000)
         sender.send(self.events)
-        self.events = []
+        self.events, self.finished = [], True
 
 
 current_request: ContextVar[Optional[RequestErrors]] = ContextVar("monitoring_request", default=None)
@@ -83,6 +84,9 @@ def _add(exc: Optional[BaseException], message: str, source: str, level: str) ->
         request.seen.append(exc)
         if isinstance(exc, SupplierError):
             _join_supplier_log(event, request)
+    if request.finished:        # a search that ran on in its thread after the answer was given
+        sender.send([event])
+        return
     request.events.append(event)
 
 
@@ -119,12 +123,12 @@ def _event(exc: Optional[BaseException], message: str, source: str, level: str,
     provider = PROVIDERS.search(f"{source} {message}")
     event["supplier"] = provider.group().capitalize() if provider else None
     if request is not None:
-        _add_request(event, context, request)
+        add_request(event, context, request)
     event["context"] = safe_context(context)
     return event
 
 
-def _add_request(event: Dict[str, Any], context: Dict[str, Any], request: RequestErrors) -> None:
+def add_request(event: Dict[str, Any], context: Dict[str, Any], request: RequestErrors) -> None:
     scope, headers = request.scope, request.headers
     user = (scope.get("state") or {}).get("user")
     body = _json(request.body)

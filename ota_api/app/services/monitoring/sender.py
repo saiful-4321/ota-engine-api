@@ -15,7 +15,6 @@ MAX_BATCH_EVENTS = 50
 MAX_BATCH_BYTES = 700 * 1024       # web servers often refuse more than 1 MB
 PAUSE_SECONDS = 30
 TIMEOUT = (3, 7)      # connect + answer: 10 seconds at most, and only this thread waits
-MAX_WAITING_BYTES = 10 * 1024 * 1024
 
 
 def in_batches(events: List[Event]) -> List[List[Event]]:
@@ -33,9 +32,13 @@ def in_batches(events: List[Event]) -> List[List[Event]]:
 class ErrorSender:
     """Posts errors from its own thread. Must not log: a log line would be a new error to send."""
 
+    PATH, FIELD = "errors", "events"
+    MAX_QUEUE = 1000
+    MAX_WAITING_BYTES = 10 * 1024 * 1024
+
     def __init__(self, url: str, token: str, waiting_file: str = "log/monitoring_waiting.log"):
         self.url, self.token, self.waiting_file = url.rstrip("/"), token, waiting_file
-        self._queue: "queue.Queue[Event]" = queue.Queue(maxsize=1000)
+        self._queue: "queue.Queue[Event]" = queue.Queue(maxsize=self.MAX_QUEUE)
         self._thread = None
         self._lock = threading.Lock()
         self._paused_until = 0.0
@@ -52,7 +55,11 @@ class ErrorSender:
             try:
                 self._queue.put_nowait(event)
             except queue.Full:
-                self._keep([event])
+                self._keep([self.prepare(event)])
+
+    def prepare(self, event: Event) -> Event:
+        """Slow work on an event, done in this thread and not in the request."""
+        return event
 
     def start(self) -> None:
         """Each server process has its own thread, so it starts inside the process, not at import."""
@@ -60,17 +67,20 @@ class ErrorSender:
             if self.enabled and (self._thread is None or not self._thread.is_alive()):
                 self._thread = threading.Thread(target=self._run, name="monitoring", daemon=True)
                 self._thread.start()
-                atexit.register(lambda: self._keep(self._take_all()))
+                atexit.register(lambda: self._keep(self._prepared(self._take_all())))
 
     def _run(self) -> None:
         while True:
             try:
                 first = self._queue.get(timeout=PAUSE_SECONDS)
-                self.deliver([first] + self._take_all(MAX_BATCH_EVENTS - 1))
+                self.deliver(self._prepared([first] + self._take_all(MAX_BATCH_EVENTS - 1)))
             except queue.Empty:
                 self.send_waiting()
             except Exception:
                 time.sleep(1)       # never let the thread die
+
+    def _prepared(self, events: List[Event]) -> List[Event]:
+        return [self.prepare(event) for event in events]
 
     def deliver(self, events: List[Event]) -> None:
         for batch in in_batches(events):
@@ -99,8 +109,8 @@ class ErrorSender:
 
     def _post(self, events: List[Event]) -> bool:
         try:
-            response = requests.post(f"{self.url}/api/v1/monitoring/errors", timeout=TIMEOUT,
-                                     data=json.dumps({"events": events}, default=str),
+            response = requests.post(f"{self.url}/api/v1/monitoring/{self.PATH}", timeout=TIMEOUT,
+                                     data=json.dumps({self.FIELD: events}, default=str),
                                      headers={"Authorization": f"Bearer {self.token}", "Accept": "application/json",
                                               "Content-Type": "application/json"})
             ok = response.status_code == 200
@@ -112,7 +122,7 @@ class ErrorSender:
 
     def _keep(self, events: List[Event]) -> None:
         try:
-            if not events or (os.path.exists(self.waiting_file) and os.path.getsize(self.waiting_file) > MAX_WAITING_BYTES):
+            if not events or (os.path.exists(self.waiting_file) and os.path.getsize(self.waiting_file) > self.MAX_WAITING_BYTES):
                 return
             os.makedirs(os.path.dirname(self.waiting_file) or ".", exist_ok=True)
             with open(self.waiting_file, "a", encoding="utf-8") as file:

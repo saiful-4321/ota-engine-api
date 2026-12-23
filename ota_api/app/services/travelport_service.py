@@ -510,7 +510,7 @@ class TravelportFlightService(TravelportBaseService):
                 err_str = str(commit_err)
                 if "4350" in err_str and "COMMIT OR IGNORE" in err_str:
                     with self._lock:
-                        self.session = create_http_session()
+                        self.session = create_http_session(self.supplier_code)
                         try:
                             redis_helper.delete_key(self.token_cache_key)
                         except Exception:

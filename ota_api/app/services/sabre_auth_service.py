@@ -6,13 +6,14 @@ from typing import Dict, Optional
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+from app.services.monitoring import SupplierSession
 from app.services.supplier_config_service import SupplierConfigService, SupplierConfig
 from app.utils.redis_utils import redis_helper
 from app.services.sabre_endpoints import SabreEndpoints
 
 
-def create_http_session() -> requests.Session:
-    session = requests.Session()
+def create_http_session(supplier: str = "") -> requests.Session:
+    session = SupplierSession(supplier)      # every call is shown in the monitoring panel
 
     # Only connection failures (request never reached the supplier) are retried for every
     # method. Read timeouts and 5xx responses are retried for GET only: retrying a POST
@@ -48,7 +49,7 @@ class SabreAuthService:
         self.base_url      = self.config.base_url
         self.username      = self.config.username
         self.password      = self.config.password
-        self.session       = create_http_session()
+        self.session       = create_http_session(self.config.supplier_code)
 
 
 
@@ -131,7 +132,7 @@ class SabreBaseService:
         self.pcc                 = self.config.pcc
         self.lniata              = self.config.lniata
         self.token_expiry_days   = self.config.token_expiry_days
-        self.session             = create_http_session()
+        self.session             = create_http_session(self.config.supplier_code)
 
         self._access_token: Optional[str] = None
         self._token_expiry: float          = 0.0

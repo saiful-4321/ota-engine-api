@@ -8,6 +8,7 @@ segments) with the supplier that returned it, merges the results by price and lo
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor, wait
+from contextvars import copy_context
 from typing import Any, Dict, List, Optional
 
 from fastapi import BackgroundTasks, Request
@@ -185,7 +186,8 @@ def _fan_out(request: FlightSearchRequest, supplier: str) -> Dict[str, Any]:
         }
     t_start = time.monotonic()
     tasks = _search_tasks(suppliers, request)
-    futures = {key: _search_pool.submit(_search_one, svc, req) for key, (svc, req) in tasks.items()}
+    # copy_context: the monitoring panel then knows which search and user a supplier call belongs to
+    futures = {key: _search_pool.submit(copy_context().run, _search_one, svc, req) for key, (svc, req) in tasks.items()}
     _, not_done = wait(futures.values(), timeout=SEARCH_TIMEOUT_SECONDS)
     supplier_ms = int((time.monotonic() - t_start) * 1000)
 
