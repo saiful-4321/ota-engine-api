@@ -80,6 +80,13 @@ def _open_rows(limit: int) -> List[Dict[str, Any]]:
         return s.rows(f"SELECT * FROM {TABLE} WHERE status = :st ORDER BY id LIMIT :lim", st=UNKNOWN, lim=limit)
 
 
+def is_open(booking_id: int) -> bool:
+    """An issue or reissue of this booking is not settled yet: a ticket may exist."""
+    with finance_transaction() as s:
+        return bool(s.rows(f"SELECT id FROM {TABLE} WHERE booking_id = :b AND status IN (:unknown, :manual) LIMIT 1",
+                           b=booking_id, unknown=UNKNOWN, manual=MANUAL))
+
+
 def _close(row: Dict[str, Any], status: str, resolution: Dict[str, Any]) -> None:
     with finance_transaction() as s:
         now = s.now()

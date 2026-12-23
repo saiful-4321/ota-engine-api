@@ -51,39 +51,100 @@ class FakeRedis:
         self.keys[key] = seconds
         return True
 
+    def set_data_ttl(self, key, value, ttl_minutes):
+        self.keys[key] = ttl_minutes * 60
+
+    def delete_key(self, key):
+        self.keys.pop(key, None)
+
 
 class RefreshTest(unittest.TestCase):
     def setUp(self):
         self.redis, self.bookings, self.answers, self.read = FakeRedis(), [], {}, []
         self.record, self.keep = mock.Mock(), mock.Mock(__name__="keep")
+        self.expire, self.release, self.unsettled = mock.Mock(return_value=True), mock.Mock(), False
         for target, name, new in [
             (time_limits, "local_now", lambda: NOW), (time_limits, "RedisHelper", lambda: self.redis),
             (time_limits, "resolve_booking_supplier", lambda *a, **k: self), (time_limits.records, "record_deadline", self.record),
             (time_limits.records, "awaiting_ticket", lambda since: self.bookings), (time_limits.money, "keep_holds_until", self.keep),
+            (time_limits.records, "record_hold_expired", self.expire), (time_limits.money, "release_holds", self.release),
+            (time_limits.outcomes, "is_open", lambda booking_id: self.unsettled),
             (time_limits, "write_log", mock.Mock()),
         ]:
             patcher = mock.patch.object(target, name, new)
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    config = mock.Mock(settings={}, country_code="BD", raw_config={})
+    config = mock.Mock(settings={}, country_code="BD", raw_config={}, pcc="N3SL")
 
     def pnr_view(self, pnr):
         self.read.append(pnr)
         if isinstance(self.answers.get(pnr), Exception):
             raise self.answers[pnr]
-        return {"issued_tickets": [], "raw": {}, **self.answers.get(pnr, {})}
+        return {"issued_tickets": [], "raw": {}, "passengers": [{}], "segments": [{"status": "HK"}], **self.answers.get(pnr, {})}
 
-    def add(self, pnr, limit=None, supplier="TP", booked_hours_ago=1):
+    def add(self, pnr, limit=None, supplier="TP", booked_hours_ago=1, pcc="N3SL"):
         self.bookings.append({"booking_id": len(self.bookings) + 1, "pnr": pnr, "supplier_code": supplier, "supplier_id": 1,
-                              "ticketing_time_limit": limit,
+                              "ticketing_time_limit": limit, "pcc": pcc,
                               "booked_at": datetime.datetime.utcnow() - datetime.timedelta(hours=booked_hours_ago)})
+
+    def refresh(self, later=False):
+        """Only the counts that are not zero. `later`: after the waiting time of the last read."""
+        if later:
+            self.redis.keys = {k: v for k, v in self.redis.keys.items() if "time_limit_read" not in k}
+        return {k: v for k, v in time_limits.refresh().items() if v}
+
+    def test_a_pnr_the_airline_no_longer_has_expires_at_the_second_answer(self):
+        gone = {"not found": {"raw": {"errors": [{"type": "BOOKING_NOT_FOUND"}]}, "passengers": [], "segments": []},
+                "no flights": {"segments": []}, "cancelled": {"segments": [{"status": "HX"}, {"status": "hx"}]}}
+        for name, answer in gone.items():
+            with self.subTest(name):
+                self.redis.keys, self.bookings = {}, []
+                self.expire.reset_mock(), self.release.reset_mock()
+                self.add("AAAAAA", booked_hours_ago=200)
+                self.answers["AAAAAA"] = answer
+
+                self.assertEqual(self.refresh(), {"checked": 1, "gone": 1})
+                self.assertEqual(self.redis.keys["flight:time_limit_read:1"], 1800)      # asked again in 30 minutes
+                self.expire.assert_not_called()
+                self.assertEqual(self.refresh(later=True), {"checked": 1, "expired": 1})
+                self.expire.assert_called_once()
+                self.assertEqual(self.release.call_args.args[:2], (1, "expiry"))
+
+    def test_an_unclear_answer_never_expires_a_booking(self):
+        unclear = [{"raw": {"errors": [{"type": "SYSTEM_ERROR"}]}, "passengers": [], "segments": []},
+                   {"raw": {"errors": [{"type": "SYSTEM_ERROR"}]}, "segments": []},
+                   {"raw": {}, "passengers": [], "segments": []},
+                   {"segments": [{"status": "HX"}, {"status": "HK"}]},
+                   {"segments": [], "issued_tickets": ["157"]}, RuntimeError("Sabre Auth HTTP 403")]
+        self.add("AAAAAA")
+        for answer in unclear:
+            self.answers["AAAAAA"] = answer
+            self.refresh(later=True), self.refresh(later=True), self.refresh(later=True)
+        self.expire.assert_not_called()
+
+    def test_seen_again_in_between_starts_over(self):
+        self.add("AAAAAA")
+        for answer in ({"segments": []}, {}, {"segments": []}):
+            self.answers["AAAAAA"] = answer
+            self.refresh(later=True)
+        self.expire.assert_not_called()
+
+    def test_another_office_or_an_unsettled_ticket_is_left_to_a_person(self):
+        self.answers = {"AAAAAA": {"segments": []}, "BBBBBB": {"segments": []}}
+        self.add("AAAAAA", pcc="OLD1")
+        self.refresh(later=True), self.refresh(later=True)
+        self.bookings, self.unsettled = [], True
+        self.add("BBBBBB")
+        self.refresh(later=True), self.refresh(later=True)
+        self.expire.assert_not_called()
+        self.release.assert_not_called()
 
     def test_it_saves_the_limit_and_keeps_the_hold_until_then(self):
         self.add("AAAAAA")
         self.answers["AAAAAA"] = {"raw": {"Comment": [{"value": REMARK}]}}
 
-        self.assertEqual(time_limits.refresh(), {"checked": 1, "saved": 1, "no_limit": 0, "failed": 0})
+        self.assertEqual(self.refresh(), {"checked": 1, "saved": 1})
         self.record.assert_called_once_with("AAAAAA", LIMIT)
         self.keep.assert_called_once_with(1, LIMIT)
         self.assertEqual(time_limits.refresh()["checked"], 0)       # not again so soon
@@ -101,7 +162,7 @@ class RefreshTest(unittest.TestCase):
             self.add(pnr, supplier=supplier)
         self.answers["AAAAAA"] = RuntimeError("Sabre Auth HTTP 403")
 
-        self.assertEqual(time_limits.refresh(), {"checked": 2, "saved": 0, "no_limit": 1, "failed": 1})
+        self.assertEqual(self.refresh(), {"checked": 2, "no_limit": 1, "failed": 1})
         self.assertEqual(self.read, ["AAAAAA", "CCCCCC"])
 
     def test_how_often_and_how_many(self):

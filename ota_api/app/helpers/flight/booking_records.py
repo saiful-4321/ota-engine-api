@@ -241,17 +241,17 @@ def awaiting_ticket(booked_since: datetime.datetime) -> List[Dict[str, Any]]:
         rows = db.query(AtBooking).filter(AtBooking.status.in_(UNTICKETED_STATUSES), AtBooking.deleted_at.is_(None),
                                           AtBooking.primary_pnr.isnot(None), AtBooking.booking_date >= booked_since, ~has_ticket)
         return [{"booking_id": b.id, "pnr": b.primary_pnr, "supplier_code": b.gds_source, "supplier_id": b.supplier_id,
-                 "ticketing_time_limit": b.ticketing_time_limit, "booked_at": b.booking_date}
+                 "ticketing_time_limit": b.ticketing_time_limit, "booked_at": b.booking_date, "pcc": b.pcc}
                 for b in rows.order_by(AtBooking.id.desc()).limit(500).all()]
     finally:
         db.close()
 
 
-def record_hold_expired(pnr: str, deadline: datetime.datetime, reason: str) -> bool:
+def record_hold_expired(pnr: str, deadline: Optional[datetime.datetime], reason: str) -> bool:
     def apply(db, booking):
         old = booking.status
         booking.status = booking.booking_status = "EXPIRED"
         db.add(AtBookingStatusHistory(booking_id=booking.id, old_status=old, new_status="EXPIRED", remarks=reason))
-        _audit(db, booking.id, "HOLD_EXPIRED", {"pnr": pnr, "deadline": deadline.isoformat(), "reason": reason},
+        _audit(db, booking.id, "HOLD_EXPIRED", {"pnr": pnr, "deadline": deadline.isoformat() if deadline else None, "reason": reason},
                None, old=old, new="EXPIRED")
     return _run(pnr, "HOLD_EXPIRED", apply)
