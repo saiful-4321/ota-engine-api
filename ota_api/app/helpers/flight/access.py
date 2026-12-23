@@ -72,7 +72,8 @@ class Directory:
 
     def agency(self, agency_id: int) -> Optional[Dict[str, Any]]:
         rows = self._rows(
-            "SELECT id, parent_agency_id, is_house, status FROM agencies "
+            "SELECT id, parent_agency_id, is_house, status, "
+            "can_self_issue, can_self_void, can_self_refund, can_self_reissue FROM agencies "
             "WHERE id = :id AND deleted_at IS NULL", id=agency_id)
         return rows[0] if rows else None
 
@@ -195,6 +196,28 @@ def authorize(caller: Caller, snapshot: Optional[Dict[str, Any]], pnr: str) -> N
     elif snapshot.get("user_id") is not None and str(snapshot["user_id"]) in caller.ids:
         return
     raise PermissionError(f"You do not have access to PNR {pnr}")
+
+
+def authorize_job(caller: Caller, snapshot: Optional[Dict[str, Any]], job: str,
+                  directory: Optional[Directory] = None) -> None:
+    """
+    Before an issue, void, refund or reissue of a booking (after authorize): an agency user needs the booking
+    agency's right to do the job itself (agencies.can_self_<job>); without it the agency sends a request and our
+    staff do it. Our staff and background jobs need no right. (An inactive agency's issue or reissue is refused
+    when its wallet is charged: finance.pricing.quote.)
+    """
+    agency_id = _int_or_none((snapshot or {}).get("agency_id"))
+    if caller.is_background or caller.is_our_staff or agency_id is None:
+        return
+    if directory is None:
+        db = next(get_ota_db_session())
+        try:
+            return authorize_job(caller, snapshot, job, Directory(db))
+        finally:
+            db.close()
+
+    if not (directory.agency(agency_id) or {}).get(f"can_self_{job}"):
+        raise PermissionError(f"This agency may not {job} tickets itself: it sends a request to our team instead")
 
 
 def may_read_outside_pnr(caller: Caller, snapshot: Optional[Dict[str, Any]]) -> bool:

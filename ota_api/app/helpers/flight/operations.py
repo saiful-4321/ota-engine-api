@@ -30,7 +30,7 @@ from app.helpers.finance.journal import Context
 from app.helpers.finance.store import local_now
 from app.helpers.finance.wallets import WalletError
 from app.helpers.flight import outcomes
-from app.helpers.flight.access import Caller, authorize, may_read_outside_pnr, require_agency
+from app.helpers.flight.access import Caller, authorize, authorize_job, may_read_outside_pnr, require_agency
 from app.helpers.flight.logger import (
     extract_price_info, get_booking_snapshot, log_booking, log_refund, log_reissue, log_ticket, log_ticket_status_change,
     sync_coupon_statuses, ticket_fares,
@@ -71,10 +71,12 @@ from app.utils.flight import (
 )
 
 
-def _booking(pnr: str, caller: Caller) -> Optional[Dict[str, Any]]:
-    """Our record of the PNR (None when unknown), after checking the caller may act on it."""
+def _booking(pnr: str, caller: Caller, job: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Our record of the PNR (None when unknown), after checking the caller may act on it (and do `job` to it)."""
     snapshot = get_booking_snapshot(pnr)
     authorize(caller, snapshot, pnr)
+    if job:
+        authorize_job(caller, snapshot, job)
     return snapshot
 
 
@@ -527,7 +529,7 @@ def _guard_issue_price(svc: Any, request: TicketingRequest, snapshot: Optional[D
 
 def issue_ticket(request: TicketingRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
     user_id = caller.user_id
-    snapshot = _booking(request.pnr, caller)
+    snapshot = _booking(request.pnr, caller, "issue")
     svc = resolve_request_service(request, query_supplier, snapshot, post_booking=True,
                                   for_sale=True)   # issuing is a new sale: owner must be shoppable (PM-R3-2)
 
@@ -629,7 +631,7 @@ def assert_voidable(snapshot: Optional[Dict[str, Any]], ticket_number: str) -> N
 
 def void_ticket(request: VoidTicketRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
     user_id = caller.user_id
-    snapshot = _booking(request.pnr, caller)
+    snapshot = _booking(request.pnr, caller, "void")
     assert_voidable(snapshot, request.ticket_number)
     svc = resolve_request_service(request, query_supplier, snapshot, post_booking=True,
                                   system_job=caller is BACKGROUND)   # pay-later auto-void always runs (PM-R3-4)
@@ -814,7 +816,7 @@ def record_residuals(*, booking_id: int, agency_id: Optional[int], quote_id: Opt
 
 
 def quote_exchange(request: ExchangeQuoteRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
-    snapshot = _booking(request.pnr, caller)
+    snapshot = _booking(request.pnr, caller, "reissue")
     assert_reissuable(snapshot, request.original_ticket_number)
     svc = resolve_request_service(request, query_supplier, snapshot, post_booking=True)
     refuse_closed_exchange(snapshot, request.replaced_segments, request.new_flight_segments)
@@ -851,7 +853,7 @@ def exchange_ticket(request: ExchangeTicketRequest, caller: Caller) -> Dict[str,
     When the supplier's answer is unknown (timeout) the lock is kept until it expires, so nobody
     re-runs the exchange before the booking has been checked.
     """
-    snapshot = _booking(request.pnr, caller)
+    snapshot = _booking(request.pnr, caller, "reissue")
     if not lock_quote(request.quote_id):
         raise ExchangeInProgressError(
             f"An exchange with quote {request.quote_id} is already in progress for PNR {request.pnr}. "
@@ -1056,7 +1058,7 @@ def quote_refund(request: RefundQuoteRequest, query_supplier: Optional[str], cal
 
 def refund_ticket(request: RefundTicketRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
     user_id = caller.user_id
-    snapshot = _booking(request.pnr, caller)
+    snapshot = _booking(request.pnr, caller, "refund")
     svc = resolve_request_service(request, query_supplier, snapshot, post_booking=True,
                                   system_job=caller is BACKGROUND)   # pay-later auto-refund always runs (PM-R3-4)
 
