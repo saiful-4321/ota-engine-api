@@ -4,7 +4,14 @@ import datetime
 import unittest
 from unittest import mock
 
+from sqlalchemy import BigInteger, create_engine
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.orm import sessionmaker
+
 from app.helpers.flight import logger, time_limits
+from app.models.otadb.AtBooking import AtBooking
+from app.models.otadb.AtBookingPassenger import AtBookingPassenger
+from app.models.otadb.AtFlightTicket import AtFlightTicket
 from app.utils.flight.deadlines import find_deadlines
 
 NOW = datetime.datetime(2026, 12, 23, 23, 54)          # Dhaka
@@ -110,6 +117,32 @@ class RefreshTest(unittest.TestCase):
         self.assertEqual(time_limits.refresh()["checked"], 3)
         self.assertNotIn("LONGPA", self.read)
         self.assertEqual([s / 3600 for s in self.redis.keys.values()], [0.5, 6, 0.5, 3, 3])
+
+
+@compiles(BigInteger, "sqlite")
+def _integer_id(*args, **kwargs):
+    return "INTEGER"       # SQLite numbers only INTEGER keys by itself
+
+
+class ReissueDateTest(unittest.TestCase):
+    def test_a_reissued_ticket_has_dhaka_time_like_every_other_ticket(self):
+        engine = create_engine("sqlite://")
+        AtBooking.metadata.create_all(engine, tables=[t for t in AtBooking.metadata.sorted_tables if t.name.startswith("at_")])
+        session = sessionmaker(bind=engine, expire_on_commit=False)()
+        booking = AtBooking(id=1, uuid="b", code="BK-1", booking_reference="R1", pnr="AAAAAA", primary_pnr="AAAAAA", pnr_code="AAAAAA",
+                            status="TICKETED", supplier_id=1, user_id=1, journey_type="ONE_WAY", contact_email="a@b.test", contact_phone="1")
+        session.add_all([booking, AtBookingPassenger(id=1, booking_id=1, first_name="A", last_name="B"),
+                         AtFlightTicket(id=1, booking_id=1, passenger_id=1, ticket_number="1571", status="ISSUED", issued_at=NOW)])
+        session.commit()
+
+        with mock.patch.object(logger, "get_ota_db_session", lambda: iter([session])), \
+                mock.patch.object(logger, "local_now", return_value=NOW), mock.patch.object(logger, "write_log") as log:
+            saved = logger.log_reissue(pnr="AAAAAA", old_ticket_numbers=["1571"], new_tickets=[{"TicketNumber": "1572"}],
+                                       new_segments=[], amount=0, currency="BDT")
+
+        self.assertTrue(saved, log.call_args_list)
+        old, new = (session.query(AtFlightTicket).filter_by(ticket_number=n).one() for n in ("1571", "1572"))
+        self.assertEqual((old.exchanged_at, new.issued_at), (NOW, NOW))
 
 
 if __name__ == "__main__":

@@ -1022,7 +1022,7 @@ def log_ticket(
                 existing_ticket.ticket_number = ticket_number
                 existing_ticket.status = existing_ticket.ticket_status = 'ISSUED'
                 existing_ticket.pnr = request.pnr
-                existing_ticket.issued_at = datetime.datetime.utcnow()
+                existing_ticket.issued_at = local_now()
                 existing_ticket.validating_carrier = request.validating_carrier
                 ticket_obj = existing_ticket
             else:
@@ -1034,7 +1034,7 @@ def log_ticket(
                     ticket_status      = 'ISSUED',
                     pnr                = request.pnr,
                     validating_carrier = request.validating_carrier,
-                    issued_at          = datetime.datetime.utcnow(),
+                    issued_at          = local_now(),
                 )
                 db.add(ticket_obj)
                 db.flush()
@@ -1067,7 +1067,7 @@ def log_ticket(
         # ── 7. Update booking status ─────────────────────────────────────
         old_status = booking.status
         booking.status = 'TICKETED'
-        booking.issued_at = datetime.datetime.utcnow()
+        booking.issued_at = local_now()
 
         # ── 8. Create new TICKETING pricing snapshot ─────────────────────
         old_snapshot = db.query(AtPricingSnapshot).filter(
@@ -1635,7 +1635,7 @@ def log_ticket_status_change(
             write_log(f"[{action}] Booking not found for PNR {pnr}", source="flight.logger", type="warning")
             return False
 
-        now = datetime.datetime.utcnow()
+        now = local_now()
         tickets = db.query(AtFlightTicket).filter(
             AtFlightTicket.booking_id == booking.id,
             AtFlightTicket.ticket_number.in_(ticket_numbers),
@@ -1756,7 +1756,7 @@ def log_reissue(
             write_log(f"[REISSUE] Booking not found for PNR {pnr}", source="flight.logger", type="warning")
             return False
 
-        now = datetime.datetime.utcnow()
+        now = local_now()
         actor = int(user_id) if user_id and str(user_id).isdigit() else None
 
         # ── Old tickets and their open coupons ───────────────────────────
@@ -1955,7 +1955,7 @@ def log_refund(
             reason=reason,
             remarks=f"Supplier refund {currency} {amount} (penalty {penalty})",
             actioned_by=int(user_id) if user_id and str(user_id).isdigit() else None,
-            completed_at=datetime.datetime.utcnow(),
+            completed_at=local_now(),
             pcc=booking.pcc,
         )
         db.add(refund)
