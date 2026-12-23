@@ -650,17 +650,12 @@ class TravelportFlightService(TravelportBaseService):
         }
         self.request("POST", TravelportEndpoints.WORKBENCH_PAYMENT.format(id=wb_id), json=payment, custom_headers=headers)
 
-    def _list_tickets(self, locator: str, strict: bool = False) -> List[Dict[str, Any]]:
+    def _list_tickets(self, locator: str) -> List[Dict[str, Any]]:
         """
-        Documents on the reservation. `strict`: a failed read raises instead of returning [] — used
-        around a commit, where "no tickets" and "couldn't read the tickets" mean very different things.
+        Documents on the reservation. A failed read raises, and so does a PNR without any ticket: around a
+        commit that is not a normal answer. Elsewhere use _tickets_if_any.
         """
-        try:
-            res = self.request("GET", TravelportEndpoints.RESERVATION_RECEIPTS.format(locator=locator))
-        except Exception:
-            if strict:
-                raise
-            return []
+        res = self.request("GET", TravelportEndpoints.RESERVATION_RECEIPTS.format(locator=locator))
         tickets = []
         for doc in _find_all(res, "Document"):
             for d in _as_list(doc):
@@ -672,26 +667,29 @@ class TravelportFlightService(TravelportBaseService):
                                     "inactive": _is_inactive_document(d)})
         return tickets
 
+    def _tickets_if_any(self, pnr: str) -> List[Dict[str, Any]]:
+        """[] only when Travelport says there are none. "Couldn't read" raises: money and cancellations depend on it."""
+        try:
+            return self._list_tickets(pnr)
+        except SupplierError as exc:
+            if _says_no_tickets(exc):
+                return []
+            raise
+
     def issued_tickets(self, pnr: str) -> List[str]:
         """
         Numbers of the e-tickets Travelport lists on the reservation, minus documents it marks void /
         refunded / exchanged. Callers also drop tickets our own records know are no longer live.
         """
-        return [t["TicketNumber"] for t in self._list_tickets(pnr) if not t["inactive"]]
+        return [t["TicketNumber"] for t in self._tickets_if_any(pnr) if not t["inactive"]]
 
     def ticket_status(self, pnr: str) -> dict:
         """
         Every document Travelport lists on the reservation, live or not. The document list carries no
         coupon statuses, so `coupons_known` is False (callers must not read "no coupons" as "all used").
         """
-        try:
-            documents = self._list_tickets(pnr, strict=True)
-        except SupplierError as exc:
-            if not _says_no_tickets(exc):
-                raise
-            documents = []
         return {"tickets": [{"ticket_number": t["TicketNumber"], "live": not t["inactive"], "status": None, "coupons": []}
-                            for t in documents],
+                            for t in self._tickets_if_any(pnr)],
                 "coupons_known": False}
 
     # ── Ticketing ────────────────────────────────────────────────────────────
@@ -771,7 +769,7 @@ class TravelportFlightService(TravelportBaseService):
         # The commit went through: tickets may exist even if we can't read them back, so a failed or
         # empty read is an UNKNOWN outcome (holds kept, resolver job asks again) — never a plain failure.
         try:
-            tickets = [t for t in self._list_tickets(ticketing_params.pnr, strict=True) if not t["inactive"]]
+            tickets = [t for t in self._list_tickets(ticketing_params.pnr) if not t["inactive"]]
         except Exception as exc:
             raise SupplierError(
                 f"Travelport commit succeeded for {ticketing_params.pnr} but the tickets could not be read back, "
@@ -902,7 +900,7 @@ class TravelportFlightService(TravelportBaseService):
             # Tickets before the commit: the exchange covers every traveller on the reservation, so all of
             # these are replaced, and anything listed afterwards that is not here is a new ticket.
             # A failed read here is a known failure (nothing committed yet): never guess the "before" list.
-            before = [t["TicketNumber"] for t in self._list_tickets(params.pnr, strict=True) if not t["inactive"]]
+            before = [t["TicketNumber"] for t in self._list_tickets(params.pnr) if not t["inactive"]]
             self._add_cash_payment(wb_id, headers, new_offers[:1], quote["amount"], quote["currency"])
             commit = self.request(
                 "POST", TravelportEndpoints.WORKBENCH_COMMIT.format(id=wb_id),
@@ -918,7 +916,7 @@ class TravelportFlightService(TravelportBaseService):
         # Committed: the new tickets exist. If they can't be read back the outcome is UNKNOWN — posting
         # the money against no ticket would charge lines with no ticket_id, so the resolver job finishes it.
         try:
-            new_tickets = [t for t in self._list_tickets(params.pnr, strict=True)
+            new_tickets = [t for t in self._list_tickets(params.pnr)
                            if t["TicketNumber"] not in before and not t["inactive"]]
         except Exception as exc:
             raise SupplierError(

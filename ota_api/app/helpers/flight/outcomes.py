@@ -24,8 +24,9 @@ resolver job (`POST /flights/jobs/resolve-unknown`, run by the back office sched
             these rows on Flight → Pending outcomes: "Check again now" (check_one) or "Mark resolved"
             (mark_resolved, with a note; the hold then lapses at its time limit).
 
-Travelport: its document (ticket) list can lag behind a commit, so "original ticket still live, no new
-ticket" never releases the hold on its own. Release needs the reservation's itinerary to be read and
+Travelport: its document (ticket) list can lag behind a commit. An issue without a new ticket is released
+only when the attempt is SETTLE_MINUTES old. For a reissue "original ticket still live, no new ticket" never
+releases the hold on its own. Release needs the reservation's itinerary to be read and
 still show the old flights (none of the new ones) AND the attempt to be at least SETTLE_MINUTES old;
 new flights on the reservation without new tickets mean the tickets aren't listed yet → ask again.
 
@@ -155,6 +156,9 @@ def _resolve_issue(row: Dict[str, Any], p: Dict[str, Any], svc: Any) -> Dict[str
     before = set(p.get("tickets_before") or [])
     new = [t for t in live if t not in before]
     if not new:
+        if getattr(svc, "TICKET_LIST_LAGS", False) is True and _age_minutes(row) < SETTLE_MINUTES:
+            raise RuntimeError("No new ticket is listed, but the ticket list may lag behind the issue; "
+                               f"releasing the money only after {SETTLE_MINUTES} minutes.")
         money.release_issue_holds(booking_id, ctx)
         return {"status": RELEASED, "reason": "The supplier lists no tickets issued by this request.", "live": live}
 
