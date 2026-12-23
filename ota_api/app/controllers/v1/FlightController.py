@@ -293,6 +293,20 @@ def resolve_unknown_outcomes(http_request: Request, limit: int = Query(25, ge=1,
     return {"status": "success", **outcomes.resolve_pending(limit)}
 
 
+@router.post("/jobs/time-limits", summary="Read the airline time limits",
+             description=(
+                 "Background job (back office scheduler, `flight:job time-limits`): reads unticketed PNRs from the "
+                 "supplier and saves the airline's time limit. Only system jobs and engine staff may run it."
+             ))
+@handle_errors
+def refresh_time_limits(http_request: Request, limit: int = Query(10, ge=1, le=50)):
+    from app.helpers.flight import time_limits
+    from app.helpers.flight.access import can_run_jobs
+    if not can_run_jobs(get_caller(http_request)):
+        raise PermissionError("Only a system job or engine staff can run flight jobs")
+    return {"status": "success", **time_limits.refresh(limit)}
+
+
 def _outcome_desk(http_request: Request):
     """
     Pending-outcome follow-up (back office Flight → Pending outcomes): the back office system account (the

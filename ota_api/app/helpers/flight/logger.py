@@ -25,9 +25,11 @@ from app.models.otadb.AtRefundItem import AtRefundItem
 from app.models.otadb.AtBookingStatusHistory import AtBookingStatusHistory
 from app.models.otadb.AtAuditEvent import AtAuditEvent
 from app.helpers.common import get_ota_db_session, write_log
+from app.helpers.finance.store import LOCAL_TZ, local_now
 from app.utils.currency import convert_to_bdt, normalize_rate, DEFAULT_CURRENCY
 from app.helpers.pricing.service import CHARGED_GROSS, booking_record, charged_net
 from app.utils.flight import departures, exchange_segments
+from app.utils.flight.deadlines import find_deadlines, in_local_time
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -1374,24 +1376,10 @@ def _find_pcc(res: Any) -> Optional[str]:
     return None
 
 def _find_ttl(res: Any) -> Optional[datetime.datetime]:
-    """Recursively search for ticketing time limit."""
-    if not res:
-        return None
-    if isinstance(res, dict):
-        for key in ["ticketingTimeLimit", "TicketingTimeLimit", "timeLimit", "TimeLimit", "TKT_TimeLimit", "PaymentTimeLimit", "paymentTimeLimit", "ExpiryDate", "expiryDate", "PaymentTimeLimitAir"]:
-            val = res.get(key)
-            if val and isinstance(val, str):
-                return _parse_dt(val)
-        for v in res.values():
-            found = _find_ttl(v)
-            if found:
-                return found
-    elif isinstance(res, list):
-        for item in res:
-            found = _find_ttl(item)
-            if found:
-                return found
-    return None
+    """The airline's time limit in the booking response, in local time like the back office reads it."""
+    now = local_now()
+    limits = [in_local_time(d, LOCAL_TZ.utcoffset(now)) for d in find_deadlines(res)]
+    return min((limit for limit in limits if limit > now), default=None)
 
 
 def _extract_ticketing_errors(app_results: Dict) -> List[str]:

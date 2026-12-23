@@ -392,6 +392,17 @@ def release_holds(booking_id: int, event: str, note: Optional[str], ctx: Context
     return in_transaction(store, run, ctx)
 
 
+def keep_holds_until(booking_id: int, time_limit: datetime.datetime, store: Optional[Store] = None) -> int:
+    """The airline gave more time: the booking's hold must not end before it. Never makes a hold shorter."""
+    def run(s: Store) -> int:
+        entries = [e for e in _open_hold_entries(s, booking_id=booking_id, event="booking")
+                   if e["expires_at"] and s.now().isoformat(sep=" ") <= str(e["expires_at"]) < time_limit.isoformat(sep=" ")]
+        for e in entries:
+            extend_hold(s, int(e["wallet_hold_id"]), time_limit)
+        return len(entries)
+    return in_transaction(store, run)
+
+
 def expire_holds(store: Optional[Store] = None) -> int:
     """Releases holds whose time limit passed (scheduled job). Returns how many."""
     def run(s: Store) -> int:

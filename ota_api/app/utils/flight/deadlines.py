@@ -8,12 +8,13 @@ Finds the ticketing deadline of a PNR in a supplier response, for any supplier:
      "SSR ADTK … TKT BY 12NOV 2359 OTHERWISE WILL BE XXLD", "TKTL 12NOV/1800", "TTL 14NOV25 1200" …
 
 Airline times are local to the airline's office and seldom carry a time zone, so a text deadline is
-reported as written (naive local time) with `time_reference` saying so.
+reported as written (naive local time) with `time_reference` saying so. Some do say it is UTC
+("TTL FOR AUTO CANX FIXED FOR 24DEC26 AT 0154 GMT"); `in_local_time` turns those into local time.
 """
 
 import datetime
 import re
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 _STRUCTURED_KEYS = (
     "TicketingDeadline", "ticketingDeadline", "ticketingTimeLimit", "TicketingTimeLimit", "TKT_TimeLimit",
@@ -25,8 +26,10 @@ _MONTHS = {m: i for i, m in enumerate(("JAN", "FEB", "MAR", "APR", "MAY", "JUN",
 _DEADLINE_WORDS = re.compile(r"\b(ADTK|TKTL|TKT\s*TL|TTL|TKT|TICKET(?:ING|ED)?|ISSUE[D]?|XXLD|XLD|AUTO\s*CXL|CANCEL+ED|OTHERWISE|PLS\s+TKT)\b")
 _DATE = re.compile(
     r"(?<![A-Z0-9])(?P<day>\d{1,2})\s?(?P<mon>JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)(?P<year>\d{2}(?:\d{2})?)?"
-    r"(?:\s*[/ ]\s*|\s+AT\s+|\s*)(?P<time>(?:[01]\d|2[0-3]):?[0-5]\d)?(?![0-9])"
+    r"(?:(?:\s*[/ ]\s*|\s+AT\s+|\s*)(?P<time>(?:[01]\d|2[0-3]):?[0-5]\d))?(?![0-9])"
 )
+
+_UTC_AFTER = re.compile(r"\s*(?:GMT|UTC|Z)\b")
 
 
 def _parse_iso(value: str) -> Optional[datetime.datetime]:
@@ -68,13 +71,14 @@ def _text_date(match: "re.Match", today: datetime.date) -> Optional[datetime.dat
         return None
 
 
-def deadlines_from_text(text: str, today: Optional[datetime.date] = None) -> List[datetime.datetime]:
-    """Deadline datetimes stated in one airline message (empty when it is not a deadline message)."""
+def deadlines_from_text(text: str, today: Optional[datetime.date] = None) -> List[Tuple[datetime.datetime, bool]]:
+    """(deadline, is it UTC) for each one stated in an airline message (empty when it is not a deadline message)."""
     upper = " ".join(str(text or "").upper().split())
     if not upper or not _DEADLINE_WORDS.search(upper):
         return []
     today = today or datetime.date.today()
-    return [d for d in (_text_date(m, today) for m in _DATE.finditer(upper)) if d]
+    found = [(_text_date(m, today), bool(m.group("time") and _UTC_AFTER.match(upper, m.end()))) for m in _DATE.finditer(upper)]
+    return [(deadline, is_utc) for deadline, is_utc in found if deadline]
 
 
 def find_deadlines(response: Any, today: Optional[datetime.date] = None) -> List[Dict[str, Any]]:
@@ -92,12 +96,17 @@ def find_deadlines(response: Any, today: Optional[datetime.date] = None) -> List
                 found.append({"deadline": dt, "source": "supplier_field", "field": key,
                               "time_reference": "UTC" if value.endswith("Z") or "+" in value[10:] else "as returned by the supplier"})
         elif key in _TEXT_KEYS and isinstance(value, str):
-            for dt in deadlines_from_text(value, today):
+            for dt, is_utc in deadlines_from_text(value, today):
                 if ("text", dt, value) not in seen:
                     seen.add(("text", dt, value))
                     found.append({"deadline": dt, "source": "airline_message", "text": value.strip()[:200],
-                                  "time_reference": "airline local time"})
+                                  "time_reference": "UTC" if is_utc else "airline local time"})
     return sorted(found, key=lambda d: d["deadline"])
+
+
+def in_local_time(found: Dict[str, Any], utc_offset: datetime.timedelta) -> datetime.datetime:
+    """One result of find_deadlines as local time."""
+    return found["deadline"] + utc_offset if found.get("time_reference") == "UTC" else found["deadline"]
 
 
 def parse_duration_minutes(value: Any) -> Optional[int]:

@@ -26,7 +26,7 @@ from app.models.flight_schemas import (
     TicketingDeadlineRequest, CancelItineraryRequest,
 )
 from app.utils.flight import format_cancel_response
-from app.utils.flight.deadlines import find_deadlines, parse_duration_minutes
+from app.utils.flight.deadlines import find_deadlines, in_local_time, parse_duration_minutes
 from app.utils.flight.pnr_changes import check_passengers, check_segments, check_split
 
 
@@ -168,10 +168,7 @@ def _utc_offset(svc: Any) -> datetime.timedelta:
 def _deadline_info(svc: Any, view: Dict[str, Any], booked: Optional[datetime.datetime]) -> Dict[str, Any]:
     offset = _utc_offset(svc)
     now = datetime.datetime.utcnow() + offset
-    sources = []
-    for d in find_deadlines(view["raw"]):
-        local = d["deadline"] + offset if d.get("time_reference") == "UTC" else d["deadline"]
-        sources.append({**d, "deadline": local})
+    sources = [{**d, "deadline": in_local_time(d, offset)} for d in find_deadlines(view["raw"])]
     sources.sort(key=lambda d: d["deadline"])
     airline = sources[0]["deadline"] if sources else None
 

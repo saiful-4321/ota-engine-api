@@ -50,6 +50,19 @@ class TicketMoneyTest(FinanceTestCase):
         return booking_id
 
     # ── Hold and issue ───────────────────────────────────────────────────
+    def test_a_hold_lasts_until_the_time_limit_but_never_gets_shorter(self):
+        key = booking.reserve(self.agency_id, NET, "BDT", 1, None, self.ctx)
+        booking_id = self.booking(self.agency_id)
+        hours = lambda n: self.now + datetime.timedelta(hours=n)
+        booking.attach(key, booking_id, "PNR", hours(8))
+        ends = lambda: str(self.query("SELECT expires_at FROM fin_wallet_holds")[0]["expires_at"])[:19]
+
+        self.assertEqual(booking.keep_holds_until(booking_id, hours(5)), 0)
+        self.assertEqual(ends(), str(hours(8))[:19])
+        self.assertEqual(booking.keep_holds_until(booking_id, hours(30)), 1)
+        self.assertEqual(ends(), str(hours(30))[:19])
+        self.assertWallet(self.agency_id, DEPOSIT, on_hold=NET)
+
     def test_a_booking_only_holds_money(self):
         key = booking.reserve(self.agency_id, NET, "BDT", 1, None, self.ctx)
 
