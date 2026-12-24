@@ -120,6 +120,14 @@ class SabreTest(SupplierTestCase):
             self.server.answers[self.TICKET] = (200, answer)
             self.assertEqual(self.issue(), answer)
 
+    def test_an_answer_that_contradicts_itself_is_unknown(self):
+        """"Failed" with a ticket number may be a partial issue; "Complete" without one doesn't say which tickets exist."""
+        for status, summary in (("Incomplete", [{"DocumentNumber": "1571234567890"}]), ("Complete", [])):
+            with self.subTest(status):
+                self.server.answers[self.TICKET] = (200, {"AirTicketRS": {
+                    "ApplicationResults": {"status": status}, "Summary": summary}})
+                self.assertUnknown(self.issue)
+
     def test_a_request_that_was_never_sent_is_a_refusal(self):
         self.nobody_listens()
         self.assertRefusal(self.issue)
@@ -256,6 +264,28 @@ class IssueFlowTest(unittest.TestCase):
                 operations.issue_ticket(request, None, SimpleNamespace(user_id="1"))
         money = mocks["money"]
         return money.mark_issue_unknown.called, mocks["outcomes"].record_unknown.called, money.release_issue_holds.called
+
+    def test_a_partly_issued_booking_is_watched(self):
+        """One of two passengers got a ticket: the agent is told, the rest is held and recorded for the resolver."""
+        svc = mock.Mock(config=None, supplier_code="TP")
+        svc.quote_issue.return_value = {"amount": 80000, "currency": "BDT"}
+        request = mock.Mock(pnr="ABC123", validating_carrier=None, pay_later=False)
+        with mock.patch.multiple(operations, _booking=mock.Mock(return_value={"supplier_id": 1}),
+                                 resolve_request_service=mock.Mock(return_value=svc),
+                                 _live_tickets=mock.Mock(return_value=[]), _guard_issue_price=mock.Mock(),
+                                 refuse_closed_issue=mock.Mock(), _payer=mock.Mock(return_value=(1, 1)),
+                                 _issue_charge=mock.Mock(return_value=(80000, "BDT")),
+                                 _public_quote=mock.Mock(return_value={}), log_ticket=mock.Mock(return_value=True),
+                                 format_ticketing_response=mock.Mock(return_value={"status": "success"}),
+                                 money=mock.DEFAULT, money_hooks=mock.DEFAULT, outcomes=mock.DEFAULT) as mocks, \
+                mock.patch.object(operations.Context, "from_caller"):
+            mocks["money"].passengers_without_ticket.return_value = 1
+            mocks["money_hooks"].safely.side_effect = lambda label, job, *args: job(*args)
+            body = operations.issue_ticket(request, None, SimpleNamespace(user_id="1"))
+        self.assertEqual(body["passengers_without_ticket"], 1)
+        self.assertIn("Do not issue again", body["warning"])
+        self.assertTrue(mocks["money"].hold_missing_tickets.called)
+        self.assertTrue(mocks["outcomes"].record_unknown.called)
 
     def test_an_unknown_issue_is_held_and_recorded(self):
         self.assertEqual(self.issue(SupplierError("HTTP 502", outcome_unknown=True)), (True, True, False))

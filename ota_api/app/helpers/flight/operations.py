@@ -531,6 +531,16 @@ def _guard_issue_price(svc: Any, request: TicketingRequest, snapshot: Optional[D
         assert_charge_confirmed(quote["amount"], quote["currency"], None, quote_extra=public_quote)
 
 
+def _passengers_without_ticket(booking_id: int) -> int:
+    """0 when it can't be counted: the tickets are issued, so the answer to the agent must not fail on this."""
+    try:
+        return money.passengers_without_ticket(booking_id)
+    except Exception as exc:
+        write_log(f"[Ticket] Could not count the tickets of booking {booking_id}: {exc}",
+                  source="flight.operations.issue_ticket", type="critical")
+        return 0
+
+
 @one_at_a_time
 def issue_ticket(request: TicketingRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
     user_id = caller.user_id
@@ -583,19 +593,23 @@ def issue_ticket(request: TicketingRequest, query_supplier: Optional[str], calle
 
     # 4. Issue (the ticket claims the commission the booking recorded)
     quote["commission_rates"] = ticket_commission_rates((snapshot or {}).get("pricing"))
+
+    def let_resolver_check(reason: Any) -> None:
+        """Keep the holds and record the case: the resolver job asks the supplier what was really issued."""
+        money_hooks.safely("Keep issue holds", money.mark_issue_unknown, booking_id)
+        outcomes.record_unknown(
+            "issue", pnr=request.pnr, booking_id=booking_id, agency_id=agency_id,
+            supplier_code=svc.supplier_code, supplier_id=(snapshot or {}).get("supplier_id"), error=reason,
+            payload={"amount": str(charge_amount), "currency": charge_currency, "ctx": ctx.to_dict(),
+                     "request": request.dict(), "tickets_before": already,
+                     "pay_later": {k: str(v) if v is not None else None for k, v in pay_later.items()}
+                     if pay_later else None})
+
     try:
         response = svc.issue_ticket(request, quote)
     except Exception as exc:
         if money_hooks.is_unknown_outcome(exc):
-            # Tickets may exist: keep every hold until the PNR is checked (the resolver job asks the supplier)
-            money_hooks.safely("Keep issue holds", money.mark_issue_unknown, booking_id)
-            outcomes.record_unknown(
-                "issue", pnr=request.pnr, booking_id=booking_id, agency_id=agency_id,
-                supplier_code=svc.supplier_code, supplier_id=(snapshot or {}).get("supplier_id"), error=exc,
-                payload={"amount": str(charge_amount), "currency": charge_currency, "ctx": ctx.to_dict(),
-                         "request": request.dict(), "tickets_before": already,
-                         "pay_later": {k: str(v) if v is not None else None for k, v in pay_later.items()}
-                         if pay_later else None})
+            let_resolver_check(exc)
             write_log(f"[Ticket] Issue outcome UNKNOWN for PNR {request.pnr}; wallet holds kept: {exc}",
                       source="flight.operations.issue_ticket", type="error")
         else:
@@ -613,6 +627,15 @@ def issue_ticket(request: TicketingRequest, query_supplier: Optional[str], calle
     if formatted.get("status") == "success":
         formatted["wallet"] = money_hooks.issued(booking_id, agency_id, charge_amount, charge_currency, ctx,
                                                  pay_later=pay_later)
+        missing = _passengers_without_ticket(booking_id)
+        if missing:
+            # Only the issued tickets were charged: the rest of the price stays on hold for the others
+            money_hooks.safely("Hold the price of the missing tickets", money.hold_missing_tickets, booking_id, agency_id,
+                               charge_amount, charge_currency, ctx, pay_later["upfront"] if pay_later else None)
+            let_resolver_check(f"{missing} passenger(s) have no ticket recorded after the issue.")
+            formatted["passengers_without_ticket"] = missing
+            formatted["warning"] = (f"{missing} passenger(s) on this booking have no ticket yet. Do not issue again: we "
+                                    f"are checking with the airline, and their part of the price stays on hold.")
     else:
         money_hooks.safely("Release issue hold", money.release_issue_holds, booking_id, ctx)
 

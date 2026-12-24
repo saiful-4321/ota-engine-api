@@ -686,6 +686,11 @@ class TravelportFlightService(TravelportBaseService):
         return [t["TicketNumber"] for t in self._tickets_if_any(pnr) if not t["inactive"]]
 
     @no_ticket_yet()
+    def ticket_holders(self, pnr: str) -> Dict[str, str]:
+        """Ticket number → passenger name, for the tickets on the reservation."""
+        return {t["TicketNumber"]: t["PassengerName"] for t in self._tickets_if_any(pnr)}
+
+    @no_ticket_yet()
     def ticket_status(self, pnr: str) -> dict:
         """
         Every document Travelport lists on the reservation, live or not. The document list carries no

@@ -229,6 +229,29 @@ def _pax_count(store: Store, booking_id: int) -> int:
                                    b=booking_id) or 0))
 
 
+def passengers_without_ticket(booking_id: int, store: Optional[Store] = None) -> int:
+    """How many passengers of the booking have no live ticket in our records."""
+    def run(s: Store) -> int:
+        return int(s.scalar(
+            "SELECT COUNT(*) FROM at_booking_passengers p WHERE p.booking_id = :b AND NOT EXISTS ("
+            "  SELECT 1 FROM at_flight_tickets t WHERE t.booking_id = p.booking_id AND t.passenger_id = p.id "
+            "     AND t.ticket_number IS NOT NULL AND t.status IN ('ISSUED', 'REISSUE_PENDING'))", b=booking_id) or 0)
+    return in_transaction(store, run)
+
+
+def _shares(store: Store, booking_id: int, tickets: List[Dict[str, Any]]) -> Tuple[List[Any], List[int]]:
+    """
+    The booking's price is for all its passengers. Returns one weight per passenger, and which of those shares the
+    given tickets pay, so a booking with only some tickets issued is charged for those alone.
+    """
+    passengers = [int(r["id"]) for r in store.rows(
+        "SELECT id FROM at_booking_passengers WHERE booking_id = :b ORDER BY id", b=booking_id)]
+    holders = [int(t["passenger_id"] or 0) for t in tickets]
+    if len(tickets) >= len(passengers) or len(set(holders)) < len(holders) or not set(holders) <= set(passengers):
+        return [t["total_amount"] for t in tickets], list(range(len(tickets)))
+    return [None] * len(passengers), [passengers.index(holder) for holder in holders]
+
+
 def _tickets_by_number(store: Store, booking_id: int, numbers: Sequence[str]) -> List[Dict[str, Any]]:
     if not numbers:
         return []
@@ -499,6 +522,21 @@ def prepare_issue(booking_id: int, acting_agency_id: int, fare_amount: Any, fare
     return in_transaction(store, run, ctx)
 
 
+def hold_missing_tickets(booking_id: int, acting_agency_id: int, fare_amount: Any, fare_currency: str, ctx: Context,
+                         upfront: Any = None, store: Optional[Store] = None) -> None:
+    """Some passengers got no ticket: hold their part of the price until the case is settled."""
+    def run(s: Store) -> None:
+        b, pax = _booking(s, booking_id), _pax_count(s, booking_id)
+        missing = passengers_without_ticket(booking_id, store=s)
+        held: Dict[int, Any] = defaultdict(lambda: ZERO)
+        for e in _open_hold_entries(s, booking_id=booking_id):
+            held[int(e["wallet_id"])] += D(e["amount"])
+        for t in quote(s, acting_agency_id, fare_amount, fare_currency, pax, already_issued=True):
+            pays_now = min(D(upfront), t.amount) if upfront is not None and t.tier == TIER_PLATFORM else t.amount
+            _hold_up_to(s, b, t, q4(pays_now * missing / pax), held, "ticket_issue", "Hold for missing tickets", ctx)
+    in_transaction(store, run, ctx)
+
+
 def release_issue_holds(booking_id: int, ctx: Context, store: Optional[Store] = None) -> None:
     """The supplier refused to issue: give back the extra hold placed for the issue (the booking hold stays)."""
     def run(s: Store) -> None:
@@ -550,34 +588,41 @@ def settle_issue(booking_id: int, acting_agency_id: int, fare_amount: Any, fare_
         if existing:
             return {"status": "already_charged", "entry_no": existing.entry_no, "invoice": existing.doc_no}
 
-        tiers = quote(s, acting_agency_id, fare_amount, fare_currency, len(tickets), already_issued=True)
+        weights, mine = _shares(s, booking_id, tickets)
+        tiers = quote(s, acting_agency_id, fare_amount, fare_currency, len(weights), already_issued=True)
         for e in _open_hold_entries(s, booking_id=booking_id):
             _release_entry(s, e, "ticket_issue", "Released into ticket payment", ctx)
 
         supplier_id = _supplier_id(s, b)
         account = suppliers.for_booking(s, b)
-        weights = [t["total_amount"] for t in tickets]
-        earnings = _earnings_per_ticket(_booking_earnings(s, booking_id), weights)
+
+        def share(amount: Any) -> List[Any]:
+            parts = split(amount, weights)
+            return [parts[i] for i in mine]
+
+        all_earnings = _earnings_per_ticket(_booking_earnings(s, booking_id), weights)
+        earnings = [all_earnings[i] for i in mine]
         result: Dict[str, Any] = {"status": "charged", "tiers": [],
                                   "supplier_account": account.name if account else None}
         platform = next(t for t in tiers if t.tier == TIER_PLATFORM)
         platform_agency = platform.agency_id
-        issue_fee = fees.compute(s, fees.ISSUE, platform_agency, platform.amount, tickets=len(tickets))
+        issue_fee = fees.compute(s, fees.ISSUE, platform_agency, sum(share(platform.amount), ZERO), tickets=len(tickets))
 
         for t in tiers:
             _assert_base_currency(t)
             if t.tier == TIER_SUB and t.amount <= 0:
                 continue   # a sub agent its main agency gives the ticket free to owes nothing: no entry
             later = pay_later if (pay_later and t.tier == TIER_PLATFORM) else None
-            pays_now = min(q4(later["upfront"]), t.amount) if later else t.amount
-            receivable = q4(t.amount - pays_now)
+            parts, fare_parts = share(t.amount), share(t.fare_amount)
+            due = sum(parts, ZERO)
+            now_parts = share(min(q4(later["upfront"]), t.amount)) if later else parts
+            later_parts = [part - now_part for part, now_part in zip(parts, now_parts)]
+            pays_now, receivable = sum(now_parts, ZERO), sum(later_parts, ZERO)
             tx_id = None
             if pays_now > 0:
                 tx_id = move(s, t.wallet.id, -pays_now, TX_PAYMENT, f"Ticket issued — {b['pnr_code']}", t.agency_name,
                              ref_type=BOOKING_MODEL, ref_id=booking_id,
                              meta={"booking_id": booking_id, "tier": t.tier, "pay_later": bool(later)}, allow_overdraft=True)
-            parts, fare_parts = split(t.amount, weights), split(t.fare_amount, weights)
-            now_parts, later_parts = split(pays_now, weights), split(receivable, weights)
             lines: List[Line] = []
             for tk, part, fare_part, now_part, later_part, earned in zip(tickets, parts, fare_parts, now_parts,
                                                                           later_parts, earnings):
@@ -593,7 +638,7 @@ def settle_issue(booking_id: int, acting_agency_id: int, fare_amount: Any, fare_
                     lines.extend(_platform_credits(account, supplier_id, t.agency_id, part, earned, ticket))
                 else:
                     lines.append(Line(SUB_AGENT_SALES, credit=part, agency_id=platform_agency, component="fare", **ticket))
-            invoice_total = t.amount + (issue_fee.amount if t.tier == TIER_PLATFORM else ZERO)
+            invoice_total = due + (issue_fee.amount if t.tier == TIER_PLATFORM else ZERO)
             entry = Entry(
                 event_type="ticket_issue", idempotency_key=key if t.tier == TIER_PLATFORM else f"{key}:sub",
                 lines=lines, booking_id=booking_id, description=f"Ticket issued — {b['pnr_code']}",
@@ -609,17 +654,17 @@ def settle_issue(booking_id: int, acting_agency_id: int, fare_amount: Any, fare_
             )
             posted = journal.post(s, entry)
             _record(s, booking_id=booking_id, agency_id=t.agency_id, wallet_id=t.wallet.id, tier=t.tier, action=CAPTURE,
-                    amount=pays_now, fare_amount=t.fare_amount, fare_currency=t.fare_currency, rate_value=t.rate,
+                    amount=pays_now, fare_amount=sum(fare_parts, ZERO), fare_currency=t.fare_currency, rate_value=t.rate,
                     transaction_id=tx_id, journal_entry_id=posted.entry_id, event="ticket_issue", ctx=ctx,
                     note=f"pay later: {receivable} receivable" if later else None)
-            tier_result = {"tier": t.tier, "agency_id": t.agency_id, "amount": str(t.amount),
+            tier_result = {"tier": t.tier, "agency_id": t.agency_id, "amount": str(due),
                            "entry_no": posted.entry_no, "invoice": posted.doc_no}
             if t.tier == TIER_PLATFORM:
                 fee_entry = _post_fee(s, event=fees.ISSUE, b=b, agency_id=t.agency_id, wallet_id=t.wallet.id, fee=issue_fee,
                                       ticket_ids=[tk["id"] for tk in tickets], key=f"{key}:fee", ctx=ctx)
                 tier_result["fee"] = str(issue_fee.amount) if fee_entry else "0"
                 if later:
-                    _open_pay_later(s, b, t.agency_id, later, t.amount, pays_now, receivable)
+                    _open_pay_later(s, b, t.agency_id, later, due, pays_now, receivable)
                     tier_result.update({"pay_later": later["mode"], "upfront": str(pays_now), "outstanding": str(receivable),
                                         "deadline_at": str(later["deadline_at"])})
             result["tiers"].append(tier_result)
@@ -629,12 +674,16 @@ def settle_issue(booking_id: int, acting_agency_id: int, fare_amount: Any, fare_
 
 def _open_pay_later(s: Store, b: Dict[str, Any], agency_id: int, later: Dict[str, Any], price, upfront, outstanding) -> None:
     now = s.now()
+    found = s.row("SELECT id, status, price, upfront, outstanding FROM fin_pay_later WHERE booking_id = :b", b=b["id"])
+    if found and found["status"] in ("open", "escalated"):
+        # The other passengers' tickets came later: one deadline, the amounts add up
+        price, upfront = D(price) + D(found["price"]), D(upfront) + D(found["upfront"])
+        outstanding = D(outstanding) + D(found["outstanding"])
     values = {"agency_id": agency_id, "mode": later["mode"], "price": s4(price), "upfront": s4(upfront),
               "outstanding": s4(outstanding), "deadline_at": later["deadline_at"], "departure_at": later.get("departure_at"),
               "status": "open" if outstanding > 0 else "paid", "last_error": None, "updated_at": now}
-    found = s.scalar("SELECT id FROM fin_pay_later WHERE booking_id = :b", b=b["id"])
     if found:
-        s.update("fin_pay_later", int(found), values)
+        s.update("fin_pay_later", int(found["id"]), values)
     else:
         s.insert("fin_pay_later", {**values, "booking_id": b["id"], "extensions": 0, "created_at": now})
 

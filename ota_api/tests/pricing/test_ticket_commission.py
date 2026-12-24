@@ -47,7 +47,8 @@ class SabreTicketTest(unittest.TestCase):
         self.sabre = SabreFlightService.__new__(SabreFlightService)
         self.sabre.config = SimpleNamespace(settings={}, country_code="BD")
         self.sabre.pcc, self.sabre.lniata = "TEST", None
-        self.sabre._post = mock.Mock(return_value={"AirTicketRS": {"ApplicationResults": {"status": "Complete"}}})
+        self.sabre._post = mock.Mock(return_value={"AirTicketRS": {
+            "ApplicationResults": {"status": "Complete"}, "Summary": [{"DocumentNumber": "1571234567890"}]}})
 
     def claims(self):
         """[(percent, [record numbers])] of the ticketing request sent to Sabre."""

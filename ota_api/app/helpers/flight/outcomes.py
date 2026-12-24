@@ -16,6 +16,8 @@ resolver job (`POST /flights/jobs/resolve-unknown`, run by the back office sched
             reissue record (PQR) is read from the PNR and kept on the quote (hold_placed, no longer
             flagged unknown), ticket marked REISSUE_PENDING, hold extended, the quote unlocked so
             "Retry reissue" tickets that PQR only (never a second exchange)
+  manual    issue only: some passengers got a ticket and others didn't. The issued ones are recorded and charged,
+            the price of the others stays on hold until staff ticket them or void the issued ones
   unknown   the supplier couldn't be read → stays unknown, retried next run; after MAX_ATTEMPTS it
             becomes `manual` and is logged as critical
   manual    a person must decide (no PQR on the PNR, the stored quote is gone, or the supplier never
@@ -165,6 +167,15 @@ def _service(row: Dict[str, Any]) -> Any:
 
 # ── Issue ────────────────────────────────────────────────────────────────────
 
+def _holders(svc: Any, pnr: str) -> Dict[str, str]:
+    """Ticket number → passenger name. Without names the tickets are matched in passenger order."""
+    try:
+        return svc.ticket_holders(pnr)
+    except Exception as exc:
+        write_log(f"Could not read who holds the tickets of PNR {pnr}: {exc}", source=_SOURCE, type="warning")
+        return {}
+
+
 def _resolve_issue(row: Dict[str, Any], p: Dict[str, Any], svc: Any) -> Dict[str, Any]:
     from app.helpers.finance import booking as money
     from app.helpers.finance import hooks as money_hooks
@@ -183,12 +194,23 @@ def _resolve_issue(row: Dict[str, Any], p: Dict[str, Any], svc: Any) -> Dict[str
         money.release_issue_holds(booking_id, ctx)
         return {"status": RELEASED, "reason": "The supplier lists no tickets issued by this request.", "live": live}
 
+    # A repeated check is safe: tickets already recorded or charged are skipped
     request = TicketingRequest(**(p.get("request") or {"pnr": pnr}))
-    recorded = log_ticket(request=request, response={"status": "Success", "pnr": pnr,
-                                                     "TicketDetails": [{"TicketNumber": t} for t in new]},
+    holders = _holders(svc, pnr)
+    recorded = log_ticket(request=request, response={"status": "Success", "pnr": pnr, "TicketDetails": [
+                              {"TicketNumber": t, "PassengerName": holders.get(t) or ""} for t in new]},
                           supplier_code=row.get("supplier_code"), user_id=ctx.actor_id)
+    if not recorded:
+        raise RuntimeError(f"Tickets {', '.join(new)} are issued but could not be saved in our records.")
     wallet = money_hooks.issued(booking_id, int(row["agency_id"]), p["amount"], p["currency"], ctx,
                                 pay_later=p.get("pay_later"))
+    missing = money.passengers_without_ticket(booking_id)
+    if missing:
+        reason = (f"{missing} passenger(s) have no ticket; {', '.join(new)} issued and charged. Issue the rest at the "
+                  f"ticketing desk and check again, or void the issued ticket(s).")
+        if _too_early(row, svc):
+            raise RuntimeError(reason)      # the others may still be on their way
+        return {"status": MANUAL, "reason": reason, "tickets": new}
     return {"status": TICKETED, "tickets": new, "record_saved": recorded, "wallet": wallet}
 
 

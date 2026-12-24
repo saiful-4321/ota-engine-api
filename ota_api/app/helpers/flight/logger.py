@@ -991,9 +991,19 @@ def log_ticket(
         parsed_tickets = _parse_ticket_numbers(response)
 
         # ── 4. Fetch passengers & segments ───────────────────────────────
-        passengers = db.query(AtBookingPassenger).filter(
+        # Tickets saved before stay as they are: a second call only adds the ones that were missing
+        saved = db.query(AtFlightTicket).filter(
+            AtFlightTicket.booking_id == booking.id, AtFlightTicket.status == 'ISSUED',
+            AtFlightTicket.ticket_number.isnot(None),
+        ).all()
+        saved_numbers = {t.ticket_number for t in saved}
+        ticketed_passengers = {t.passenger_id for t in saved}
+        parsed_tickets = [t for t in parsed_tickets if t["ticket_number"] not in saved_numbers]
+        passengers = [p for p in db.query(AtBookingPassenger).filter(
             AtBookingPassenger.booking_id == booking.id
-        ).order_by(AtBookingPassenger.id).all()
+        ).order_by(AtBookingPassenger.id).all() if p.id not in ticketed_passengers]
+        if saved and not (parsed_tickets and passengers):
+            return True
 
         segments = db.query(AtBookingSegment).filter(
             AtBookingSegment.booking_id == booking.id
@@ -1002,17 +1012,8 @@ def log_ticket(
         # ── 5. Match tickets to passengers ───────────────────────────────
         ticket_pax_mapping = _match_tickets_to_passengers(parsed_tickets, passengers)
 
-        # ── 6. Upsert tickets & create coupons ───────────────────────────
-        for index, passenger in enumerate(passengers):
-            ticket_number = None
-            for t_num, pax in ticket_pax_mapping.items():
-                if pax.id == passenger.id:
-                    ticket_number = t_num
-                    break
-
-            if not ticket_number and index < len(parsed_tickets):
-                ticket_number = parsed_tickets[index]["ticket_number"]
-
+        # ── 6. Upsert tickets & create coupons (a passenger without a ticket gets no row) ──
+        for ticket_number, passenger in ticket_pax_mapping.items():
             existing_ticket = db.query(AtFlightTicket).filter(
                 AtFlightTicket.booking_id == booking.id,
                 AtFlightTicket.passenger_id == passenger.id
@@ -1450,34 +1451,18 @@ def _match_tickets_to_passengers(
                 clean = clean[:-len(title)]
         return clean
 
-    used_pax_ids = set()
+    def is_holder(passenger, name):
+        return normalize_name(passenger.last_name) in name and normalize_name(passenger.first_name) in name
+
+    waiting = list(passengers)
     mapping = {}
-
-    for t in parsed_tickets:
-        t_num = t["ticket_number"]
-        pax_name_str = t["passenger_name"]
-        matched_pax = None
-
-        if pax_name_str:
-            pax_name_norm = normalize_name(pax_name_str)
-            for p in passengers:
-                if p.id in used_pax_ids:
-                    continue
-                p_first_norm = normalize_name(p.first_name)
-                p_last_norm = normalize_name(p.last_name)
-                if p_last_norm in pax_name_norm and p_first_norm in pax_name_norm:
-                    matched_pax = p
-                    break
-
-        if not matched_pax:
-            for p in passengers:
-                if p.id not in used_pax_ids:
-                    matched_pax = p
-                    break
-
-        if matched_pax:
-            used_pax_ids.add(matched_pax.id)
-            mapping[t_num] = matched_pax
+    # Named tickets first, so a ticket without a name can't take their passenger
+    for t in sorted(parsed_tickets, key=lambda ticket: not ticket["passenger_name"]):
+        name = normalize_name(t["passenger_name"])
+        holder = next((p for p in waiting if name and is_holder(p, name)), waiting[0] if waiting else None)
+        if holder:
+            waiting.remove(holder)
+            mapping[t["ticket_number"]] = holder
 
     return mapping
 

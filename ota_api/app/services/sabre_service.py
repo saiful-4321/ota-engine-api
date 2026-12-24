@@ -15,6 +15,7 @@ from app.utils.flight.errors import (
 from app.helpers.common import write_log
 from app.utils.flight.pnr_changes import match_ssrs
 from app.utils.flight import exchange_residual, exchange_segments
+from app.utils.flight.sabre import format_ticketing_response
 import datetime
 from app.services.sabre_endpoints import SabreEndpoints
 from typing import Optional, Dict, Any
@@ -1051,7 +1052,13 @@ class SabreFlightService(SabreBaseService):
             printer=ticketing_params.printer_id,
         )
         print(f"[Issue] Ticketing PNR {ticketing_params.pnr} with PQ records by commission percent {records_by_rate}", flush=True)
-        return self._post_air_ticket(payload, "Ticketing")
+        res = self._post_air_ticket(payload, "Ticketing")
+        complete = res["AirTicketRS"]["ApplicationResults"].get("status") == "Complete"
+        has_tickets = bool(format_ticketing_response(res)["ticketing"]["ticket_numbers"])
+        if complete != has_tickets:
+            # "Failed" with ticket numbers, or "Complete" without any: only the PNR can tell what was issued
+            raise self._no_clear_answer("Ticketing", f"complete: {complete}, ticket numbers: {has_tickets}")
+        return res
 
     def _air_ticket_payload(self, pnr: str, records_by_rate: Dict[float, list], fop_type: Optional[str] = None,
                             country: Optional[str] = None, printer: Optional[str] = None) -> dict:
@@ -1092,6 +1099,15 @@ class SabreFlightService(SabreBaseService):
         booking = self.get_pnr_details(PNRDetailsRequest(pnr=pnr))
         return [str(t["number"]) for t in _as_list(booking.get("flightTickets"))
                 if isinstance(t, dict) and t.get("number") and _is_issued_ticket(t)]
+
+    @no_ticket_yet()
+    def ticket_holders(self, pnr: str) -> Dict[str, str]:
+        """Ticket number → passenger name, for the tickets on the PNR."""
+        booking = self.get_pnr_details(PNRDetailsRequest(pnr=pnr))
+        names = {t.get("travelerIndex"): f"{t.get('surname') or ''} {t.get('givenName') or ''}".strip()
+                 for t in _as_list(booking.get("travelers")) if isinstance(t, dict)}
+        return {str(t["number"]): names.get(t.get("travelerIndex")) or "" for t in _as_list(booking.get("flightTickets"))
+                if isinstance(t, dict) and t.get("number")}
 
     @no_ticket_yet()
     def ticket_status(self, pnr: str) -> dict:
