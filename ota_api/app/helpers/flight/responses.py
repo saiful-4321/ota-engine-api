@@ -23,7 +23,8 @@ from app.helpers.common import write_log
 from app.helpers.finance.wallets import WalletError
 from app.helpers.flight import user_errors
 from app.utils.flight.errors import (
-    ExchangeInProgressError, OperationNotSupportedError, PolicyBlockedError, PriceChangedError, SupplierError,
+    BookingBusyError, ExchangeInProgressError, OperationNotSupportedError, PolicyBlockedError, PriceChangedError,
+    SupplierError,
 )
 from app.utils.flight import format_error_response
 
@@ -48,6 +49,10 @@ def error_response(exc: Exception, operation: str = None) -> JSONResponse:
         body.update({"error_code": "EXCHANGE_IN_PROGRESS",
                      "user_message": "This exchange is already being processed. Wait for it to finish and check "
                                      "the booking before trying again."})
+        return JSONResponse(status_code=409, content=body)
+    if isinstance(exc, BookingBusyError):
+        body = format_error_response(exc)
+        body.update({"error_code": "BOOKING_BUSY", "user_message": str(exc)})
         return JSONResponse(status_code=409, content=body)
     if isinstance(exc, PolicyBlockedError):
         body = format_error_response(exc)

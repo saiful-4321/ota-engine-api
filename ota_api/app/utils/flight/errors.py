@@ -6,6 +6,7 @@ Typed exceptions for the flight stack. The controller maps each type to an HTTP 
   ValueError                  → 400  (bad input from the caller)
   PriceChangedError           → 409  (fare moved since the customer confirmed it)
   ExchangeInProgressError     → 409  (the same exchange quote is being confirmed by another request)
+  BookingBusyError            → 409  (another request works on the PNR, or its last ticket request is being checked)
   PolicyBlockedError          → 403  (closed for sale by a sales policy)
   OperationNotSupportedError  → 501  (provider integration does not support the operation)
   SupplierError               → 502  (provider rejected / failed the call)
@@ -84,6 +85,10 @@ class PriceChangedError(Exception):
     def __init__(self, message: str, quote: Optional[Dict[str, Any]] = None):
         super().__init__(message)
         self.quote = quote or {}
+
+
+class BookingBusyError(Exception):
+    """Another request is working on this booking, or its last ticket request has no clear answer yet."""
 
 
 class ExchangeInProgressError(Exception):

@@ -30,6 +30,7 @@ from app.helpers.finance.journal import Context
 from app.helpers.finance.store import local_now
 from app.helpers.finance.wallets import WalletError
 from app.helpers.flight import outcomes
+from app.helpers.flight.booking_lock import one_at_a_time, refuse_while_checking
 from app.helpers.flight.access import Caller, authorize, authorize_job, may_read_outside_pnr, require_agency
 from app.helpers.flight.logger import (
     extract_price_info, get_booking_snapshot, log_booking, log_refund, log_reissue, log_ticket, log_ticket_status_change,
@@ -467,8 +468,10 @@ def _verify_reissue(svc: Any, pnr: str, old: List[str], new: List[str]) -> Dict[
         return {"verified": False, "problems": [], "reason": f"The tickets could not be read back: {exc}"[:300]}
 
 
+@one_at_a_time
 def cancel_pnr(request: CancelItineraryRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
     snapshot = _booking(request.pnr, caller)
+    refuse_while_checking(snapshot)
     svc = resolve_request_service(request, query_supplier, snapshot, post_booking=True)
     # Checked live with the supplier, so a PNR missing from our records (or tickets issued outside
     # this system) can never be cancelled with live tickets on it.
@@ -528,9 +531,11 @@ def _guard_issue_price(svc: Any, request: TicketingRequest, snapshot: Optional[D
         assert_charge_confirmed(quote["amount"], quote["currency"], None, quote_extra=public_quote)
 
 
+@one_at_a_time
 def issue_ticket(request: TicketingRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
     user_id = caller.user_id
     snapshot = _booking(request.pnr, caller, "issue")
+    refuse_while_checking(snapshot)
     svc = resolve_request_service(request, query_supplier, snapshot, post_booking=True,
                                   for_sale=True)   # issuing is a new sale: owner must be shoppable (PM-R3-2)
 
@@ -616,6 +621,7 @@ def issue_ticket(request: TicketingRequest, query_supplier: Optional[str], calle
     return formatted
 
 
+@one_at_a_time
 def void_ticket(request: VoidTicketRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
     user_id = caller.user_id
     snapshot = _booking(request.pnr, caller, "void")
@@ -824,6 +830,7 @@ def quote_exchange(request: ExchangeQuoteRequest, query_supplier: Optional[str],
     return body
 
 
+@one_at_a_time
 def exchange_ticket(request: ExchangeTicketRequest, caller: Caller) -> Dict[str, Any]:
     """
     One confirm per quote: a second request with the same quote_id while the first runs gets 409
@@ -877,6 +884,7 @@ def _exchange_ticket_locked(request: ExchangeTicketRequest, caller: Caller,
         raise ExchangeInProgressError(
             f"The last attempt with quote {request.quote_id} has an unknown result. It is being checked with the "
             f"airline; check the booking before retrying.")
+    refuse_while_checking(snapshot)
     original = assert_reissuable(snapshot, request.original_ticket_number, allow_pending=bool(saved.get("pqr_number")))
     # Our booking: its owner (post-booking). A PNR we have no record of gets shopping rules (no owner rights).
     svc = (resolve_booking_supplier(saved["supplier_code"], snapshot.get("supplier_id")) if snapshot
@@ -1036,6 +1044,7 @@ def quote_refund(request: RefundQuoteRequest, query_supplier: Optional[str], cal
     return body
 
 
+@one_at_a_time
 def refund_ticket(request: RefundTicketRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
     user_id = caller.user_id
     snapshot = _booking(request.pnr, caller, "refund")

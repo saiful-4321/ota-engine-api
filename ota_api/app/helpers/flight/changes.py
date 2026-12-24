@@ -17,7 +17,9 @@ from app.helpers.finance import booking as money
 from app.helpers.finance import hooks as money_hooks
 from app.helpers.finance.journal import Context
 from app.helpers.flight import booking_records as records
+from app.helpers.flight import outcomes
 from app.helpers.flight.access import Caller, can_run_jobs
+from app.helpers.flight.booking_lock import one_at_a_time, refuse_while_checking
 from app.helpers.flight.operations import _booking
 from app.helpers.flight.registry import resolve_request_service, resolve_booking_supplier
 from app.helpers.common import write_log
@@ -30,8 +32,10 @@ from app.utils.flight.deadlines import find_deadlines, in_local_time, parse_dura
 from app.utils.flight.pnr_changes import check_passengers, check_segments, check_split
 
 
-def _load(request: Any, query_supplier: Optional[str], caller: Caller):
+def _load(request: Any, query_supplier: Optional[str], caller: Caller, changes_trip: bool = False):
     snapshot = _booking(request.pnr, caller)
+    if changes_trip:
+        refuse_while_checking(snapshot)
     svc = resolve_request_service(request, query_supplier, snapshot, post_booking=True)
     return svc, svc.pnr_view(request.pnr)
 
@@ -42,8 +46,9 @@ def _base(view: Dict[str, Any], svc: Any, message: str) -> Dict[str, Any]:
 
 # ── Passengers ───────────────────────────────────────────────────────────────
 
+@one_at_a_time
 def update_passengers(request: PassengerUpdateRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
-    svc, view = _load(request, query_supplier, caller)
+    svc, view = _load(request, query_supplier, caller, changes_trip=True)
     check_passengers(view, [c.passenger for c in request.passengers])
     renamed = [c.passenger for c in request.passengers if c.name]
     if renamed and view["issued_tickets"]:
@@ -102,8 +107,9 @@ def remove_ssrs(request: SSRRequest, query_supplier: Optional[str], caller: Call
 
 # ── Segments ─────────────────────────────────────────────────────────────────
 
+@one_at_a_time
 def cancel_segments(request: SegmentCancelRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
-    svc, view = _load(request, query_supplier, caller)
+    svc, view = _load(request, query_supplier, caller, changes_trip=True)
     check_segments(view, request.segments)
     if len(request.segments) == len(view["segments"]):
         raise ValueError("Every segment was listed — cancel the whole booking with /pnr/cancel instead")
@@ -133,8 +139,9 @@ def _public_segment(s: Dict[str, Any]) -> Dict[str, Any]:
 
 # ── Split ────────────────────────────────────────────────────────────────────
 
+@one_at_a_time
 def split_pnr(request: SplitPNRRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
-    svc, view = _load(request, query_supplier, caller)
+    svc, view = _load(request, query_supplier, caller, changes_trip=True)
     check_split(view, request.passengers)
     result = svc.split_pnr(request.pnr, request.passengers, view)
     new_pnr = result["new_pnr"]
@@ -234,6 +241,9 @@ def expire_holds(request: HoldExpireRequest, caller: Caller) -> Dict[str, Any]:
             skipped.append({"pnr": pnr, "reason": "no PNR / supplier on the booking record"})
             continue
         try:
+            if outcomes.is_open(c["booking_id"]):
+                skipped.append({"pnr": pnr, "reason": "the last ticket request is still being checked"})
+                continue
             # Safety job: always runs (ignores post_booking_status, PM-R3-4); owner by code, else id
             svc = resolve_booking_supplier(c["supplier_code"], c.get("supplier_id"), system_job=True)
             view = svc.pnr_view(pnr)
