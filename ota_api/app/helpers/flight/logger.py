@@ -1612,6 +1612,13 @@ def to_bdt(amount: Any, currency: Optional[str]) -> Decimal:
         db.close()
 
 
+def cancel_flights(db: Any, booking_id: int) -> None:
+    """The seats are gone: every flight still on the booking shows as cancelled (reissued ones stay EXCHANGED)."""
+    for segment in db.query(AtBookingSegment).filter(AtBookingSegment.booking_id == booking_id).all():
+        if str(segment.segment_status or "").upper() != "EXCHANGED":
+            segment.segment_status = "CANCELLED"     # not status XX: that hides the flight on invoices
+
+
 def log_ticket_status_change(
     pnr: str,
     ticket_numbers: List[str],
@@ -1644,6 +1651,9 @@ def log_ticket_status_change(
                 ticket.voided_at = now
             elif new_status == "EXCHANGED":
                 ticket.exchanged_at = now
+
+        if action == "CANCEL":
+            cancel_flights(db, booking.id)
 
         old_status = booking.status
         if booking_status and booking_status != old_status:

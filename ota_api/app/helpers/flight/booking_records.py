@@ -12,7 +12,7 @@ from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
 from app.helpers.common import get_ota_db_session, write_log
-from app.helpers.flight.logger import _find_booking
+from app.helpers.flight.logger import _find_booking, cancel_flights
 from app.models.otadb.AtAuditEvent import AtAuditEvent
 from app.models.otadb.AtBooking import AtBooking
 from app.models.otadb.AtBookingJourney import AtBookingJourney
@@ -251,6 +251,7 @@ def record_hold_expired(pnr: str, deadline: Optional[datetime.datetime], reason:
     def apply(db, booking):
         old = booking.status
         booking.status = booking.booking_status = "EXPIRED"
+        cancel_flights(db, booking.id)
         db.add(AtBookingStatusHistory(booking_id=booking.id, old_status=old, new_status="EXPIRED", remarks=reason))
         _audit(db, booking.id, "HOLD_EXPIRED", {"pnr": pnr, "deadline": deadline.isoformat() if deadline else None, "reason": reason},
                None, old=old, new="EXPIRED")
