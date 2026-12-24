@@ -107,8 +107,11 @@ def fee_preview(event: str, booking_id: Optional[int], agency_id: Optional[int],
 
 
 def is_unknown_outcome(exc: Exception) -> bool:
-    """A supplier timeout: the action may or may not have happened, so money must stay held."""
+    """No clear answer from the supplier: the action may or may not have happened, so money must stay held."""
     import requests
+    marked = getattr(exc, "outcome_unknown", None)
+    if marked is not None:
+        return marked
     if isinstance(exc, (requests.exceptions.Timeout, requests.exceptions.ConnectionError)):
         return True
     message = str(exc).upper()

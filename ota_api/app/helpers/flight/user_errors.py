@@ -86,7 +86,7 @@ def outcome_of(exc: Exception) -> str:
     """
     What state the booking is in after the error:
       partial  the itinerary changed but the ticket wasn't reissued — retry the same reissue (same quote)
-      unknown  the supplier didn't answer — the action may or may not have happened; check before retrying
+      unknown  the supplier gave no clear answer — the action may or may not have happened; check before retrying
       failed   nothing happened
     """
     from app.helpers.finance.hooks import is_unknown_outcome   # lazy: hooks imports the finance stack
@@ -104,11 +104,14 @@ _OUTCOME_MESSAGES = {
                 "The itinerary was changed, but the new ticket was not issued yet. The ticket is not reissued — "
                 "retry the same reissue (do not request a new quote), or send the error details to your admin."),
     "unknown": ("OUTCOME_UNKNOWN",
-                "The airline system did not answer in time, so the result is unknown — {action} may or may not have "
-                "happened. Check the booking before retrying; the wallet hold is kept until it is confirmed."),
+                "The airline system gave no clear answer, so {action} may or may not have gone through. {next_step}"),
 }
-_UNKNOWN_ACTION = {"issue": "the ticket", "exchange": "the reissue", "void": "the void", "refund": "the refund",
+_UNKNOWN_ACTION = {"issue": "the ticket issue", "exchange": "the reissue", "void": "the void", "refund": "the refund",
                    "cancel": "the cancellation", "book": "the booking"}
+# Only issue and reissue are asked again by the resolver job (outcomes.py)
+_CHECKED_BY_US = ("We are checking the result with the airline: do not try again until it is confirmed. "
+                  "The wallet hold is kept until then.")
+_CHECK_YOURSELF = "Check the booking before trying again."
 
 
 def describe(exc: Exception, operation: Optional[str] = None, internal: bool = False) -> Dict[str, Any]:
@@ -125,7 +128,8 @@ def describe(exc: Exception, operation: Optional[str] = None, internal: bool = F
     outcome = outcome_of(exc)
     if outcome in _OUTCOME_MESSAGES:
         error_code, template = _OUTCOME_MESSAGES[outcome]
-        user_message = template.format(action=_UNKNOWN_ACTION.get(operation or "", "the request"))
+        user_message = template.format(action=_UNKNOWN_ACTION.get(operation or "", "the request"),
+                                       next_step=_CHECKED_BY_US if operation in ("issue", "exchange") else _CHECK_YOURSELF)
     elif known:
         error_code, template = known
         user_message = template.format(state=state).strip()

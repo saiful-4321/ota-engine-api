@@ -46,6 +46,10 @@ class UnknownIssueTest(FinanceTestCase):
         self.assertEqual(self.resolve([], minutes_ago=31)["status"], outcomes.RELEASED)
         self.assertWallet(self.agency_id, 200000)
 
-    def test_sabre_is_believed_at_once(self):
-        self.assertEqual(self.resolve([], minutes_ago=1, lags=False)["status"], outcomes.RELEASED)
+    def test_sabre_gets_ten_minutes_to_finish_the_ticket(self):
+        with self.assertRaises(RuntimeError):
+            self.resolve([], minutes_ago=9, lags=False)
+        self.assertWallet(self.agency_id, 200000, on_hold=NET)
+
+        self.assertEqual(self.resolve([], minutes_ago=11, lags=False)["status"], outcomes.RELEASED)
         self.assertWallet(self.agency_id, 200000)

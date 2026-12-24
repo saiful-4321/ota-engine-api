@@ -12,11 +12,42 @@ Typed exceptions for the flight stack. The controller maps each type to an HTTP 
   anything else               → 500  (bug in our code)
 """
 
+from contextlib import contextmanager
 from typing import Any, Dict, List, Optional
+
+import requests
+from urllib3.exceptions import NewConnectionError
 
 
 class SupplierError(Exception):
-    """The supplier (Sabre / Travelport / ...) rejected or failed the request."""
+    """
+    The supplier (Sabre / Travelport / ...) rejected or failed the request.
+
+    `outcome_unknown` is read by finance.hooks.is_unknown_outcome: True when the action may have happened,
+    False when it certainly did not, None when nobody said (the message decides).
+    """
+
+    def __init__(self, message: str = "", outcome_unknown: Optional[bool] = None):
+        super().__init__(message)
+        self.outcome_unknown = outcome_unknown
+
+
+@contextmanager
+def no_ticket_yet():
+    """For steps before the call that makes the ticket (login, price, payment): a failure here is never unknown."""
+    try:
+        yield
+    except Exception as exc:
+        exc.outcome_unknown = False
+        raise
+
+
+def may_have_arrived(exc: requests.exceptions.RequestException) -> bool:
+    """False only when no connection was opened, so the supplier never got the request."""
+    if isinstance(exc, requests.exceptions.ConnectTimeout):
+        return False
+    cause = exc.args[0] if exc.args else None
+    return not isinstance(getattr(cause, "reason", None), NewConnectionError)
 
 
 class OperationNotSupportedError(Exception):
@@ -29,8 +60,8 @@ class PartialExchangeError(SupplierError):
     not issued. `pqr_number` lets the confirm step retry only the reissue — never the exchange.
     """
 
-    def __init__(self, message: str, pqr_number: Any = None):
-        super().__init__(message)
+    def __init__(self, message: str, pqr_number: Any = None, outcome_unknown: Optional[bool] = None):
+        super().__init__(message, outcome_unknown)
         self.pqr_number = pqr_number
 
 

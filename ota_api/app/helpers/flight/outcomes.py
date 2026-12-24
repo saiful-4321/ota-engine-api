@@ -24,10 +24,10 @@ resolver job (`POST /flights/jobs/resolve-unknown`, run by the back office sched
             these rows on Flight → Pending outcomes: "Check again now" (check_one) or "Mark resolved"
             (mark_resolved, with a note; the hold then lapses at its time limit).
 
-Travelport: its document (ticket) list can lag behind a commit. An issue without a new ticket is released
-only when the attempt is SETTLE_MINUTES old. For a reissue "original ticket still live, no new ticket" never
+"No new ticket" is believed only when the attempt is old enough: SETTLE_MINUTES for Travelport, whose document
+(ticket) list can lag behind a commit, SABRE_SETTLE_MINUTES for Sabre. For a reissue "original ticket still live, no new ticket" never
 releases the hold on its own. Release needs the reservation's itinerary to be read and
-still show the old flights (none of the new ones) AND the attempt to be at least SETTLE_MINUTES old;
+still show the old flights (none of the new ones) AND the attempt to be old enough;
 new flights on the reservation without new tickets mean the tickets aren't listed yet → ask again.
 
 The row is the audit trail of what was decided and why (resolution + last_error).
@@ -44,6 +44,7 @@ from app.helpers.finance.store import finance_transaction, new_uuid
 TABLE = "at_flight_pending_outcomes"
 MAX_ATTEMPTS = 12          # every 10 minutes → about two hours of asking before a person must look
 SETTLE_MINUTES = 30        # Travelport: the document list must have had this long to show new tickets
+SABRE_SETTLE_MINUTES = 10  # Sabre lists tickets at once, but may still be working after a dropped connection
 KEEPALIVE_HOURS = 6        # manual rows: holds / quote lock re-extended (to +24 h) at most this often
 _SOURCE = "flight.outcomes"
 
@@ -122,6 +123,19 @@ def _age_minutes(row: Dict[str, Any]) -> float:
     return (now - created).total_seconds() / 60
 
 
+def _lags(svc: Any) -> bool:
+    return getattr(svc, "TICKET_LIST_LAGS", False) is True
+
+
+def _settle_minutes(svc: Any) -> int:
+    return SETTLE_MINUTES if _lags(svc) else SABRE_SETTLE_MINUTES
+
+
+def _too_early(row: Dict[str, Any], svc: Any) -> bool:
+    """"No new ticket" means nothing yet: the supplier may still be issuing it."""
+    return _age_minutes(row) < _settle_minutes(svc)
+
+
 def _int_or_none(value: Any) -> Optional[int]:
     try:
         number = int(str(value).strip())
@@ -163,9 +177,9 @@ def _resolve_issue(row: Dict[str, Any], p: Dict[str, Any], svc: Any) -> Dict[str
     before = set(p.get("tickets_before") or [])
     new = [t for t in live if t not in before]
     if not new:
-        if getattr(svc, "TICKET_LIST_LAGS", False) is True and _age_minutes(row) < SETTLE_MINUTES:
-            raise RuntimeError("No new ticket is listed, but the ticket list may lag behind the issue; "
-                               f"releasing the money only after {SETTLE_MINUTES} minutes.")
+        if _too_early(row, svc):
+            raise RuntimeError("No new ticket is listed yet, but the supplier may still be issuing it; "
+                               f"releasing the money only after {_settle_minutes(svc)} minutes.")
         money.release_issue_holds(booking_id, ctx)
         return {"status": RELEASED, "reason": "The supplier lists no tickets issued by this request.", "live": live}
 
@@ -220,24 +234,25 @@ def _resolve_reissue(row: Dict[str, Any], p: Dict[str, Any], svc: Any) -> Dict[s
 
     if original in live:
         applied = getattr(svc, "flights_on_pnr", lambda *_: None)(pnr, p.get("new_flight_segments") or [])
-        lags = getattr(svc, "TICKET_LIST_LAGS", False) is True
+        lags = _lags(svc)
         if applied is False:
-            if lags and (new or _age_minutes(row) < SETTLE_MINUTES):
-                # Travelport: no new ticket listed may only mean the document list hasn't caught up yet
-                raise RuntimeError("The reservation still shows the old flights, but the ticket list may lag behind a "
-                                   f"commit; releasing only after {SETTLE_MINUTES} minutes with no new ticket.")
+            if _too_early(row, svc) or (lags and new):
+                raise RuntimeError("The reservation still shows the old flights, but the supplier may still be working; "
+                                   f"releasing only after {_settle_minutes(svc)} minutes with no new ticket.")
             money.release_extra_holds(booking_id, ctx)
             if quote_id:
                 price_guard.consume_quote(quote_id)
                 price_guard.unlock_quote(quote_id)
             return {"status": RELEASED, "reason": "The original ticket is still live and the itinerary is unchanged.",
                     "signal": "itinerary read: old flights only; original ticket open"
-                              + (f"; no new ticket after {SETTLE_MINUTES} min" if lags else "")}
+                              + f"; no new ticket after {_settle_minutes(svc)} min"}
         if applied is True:
             if lags:
                 # Travelport commits flights and tickets together: new flights mean the tickets exist
                 raise RuntimeError("The reservation shows the new flights but their tickets are not listed yet "
                                    "(Travelport's ticket list can lag) — checking again.")
+            if _too_early(row, svc):
+                raise RuntimeError("The new flights are on the PNR but the new ticket is not listed yet — checking again.")
             return _partial(row, p, svc, ctx, original)
     raise RuntimeError("The supplier's ticket list doesn't settle the outcome yet "
                        f"(original {'live' if original in live else 'not live'}, {len(new)} new ticket(s)).")

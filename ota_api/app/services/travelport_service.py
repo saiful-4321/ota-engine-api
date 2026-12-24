@@ -13,7 +13,7 @@ from app.models.flight_schemas import (
     RefundQuoteRequest, RefundTicketRequest, SeatMapRequest,
     BaggageAllowanceRequest, QueueRequest, FareRulesRequest
 )
-from app.utils.flight.errors import SupplierError, OperationNotSupportedError
+from app.utils.flight.errors import SupplierError, OperationNotSupportedError, no_ticket_yet
 from app.utils.flight.pnr_changes import MEAL_SSR_CODES, match_ssrs
 from app.utils.flight import exchange_residual, exchange_segments
 # The Sabre segment parser understands every segment shape the frontend sends back
@@ -592,6 +592,7 @@ class TravelportFlightService(TravelportBaseService):
         ctx = (quote or {}).get("context") or {}
         self._discard_workbench(ctx.get("workbench_id"), ctx.get("headers"))
 
+    @no_ticket_yet()
     def _add_cash_payment(self, wb_id: str, headers: Dict[str, str], offers: List[Dict[str, Any]],
                           amount: float, currency: str, existing: Optional[Dict[str, Any]] = None) -> None:
         """
@@ -676,6 +677,7 @@ class TravelportFlightService(TravelportBaseService):
                 return []
             raise
 
+    @no_ticket_yet()
     def issued_tickets(self, pnr: str) -> List[str]:
         """
         Numbers of the e-tickets Travelport lists on the reservation, minus documents it marks void /
@@ -683,6 +685,7 @@ class TravelportFlightService(TravelportBaseService):
         """
         return [t["TicketNumber"] for t in self._tickets_if_any(pnr) if not t["inactive"]]
 
+    @no_ticket_yet()
     def ticket_status(self, pnr: str) -> dict:
         """
         Every document Travelport lists on the reservation, live or not. The document list carries no
@@ -710,6 +713,7 @@ class TravelportFlightService(TravelportBaseService):
             },
         }
 
+    @no_ticket_yet()
     def quote_issue(self, pnr: str, passenger_types: list = None, validating_carrier: str = None) -> dict:
         """Opens a ticketing workbench and returns the stored fare. Keep the quote for issue_ticket()."""
         wb_id, headers, reservation = self._open_post_commit_workbench(pnr)
@@ -750,11 +754,11 @@ class TravelportFlightService(TravelportBaseService):
                 params={"Issuance": "Ticket"},
                 # @type is required — without it Travelport rejects the body (1586 INVALID INPUT FORMAT)
                 json={"@type": "ReservationQueryCommitReservation", "errorWhenOfferPriceChangesInd": True},
-                custom_headers=headers,
+                custom_headers=headers, unknown_unless_clear=True,
             )
         except Exception as exc:
             self._discard_workbench(wb_id, headers)
-            if "PLATING CARRIER" in str(exc).upper():
+            if "PLATING CARRIER" in str(exc).upper() and not getattr(exc, "outcome_unknown", None):
                 carrier = next((v for v in _find_all(ctx["offers"], "ValidatingAirline") if isinstance(v, str)), "?")
                 env = "production" if self.config.environment == "production" else "pre-production"
                 raise SupplierError(
@@ -798,10 +802,11 @@ class TravelportFlightService(TravelportBaseService):
                 }
             }
         }
-        return self.request("POST", TravelportEndpoints.VOID_BATCH, json=payload)
+        return self.request("POST", TravelportEndpoints.VOID_BATCH, json=payload, unknown_unless_clear=True)
 
     # ── Exchange (GDS) ───────────────────────────────────────────────────────
 
+    @no_ticket_yet()
     def quote_exchange(self, params: ExchangeQuoteRequest, passenger_types: Optional[list] = None,
                        keep_open: bool = False) -> dict:
         """
@@ -907,7 +912,7 @@ class TravelportFlightService(TravelportBaseService):
                 params={"payLaterInd": "false"},
                 # @type is required — without it Travelport rejects the body (1586 INVALID INPUT FORMAT)
                 json={"@type": "ReservationQueryCommitReservation", "errorWhenOfferPriceChangesInd": True},
-                custom_headers=headers,
+                custom_headers=headers, unknown_unless_clear=True,
             )
         except Exception:
             self._discard_workbench(wb_id, headers)
@@ -1045,6 +1050,7 @@ class TravelportFlightService(TravelportBaseService):
         res = self.request(
             "POST", TravelportEndpoints.DOCUMENT_REFUND_COMMIT,
             json={"@type": "ReceiptQueryDocumentRefundFromOfferList", "BuildFromOfferList": [selection]},
+            unknown_unless_clear=True,
         )
         status = str(res.get("ReceiptListResponse", {}).get("reservationStatus") or "").lower()
         if status in ("fail", "failed"):

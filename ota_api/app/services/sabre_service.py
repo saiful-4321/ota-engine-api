@@ -10,7 +10,7 @@ from app.models.flight_schemas import (
     SeatMapRequest, BaggageAllowanceRequest, QueueRequest, FareRulesRequest
 )
 from app.utils.flight.errors import (
-    SupplierError, PriceChangedError, PartialExchangeError, OperationNotSupportedError,
+    SupplierError, PriceChangedError, PartialExchangeError, OperationNotSupportedError, may_have_arrived, no_ticket_yet,
 )
 from app.helpers.common import write_log
 from app.utils.flight.pnr_changes import match_ssrs
@@ -519,6 +519,15 @@ def _open_items(ticket: dict) -> set:
     }
 
 
+def _has_result(rs: Any) -> bool:
+    """True when Sabre's answer says how the action ended: a status other than "Unknown", or its errors."""
+    results = rs.get("ApplicationResults") if isinstance(rs, dict) else None
+    if not isinstance(results, dict):
+        return False
+    status = results.get("status")
+    return status != "Unknown" if status else bool(results.get("Error"))
+
+
 def _sabre_ptc(ptc: Optional[str]) -> str:
     ptc = str(ptc or "ADT").upper()
     return "CNN" if ptc == "CHD" else ptc
@@ -532,38 +541,55 @@ class SabreFlightService(SabreBaseService):
     # ── HTTP ─────────────────────────────────────────────────────────────────
 
     def _post(self, endpoint: str, payload: dict, action: str, timeout: int = 45,
-              unknown_outcome_on_timeout: bool = False) -> dict:
+              unknown_unless_clear: bool = False) -> dict:
         """
         POSTs to Sabre with a timeout and one token refresh on 401.
-        `unknown_outcome_on_timeout` marks calls (PNR create, ticketing, refund) where a read
-        timeout means the supplier may have completed the action — the caller must check
-        the PNR before retrying instead of resubmitting blindly.
+        `unknown_unless_clear` marks calls that change something (PNR create, ticketing, refund): once
+        such a request may have arrived, only a JSON answer or an HTTP 4xx tells what happened. Anything
+        else (timeout, dropped connection, HTTP 5xx, no JSON) is an UNKNOWN outcome, never a refusal.
         """
         url = f"{self.base_url}{endpoint}"
         try:
-            response = self.session.post(url, headers=self.get_headers(), json=payload, timeout=timeout)
+            with no_ticket_yet():
+                headers = self.get_headers()
+            response = self.session.post(url, headers=headers, json=payload, timeout=timeout)
             if response.status_code == 401:
-                with self._lock:
-                    self._refresh_token()
-                response = self.session.post(url, headers=self.get_headers(), json=payload, timeout=timeout)
-        except requests.exceptions.ReadTimeout as e:
-            if unknown_outcome_on_timeout:
-                raise SupplierError(
-                    f"{action}: Sabre did not respond in {timeout}s — the outcome is UNKNOWN. "
-                    f"Retrieve the PNR to check before retrying. ({e})"
-                )
-            raise SupplierError(f"{action} failed: Sabre timed out after {timeout}s")
+                with no_ticket_yet():
+                    with self._lock:
+                        self._refresh_token()
+                    headers = self.get_headers()
+                response = self.session.post(url, headers=headers, json=payload, timeout=timeout)
         except requests.exceptions.RequestException as e:
-            raise SupplierError(f"{action} failed. {e}")
+            if unknown_unless_clear and may_have_arrived(e):
+                raise self._no_clear_answer(action, e) from e
+            if isinstance(e, requests.exceptions.ReadTimeout):
+                raise SupplierError(f"{action} failed: Sabre timed out after {timeout}s")
+            raise SupplierError(f"{action} failed. {e}", outcome_unknown=False if unknown_unless_clear else None)
 
         if response.status_code >= 400:
             write_log(f"Sabre {action} error: POST {url} | {response.status_code} | {response.text}",
                       source="sabre_service", type="error")
+            if unknown_unless_clear and response.status_code >= 500:
+                raise self._no_clear_answer(action, f"HTTP {response.status_code} | Details: {response.text}")
             raise SupplierError(f"{action} failed. HTTP {response.status_code} | Details: {response.text}")
         try:
             return response.json()
         except ValueError:
+            if unknown_unless_clear:
+                raise self._no_clear_answer(action, f"HTTP {response.status_code} without JSON")
             raise SupplierError(f"{action} failed: Sabre returned a non-JSON response")
+
+    @staticmethod
+    def _no_clear_answer(action: str, detail: Any) -> SupplierError:
+        return SupplierError(f"{action}: Sabre gave no clear answer — the outcome is UNKNOWN. "
+                             f"Retrieve the PNR to check before retrying. ({detail})", outcome_unknown=True)
+
+    def _post_air_ticket(self, payload: dict, action: str) -> dict:
+        """AirTicketRQ, for an issue or a reissue. An answer without a result status doesn't say what happened."""
+        res = self._post(SabreEndpoints.ISSUE_TICKET, payload, action, timeout=120, unknown_unless_clear=True)
+        if not isinstance(res, dict) or not _has_result(res.get("AirTicketRS")):
+            raise self._no_clear_answer(action, f"no result status | Details: {json.dumps(res)}")
+        return res
 
     def _invalidate_token(self) -> None:
         try:
@@ -903,7 +929,7 @@ class SabreFlightService(SabreBaseService):
 
         try:
             res_data = self._post(SabreEndpoints.CREATE_PNR + "?mode=create", payload, "PNR creation",
-                                  timeout=90, unknown_outcome_on_timeout=True)
+                                  timeout=90, unknown_unless_clear=True)
         except SupplierError:
             # Start the next attempt with a fresh Sabre session
             self._invalidate_token()
@@ -978,6 +1004,7 @@ class SabreFlightService(SabreBaseService):
 
     # ── Ticketing ────────────────────────────────────────────────────────────
 
+    @no_ticket_yet()
     def quote_issue(self, pnr: str, passenger_types: list = None, validating_carrier: str = None) -> dict:
         """
         Re-reads the stored price quote(s) on the PNR before ticketing — this is the fare the airline
@@ -1024,8 +1051,7 @@ class SabreFlightService(SabreBaseService):
             printer=ticketing_params.printer_id,
         )
         print(f"[Issue] Ticketing PNR {ticketing_params.pnr} with PQ records by commission percent {records_by_rate}", flush=True)
-        return self._post(SabreEndpoints.ISSUE_TICKET, payload, "Ticketing",
-                          timeout=120, unknown_outcome_on_timeout=True)
+        return self._post_air_ticket(payload, "Ticketing")
 
     def _air_ticket_payload(self, pnr: str, records_by_rate: Dict[float, list], fop_type: Optional[str] = None,
                             country: Optional[str] = None, printer: Optional[str] = None) -> dict:
@@ -1060,12 +1086,14 @@ class SabreFlightService(SabreBaseService):
     def get_pnr_details(self, details_params: PNRDetailsRequest) -> dict:
         return self._post(SabreEndpoints.GET_PNR_DETAILS, {"confirmationId": details_params.pnr}, "PNR retrieval")
 
+    @no_ticket_yet()
     def issued_tickets(self, pnr: str) -> list:
         """Numbers of the live (issued, not voided/refunded/exchanged) e-tickets on the PNR, read from Sabre."""
         booking = self.get_pnr_details(PNRDetailsRequest(pnr=pnr))
         return [str(t["number"]) for t in _as_list(booking.get("flightTickets"))
                 if isinstance(t, dict) and t.get("number") and _is_issued_ticket(t)]
 
+    @no_ticket_yet()
     def ticket_status(self, pnr: str) -> dict:
         """
         Every e-ticket on the PNR as Sabre shows it now: live or not, and each coupon with its flight and
@@ -1101,12 +1129,12 @@ class SabreFlightService(SabreBaseService):
             "cancelAll": cancel_params.cancel_segments if cancel_params.cancel_segments is not None else True
         }
         return self._post(SabreEndpoints.CANCEL_ITINERARY, payload, "Itinerary cancellation",
-                          unknown_outcome_on_timeout=True)
+                          unknown_unless_clear=True)
 
     def void_ticket(self, void_params: VoidTicketRequest) -> dict:
         payload = {"tickets": [void_params.ticket_number], "confirmationId": void_params.pnr}
         return self._post(SabreEndpoints.VOID_TICKET, payload, "Ticket voiding",
-                          unknown_outcome_on_timeout=True)
+                          unknown_unless_clear=True)
 
     # ── Exchange / Refund ────────────────────────────────────────────────────
 
@@ -1179,7 +1207,8 @@ class SabreFlightService(SabreBaseService):
         return {"segments": segments, "name_number": name_number, "seated": seated}
 
     def _exchange_booking(self, pnr: str, ticket_number: str, new_segments: list, ctx: dict,
-                          amount_specified: float, increase_tolerance: float, halt_on_decrease: bool) -> dict:
+                          amount_specified: float, increase_tolerance: float, halt_on_decrease: bool,
+                          commit: bool = False) -> dict:
         flight_segments = []
         for seg in new_segments:
             p = _parse_sabre_segment(seg)
@@ -1225,11 +1254,14 @@ class SabreFlightService(SabreBaseService):
         }}
         try:
             res = self._post(SabreEndpoints.EXCHANGE_BOOKING, payload, "Exchange pricing",
-                             timeout=120, unknown_outcome_on_timeout=True)
+                             timeout=120, unknown_unless_clear=commit)
         finally:
             # Exchange Booking runs in the token's Sabre session — start the next call clean
             self._invalidate_token()
-        return res.get("ExchangeBookingRS", res)
+        rs = res.get("ExchangeBookingRS", res) if isinstance(res, dict) else {}
+        if commit and not _has_result(rs):
+            raise self._no_clear_answer("Exchange commit", f"no result status | Details: {json.dumps(res)}")
+        return rs
 
     @staticmethod
     def _parse_exchange_result(rs: dict) -> dict:
@@ -1281,6 +1313,7 @@ class SabreFlightService(SabreBaseService):
             raise SupplierError(f"{action}: the new flight could not be confirmed by the airline. Nothing was changed. | Details: {text}")
         raise SupplierError(f"{action} failed. Nothing was changed. | Details: {text}")
 
+    @no_ticket_yet()
     def quote_exchange(self, params: ExchangeQuoteRequest, passenger_types: Optional[list] = None,
                        keep_open: bool = False) -> dict:
         """
@@ -1371,7 +1404,7 @@ class SabreFlightService(SabreBaseService):
             rs = self._exchange_booking(
                 params.pnr, params.original_ticket_number, ctx["new_flight_segments"], ctx,
                 amount_specified=float(params.confirmed_amount), increase_tolerance=float(ctx.get("tolerance", 1)),
-                halt_on_decrease=False,
+                halt_on_decrease=False, commit=True,
             )
             result = self._parse_exchange_result(rs)
             if not result["pqr_number"] or result["status"] != "Complete":
@@ -1386,13 +1419,13 @@ class SabreFlightService(SabreBaseService):
         # No commission: the books record none from the airline on a reissue
         payload = self._air_ticket_payload(params.pnr, {0: [{"Number": int(pqr), "Reissue": True}]})
         try:
-            res = self._post(SabreEndpoints.ISSUE_TICKET, payload, "Reissue",
-                             timeout=120, unknown_outcome_on_timeout=True)
-        except SupplierError as exc:
+            res = self._post_air_ticket(payload, "Reissue")
+        except Exception as exc:      # a failed login too: the retry needs the PQR
             raise PartialExchangeError(
                 f"The itinerary was changed and reissue record PQR {pqr} is stored, but the new ticket was not "
                 f"issued. Retry /ticket/exchange with the same quote_id to reissue only, or reissue PQR {pqr} in "
-                f"Sabre Red. Do NOT request a new quote. | Details: {exc}", pqr_number=pqr) from exc
+                f"Sabre Red. Do NOT request a new quote. | Details: {exc}", pqr_number=pqr,
+                outcome_unknown=getattr(exc, "outcome_unknown", None)) from exc
 
         rs = res.get("AirTicketRS", {})
         if (rs.get("ApplicationResults") or {}).get("status") != "Complete":
@@ -1466,7 +1499,7 @@ class SabreFlightService(SabreBaseService):
         if params.waiver_code:
             payload["refundQualifiers"] = {"waiverCode": params.waiver_code}
         return self._post(SabreEndpoints.REFUND_FLIGHT_TICKETS, payload, "Ticket refund",
-                          timeout=90, unknown_outcome_on_timeout=True)
+                          timeout=90, unknown_unless_clear=True)
 
     # ── Ancillaries ──────────────────────────────────────────────────────────
 
@@ -1561,7 +1594,7 @@ class SabreFlightService(SabreBaseService):
             **body,
             "PostProcessing": {"EndTransaction": {"Source": {"ReceivedFrom": f"{self.pcc} API"}}},
         }}
-        res = self._post(SabreEndpoints.UPDATE_PNR, payload, action, timeout=60, unknown_outcome_on_timeout=True)
+        res = self._post(SabreEndpoints.UPDATE_PNR, payload, action, timeout=60, unknown_unless_clear=True)
         rs = res.get("UpdatePassengerNameRecordRS", {})
         app = rs.get("ApplicationResults") or {}
         if app.get("status") != "Complete":
@@ -1575,7 +1608,7 @@ class SabreFlightService(SabreBaseService):
             raise SupplierError(f"{action}: Sabre returned no booking signature for {view['pnr']}; cannot modify it")
         payload = {"confirmationId": view["pnr"], "bookingSignature": view["signature"],
                    "retrieveBooking": False, "before": before, "after": after}
-        res = self._post(SabreEndpoints.MODIFY_BOOKING, payload, action, timeout=60, unknown_outcome_on_timeout=True)
+        res = self._post(SabreEndpoints.MODIFY_BOOKING, payload, action, timeout=60, unknown_unless_clear=True)
         errors = [e for e in _as_list(res.get("errors")) if isinstance(e, dict)
                   and str(e.get("type") or e.get("category") or "ERROR").upper() not in ("WARNING", "INFO", "INFORMATION")]
         if errors:
@@ -1676,7 +1709,7 @@ class SabreFlightService(SabreBaseService):
         refs = [s["ref"] for s in view["segments"] if s["number"] in segments]
         res = self._post(SabreEndpoints.CANCEL_ITINERARY,
                          {"confirmationId": pnr, "retrieveBooking": False, "flights": [{"itemId": r} for r in refs]},
-                         "Segment cancellation", unknown_outcome_on_timeout=True)
+                         "Segment cancellation", unknown_unless_clear=True)
         errors = [e for e in _as_list(res.get("errors")) if isinstance(e, dict)
                   and str(e.get("type") or e.get("category") or "ERROR").upper() not in ("WARNING", "INFO", "INFORMATION")]
         if errors:
