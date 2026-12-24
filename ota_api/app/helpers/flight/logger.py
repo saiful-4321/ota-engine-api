@@ -1558,8 +1558,10 @@ def get_booking_snapshot(pnr: str) -> Optional[Dict[str, Any]]:
             # Tickets we know are no longer live — filters stale supplier ticket lists (see operations._live_tickets)
             "inactive_tickets": [t.ticket_number for t in tickets
                                  if t.ticket_number and str(t.status or "").upper() not in live_statuses],
-            # Reissue eligibility (operations.assert_reissuable)
+            # Which tickets may be voided, refunded or reissued (ticket_rules, operations.assert_reissuable)
             "ticket_statuses": {t.ticket_number: str(t.status or "").upper() for t in tickets if t.ticket_number},
+            # Tickets that came from a reissue (ticket_rules.assert_voidable)
+            "reissued_tickets": [t.ticket_number for t in tickets if t.ticket_number and t.original_ticket_id],
             "unflown_segments": unflown if segments else None,
             "pay_later_unpaid": _pay_later_unpaid(db, booking.id),
             "pricing": _booking_pricing(db, booking.id),

@@ -49,6 +49,7 @@ except ImportError:          # pragma: no cover - depends on deployment order
     money_residuals = None
 from app.helpers.flight.passenger_rules import check_passengers
 from app.helpers.flight.registry import resolve_request_service, resolve_supplier, resolve_booking_supplier
+from app.helpers.flight.ticket_rules import assert_live_ticket, assert_voidable, recorded_number, ticket_digits
 from app.helpers.flight_policy.service import refuse_closed_exchange, refuse_closed_issue, refuse_closed_trip
 from app.helpers.pricing.service import (
     CHARGED_GROSS, CHARGED_NET, MODE_LIVE, MODE_OFF, agent_charge_bdt, charged_net, price_booking, price_quote,
@@ -93,9 +94,9 @@ def _live_tickets(svc: Any, pnr: str, snapshot: Optional[Dict[str, Any]]) -> Lis
     Issued tickets on the PNR: what the supplier reports now, plus what our records hold as issued
     (covers a supplier listing that came back empty), minus tickets we recorded as voided/refunded/exchanged.
     """
-    inactive = set((snapshot or {}).get("inactive_tickets") or [])
-    live = set(svc.issued_tickets(pnr)) | set((snapshot or {}).get("issued_tickets") or [])
-    return sorted(live - inactive)
+    inactive = (snapshot or {}).get("inactive_tickets") or []
+    live = [*svc.issued_tickets(pnr), *((snapshot or {}).get("issued_tickets") or [])]
+    return sorted({ticket_digits(t) for t in live} - {ticket_digits(t) for t in inactive})
 
 
 def _payer(snapshot: Optional[Dict[str, Any]], caller: Caller):
@@ -615,24 +616,10 @@ def issue_ticket(request: TicketingRequest, query_supplier: Optional[str], calle
     return formatted
 
 
-def assert_voidable(snapshot: Optional[Dict[str, Any]], ticket_number: str) -> None:
-    """
-    A refunded or voided ticket can't be voided again: the agency already has its money back.
-    A REISSUE_PENDING ticket can't be voided: the itinerary was already changed and a reissue record (and a
-    wallet hold) wait for "Retry reissue". Voiding it would leave a stored reissue with no ticket behind it.
-    """
-    status = str(((snapshot or {}).get("ticket_statuses") or {}).get(ticket_number) or "").upper()
-    if status in ("REFUNDED", "VOIDED"):
-        raise ValueError(f"Ticket {ticket_number} is already {status.lower()}, so it can't be voided.")
-    if status == "REISSUE_PENDING":
-        raise ValueError(f"Ticket {ticket_number} has a reissue in progress, so it can't be voided. Finish it with "
-                         f"\"Retry reissue\" (or have the pending reissue resolved) first.")
-
-
 def void_ticket(request: VoidTicketRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
     user_id = caller.user_id
     snapshot = _booking(request.pnr, caller, "void")
-    assert_voidable(snapshot, request.ticket_number)
+    number = assert_voidable(snapshot, request.ticket_number)
     svc = resolve_request_service(request, query_supplier, snapshot, post_booking=True,
                                   system_job=caller is BACKGROUND)   # pay-later auto-void always runs (PM-R3-4)
     response = svc.void_ticket(request)
@@ -644,7 +631,7 @@ def void_ticket(request: VoidTicketRequest, query_supplier: Optional[str], calle
     body: Dict[str, Any] = {"status": "success", "message": f"Ticket {request.ticket_number} voided",
                             "supplier_response": response, "itinerary_cancelled": False}
     try:
-        remaining: Optional[List[str]] = [t for t in _live_tickets(svc, request.pnr, snapshot) if t != request.ticket_number]
+        remaining: Optional[List[str]] = [t for t in _live_tickets(svc, request.pnr, snapshot) if t != ticket_digits(number)]
     except Exception as exc:
         # The void itself succeeded — only the follow-up check failed; never cancel without knowing
         remaining = None
@@ -652,14 +639,14 @@ def void_ticket(request: VoidTicketRequest, query_supplier: Optional[str], calle
                   source="flight.operations.void_ticket", type="warning")
 
     body["record_saved"] = log_ticket_status_change(
-        request.pnr, [request.ticket_number], "VOIDED", "VOID",
+        request.pnr, [number], "VOIDED", "VOID",
         user_id=user_id, booking_status="VOIDED" if remaining == [] else None,
     )
     body["remaining_tickets"] = remaining
 
     # Credit back exactly what this ticket was charged (the other tickets on the PNR stay charged)
     if snapshot and snapshot.get("booking_id"):
-        body["wallet"] = money_hooks.voided(int(snapshot["booking_id"]), [request.ticket_number],
+        body["wallet"] = money_hooks.voided(int(snapshot["booking_id"]), [number],
                                             remaining == [], Context.from_caller(caller))
 
     # A voided PNR still holds its seats: release them, or the airline charges a no-show (ADM)
@@ -686,32 +673,23 @@ def void_ticket(request: VoidTicketRequest, query_supplier: Optional[str], calle
 _CLOSED_BOOKING = {"CANCELLED", "VOIDED", "REFUNDED", "EXPIRED", "FAILED"}
 
 
-def assert_reissuable(snapshot: Optional[Dict[str, Any]], ticket_number: str, allow_pending: bool = False) -> None:
+def assert_reissuable(snapshot: Optional[Dict[str, Any]], ticket_number: str, allow_pending: bool = False) -> str:
     """
     Eligibility for an exchange, checked before the supplier is asked (quote and confirm):
-    the booking is live, the ticket is issued (REISSUE_PENDING only for the retry of the same quote),
+    the booking is live, the ticket is a live ticket of it (REISSUE_PENDING only for the retry of the same quote),
     something is left to fly, and a pay-later ticket is paid. Our records only — the supplier checks
-    its own coupons as well. Missing facts (older snapshot, PNR not in our records) don't block.
+    its own coupons as well. Returns the ticket's number as recorded.
     """
-    if not snapshot:
-        return
-    status = str(snapshot.get("status") or "").upper()
+    status = str((snapshot or {}).get("status") or "").upper()
     if status in _CLOSED_BOOKING:
         raise ValueError(f"The booking is {status.lower()}, so its tickets can't be reissued.")
-    statuses = snapshot.get("ticket_statuses") or {}
-    ticket_status = str(statuses.get(ticket_number) or "").upper()
-    if ticket_status:
-        allowed = {"ISSUED", "REISSUE_PENDING"} if allow_pending else {"ISSUED"}
-        if ticket_status not in allowed:
-            if ticket_status == "REISSUE_PENDING":
-                raise ValueError(f"Ticket {ticket_number} has a reissue in progress. Retry that reissue with the "
-                                 f"same quote instead of requesting a new one.")
-            raise ValueError(f"Ticket {ticket_number} is {ticket_status.lower()} — only an issued ticket can be reissued.")
+    number = assert_live_ticket(snapshot, ticket_number, "reissued", allow_pending)
     if snapshot.get("unflown_segments") == 0:
         raise ValueError("Every flight on this booking has already departed, so there is nothing left to reissue.")
     if snapshot.get("pay_later_unpaid"):
         raise ValueError("This ticket was issued on pay later and is not paid yet. Unpaid tickets can't be "
                          "reissued — collect the payment first.")
+    return number
 
 
 def _quoted_tickets(svc: Any, snapshot: Optional[Dict[str, Any]]) -> int:
@@ -886,8 +864,8 @@ def _exchange_ticket_locked(request: ExchangeTicketRequest, caller: Caller,
     try:
         saved = load_quote(request.quote_id, "exchange", request.pnr)
     except ValueError as exc:
-        if "expired" in str(exc).lower() and (snapshot or {}).get("ticket_statuses", {}).get(
-                request.original_ticket_number, "").upper() == "REISSUE_PENDING":
+        original = recorded_number(snapshot, request.original_ticket_number)
+        if "expired" in str(exc).lower() and original and snapshot["ticket_statuses"][original] == "REISSUE_PENDING":
             raise ValueError(
                 f"The stored reissue for ticket {request.original_ticket_number} has expired, so it can't be retried "
                 f"here. The itinerary was already changed: contact support to complete the reissue in the GDS — do "
@@ -899,7 +877,7 @@ def _exchange_ticket_locked(request: ExchangeTicketRequest, caller: Caller,
         raise ExchangeInProgressError(
             f"The last attempt with quote {request.quote_id} has an unknown result. It is being checked with the "
             f"airline; check the booking before retrying.")
-    assert_reissuable(snapshot, request.original_ticket_number, allow_pending=bool(saved.get("pqr_number")))
+    original = assert_reissuable(snapshot, request.original_ticket_number, allow_pending=bool(saved.get("pqr_number")))
     # Our booking: its owner (post-booking). A PNR we have no record of gets shopping rules (no owner rights).
     svc = (resolve_booking_supplier(saved["supplier_code"], snapshot.get("supplier_id")) if snapshot
            else resolve_supplier(saved["supplier_code"]))
@@ -961,7 +939,7 @@ def _exchange_ticket_locked(request: ExchangeTicketRequest, caller: Caller,
                      ttl_minutes=24 * 60)
         money_hooks.safely("Keep reissue hold", money.mark_issue_unknown, booking_id)
         log_ticket_status_change(
-            request.pnr, [request.original_ticket_number], "REISSUE_PENDING", "REISSUE_PENDING",
+            request.pnr, [original], "REISSUE_PENDING", "REISSUE_PENDING",
             details={"pqr_number": exc.pqr_number, "quote_id": request.quote_id, "amount": live["amount"],
                      "currency": live["currency"], "error": str(exc)[:500]}, user_id=user_id,
         )
@@ -980,10 +958,10 @@ def _exchange_ticket_locked(request: ExchangeTicketRequest, caller: Caller,
     consume_quote(request.quote_id)
 
     # The supplier says which tickets the exchange replaced (Travelport: every traveller on the reservation)
-    exchanged = response.get("exchanged_tickets") or [request.original_ticket_number]
+    exchanged = [recorded_number(snapshot, t) or t for t in response.get("exchanged_tickets") or [original]]
     known = (snapshot or {}).get("issued_tickets")
     if known:
-        exchanged = [t for t in exchanged if t in known] or [request.original_ticket_number]
+        exchanged = [t for t in exchanged if t in known] or [original]
     recorded: Dict[str, Any] = {}
     record_saved = log_reissue(
         request.pnr, exchanged,
@@ -1046,6 +1024,8 @@ def _record_unknown_exchange(request: ExchangeTicketRequest, saved: Dict[str, An
 
 def quote_refund(request: RefundQuoteRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
     snapshot = _booking(request.pnr, caller)
+    for number in request.ticket_numbers:
+        assert_live_ticket(snapshot, number, "refunded")
     svc = resolve_request_service(request, query_supplier, snapshot, post_booking=True)
     live = svc.quote_refund(request)
     body = format_refund_response(live)
@@ -1059,18 +1039,10 @@ def quote_refund(request: RefundQuoteRequest, query_supplier: Optional[str], cal
 def refund_ticket(request: RefundTicketRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
     user_id = caller.user_id
     snapshot = _booking(request.pnr, caller, "refund")
+    # Sabre refunds by ticket number alone, so a number of another booking must never reach it
+    numbers = [assert_live_ticket(snapshot, t, "refunded") for t in request.ticket_numbers]
     svc = resolve_request_service(request, query_supplier, snapshot, post_booking=True,
                                   system_job=caller is BACKGROUND)   # pay-later auto-refund always runs (PM-R3-4)
-
-    # Sabre refunds by ticket number alone — make sure every ticket really belongs to this PNR
-    # (our records first, then the supplier's live list for tickets issued outside this system)
-    known = set((snapshot or {}).get("issued_tickets") or []) | set((snapshot or {}).get("inactive_tickets") or [])
-    foreign = [t for t in request.ticket_numbers if t not in known]
-    if foreign:
-        on_pnr = set(svc.issued_tickets(request.pnr))
-        foreign = [t for t in foreign if t not in on_pnr]
-        if foreign:
-            raise ValueError(f"Tickets {foreign} are not live tickets on PNR {request.pnr}")
 
     # 1. Live re-quote
     live = svc.quote_refund(request)
@@ -1085,14 +1057,14 @@ def refund_ticket(request: RefundTicketRequest, query_supplier: Optional[str], c
     # 3. Refund
     response = svc.refund_ticket(request, live)
     record_saved = log_refund(
-        request.pnr, request.ticket_numbers, live["amount"], live["penalty"], live["currency"],
+        request.pnr, numbers, live["amount"], live["penalty"], live["currency"],
         reason=request.reason, user_id=user_id,
     )
     formatted = format_refund_response(live, response)
     formatted["record_saved"] = record_saved
     # Credit the supplier's refund (capped at what the tickets were charged)
     if snapshot and snapshot.get("booking_id"):
-        formatted["wallet"] = money_hooks.refunded(int(snapshot["booking_id"]), request.ticket_numbers,
+        formatted["wallet"] = money_hooks.refunded(int(snapshot["booking_id"]), numbers,
                                                    live["amount"], live["currency"] or "BDT", Context.from_caller(caller))
     return formatted
 
@@ -1116,7 +1088,10 @@ def cancel_unpaid(row: Dict[str, Any]) -> Dict[str, Any]:
     if not tickets:
         raise ValueError(f"PNR {pnr} has no live tickets to cancel")
 
+    # All or nothing: a ticket that may not be voided or refunded here leaves the whole booking to our staff
     if row["mode"] == "void":
+        for number in tickets:
+            assert_voidable(snapshot, number)
         for i, number in enumerate(tickets):
             # Cancel the itinerary with the last void only, so the PNR stays until every ticket is voided
             last = i == len(tickets) - 1
@@ -1125,6 +1100,8 @@ def cancel_unpaid(row: Dict[str, Any]) -> Dict[str, Any]:
                 raise ValueError(f"Void of {number} failed: {body.get('errors') or body.get('message')}")
         return {"status": "voided", "tickets": tickets}
 
+    for number in tickets:
+        assert_live_ticket(snapshot, number, "refunded")
     quote_request = RefundQuoteRequest(pnr=pnr, ticket_numbers=tickets)
     svc = resolve_request_service(quote_request, None, snapshot, post_booking=True, system_job=True)
     live = svc.quote_refund(quote_request)
