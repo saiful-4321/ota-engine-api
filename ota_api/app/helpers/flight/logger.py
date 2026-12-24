@@ -27,6 +27,7 @@ from app.models.otadb.AtAuditEvent import AtAuditEvent
 from app.helpers.common import get_ota_db_session, write_log
 from app.helpers.finance.store import LOCAL_TZ, local_now
 from app.utils.currency import convert_to_bdt, normalize_rate, DEFAULT_CURRENCY
+from app.helpers.pricing.flight_fare import passenger_type
 from app.helpers.pricing.service import CHARGED_GROSS, booking_record, charged_net
 from app.utils.flight import departures, exchange_segments
 from app.utils.flight.deadlines import find_deadlines, in_local_time
@@ -942,10 +943,12 @@ def log_ticket(
     request: TicketingRequest,
     response: Dict[str, Any],
     supplier_code: str,
-    user_id: Optional[int] = None
+    user_id: Optional[int] = None,
+    fares: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> bool:
     """
     Logs ticket issuance to the database. Returns True when the issued tickets were saved.
+    `fares`: one adult's, child's and infant's fare in BDT (flight/passenger_fares.py).
     Creates: Tickets → TicketCoupons → new PricingSnapshot → AuditEvent
     """
     db = next(get_ota_db_session())
@@ -1040,6 +1043,11 @@ def log_ticket(
                 db.add(ticket_obj)
                 db.flush()
 
+            fare = (fares or {}).get(passenger_type(passenger.type))
+            if fare:
+                ticket_obj.base_fare, ticket_obj.tax_amount = Decimal(fare["base"]), Decimal(fare["tax"])
+                ticket_obj.total_amount = ticket_obj.base_fare + ticket_obj.tax_amount
+
             # Create ticket coupons (one per segment)
             for coupon_num, seg in enumerate(segments, start=1):
                 existing_coupon = db.query(AtTicketCoupon).filter(
@@ -1099,6 +1107,7 @@ def log_ticket(
                 supplier_total   = old_snapshot.supplier_total,
                 customer_total   = old_snapshot.customer_total,
                 commission_total = old_snapshot.commission_total,
+                pricing_metadata = {"passenger_fares": fares} if fares else None,
             )
             db.add(new_snapshot)
             db.flush()
@@ -1830,6 +1839,9 @@ def log_reissue(
                 status             = "ISSUED",
                 ticket_status      = "ISSUED",
                 original_ticket_id = old.id,
+                base_fare          = old.base_fare,      # keeps each passenger's share for a later reissue
+                tax_amount         = old.tax_amount,
+                total_amount       = old.total_amount,
                 issued_at          = now,
                 created_by         = actor,
             )

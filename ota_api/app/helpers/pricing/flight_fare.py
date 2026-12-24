@@ -6,11 +6,19 @@ Only this file knows the flight dict's shape. Two kinds of flight come in:
   - a booking: the segments the client sent, with the supplier's booked totals (booking_flight()).
 Without a breakdown the totals are split evenly over the adults.
 """
+import re
 import threading
 from typing import Any, Callable, Dict, List, Optional
 
-PAX_TYPE_CODES = {"ADT": "adult", "CNN": "child", "CHD": "child", "C": "child", "INF": "infant"}
+PAX_TYPE_CODES = {"ADT": "adult", "CNN": "child", "CHD": "child", "C": "child", "INF": "infant", "INS": "infant"}
+CHILD_WITH_AGE = re.compile(r"C\d\d")      # C07 is a child of 7
 BREAKDOWN_TOLERANCE = 1.0   # a client's fare breakdown must add up to the booked total within this
+
+
+def passenger_type(code: Any) -> str:
+    """adult, child or infant for an airline code (ADT, CNN, C07, INF, INS …); anything else pays an adult fare."""
+    code = str(code or "").upper()
+    return "child" if CHILD_WITH_AGE.fullmatch(code) else PAX_TYPE_CODES.get(code, "adult")
 
 
 # ── Airport → country (ISO2), loaded once from the shared database ───────────
@@ -249,6 +257,6 @@ def booking_pax(passengers: List[Any]) -> Dict[str, int]:
     """Passenger counts from booking passengers (one each) or re-price passengers (with a quantity)."""
     counts = pax_counts(0, 0, 0)
     for passenger in passengers:
-        pax_type = PAX_TYPE_CODES.get(str(getattr(passenger, "passenger_type", "") or "ADT").upper(), "adult")
+        pax_type = passenger_type(getattr(passenger, "passenger_type", ""))
         counts[pax_type] += int(getattr(passenger, "quantity", 1) or 1)
     return counts

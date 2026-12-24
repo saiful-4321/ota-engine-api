@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from sqlalchemy import Column, String, TIMESTAMP, ForeignKey, BigInteger
+from sqlalchemy import Column, String, TIMESTAMP, ForeignKey, BigInteger, Numeric
 from sqlalchemy.orm import relationship
 from databases.database import OtaDbBase
 
@@ -48,6 +48,9 @@ class AtFlightTicket(OtaDbBase):
     # Backoffice columns (at_flight_tickets migration)
     ticket_status       = Column(String(50), nullable=True)     # Mirror of status (backoffice reads this one)
     currency_id         = Column(BigInteger, nullable=True)
+    base_fare           = Column(Numeric(16, 4), nullable=False, server_default="0")    # The airline fare in BDT
+    tax_amount          = Column(Numeric(16, 4), nullable=False, server_default="0")
+    total_amount        = Column(Numeric(16, 4), nullable=False, server_default="0")
     created_by          = Column(BigInteger, nullable=True)
 
     # Dynamic alias properties (legacy)

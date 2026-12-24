@@ -58,6 +58,7 @@ from app.helpers.finance.journal import (
 )
 
 PAY_LATER_RECEIVABLE = "1210"
+from app.helpers.finance import passenger_shares
 from app.helpers.finance.money import BASE_CURRENCY, D, ZERO, q4, s4, split
 from app.helpers.finance.pricing import TIER_PLATFORM, TIER_SUB, Tier, quote, rate
 from app.helpers.finance.store import Store, agency_name, in_transaction, new_uuid
@@ -115,6 +116,18 @@ def _booking_earnings(store: Store, booking_id: int) -> Optional[Dict[str, Decim
         return None
     amounts = pricing.get("amounts_bdt") or {}
     return {key: q4(D(amounts.get(key) or 0)) for key in EARNING_KEYS}
+
+
+def _pricing_of_tickets(store: Store, booking_id: int, tickets: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The booking's pricing with only these tickets' fare and commission; None for a gross-charged booking."""
+    pricing = _net_pricing(store, booking_id)
+    if not pricing:
+        return None
+    shares = passenger_shares.load(store, booking_id, tickets)
+    earnings = shares.earnings(_booking_earnings(store, booking_id))
+    fares = split((pricing.get("amounts_bdt") or {}).get("total_gross") or 0, shares.fares)
+    amounts = {key: sum((earnings[i][key] for i in shares.mine), ZERO) for key in EARNING_KEYS}
+    return {**pricing, "amounts_bdt": {**amounts, "total_gross": sum((fares[i] for i in shares.mine), ZERO)}}
 
 
 def _commission_on_refund(pricing: Dict[str, Any], key: str, refund_bdt: Decimal, earned: Decimal) -> Decimal:
@@ -190,14 +203,6 @@ def _reissue_commission(pricing: Optional[Dict[str, Any]], fare_difference_bdt: 
     return q4(min(fare_difference_bdt * rate_given, collection))
 
 
-def _earnings_per_ticket(earnings: Optional[Dict[str, Decimal]], weights: List[Any]) -> List[Optional[Dict[str, Decimal]]]:
-    """Each earning split over the tickets the same way as the fare."""
-    if not earnings:
-        return [None] * len(weights)
-    parts = {key: split(amount, weights) for key, amount in earnings.items()}
-    return [{key: parts[key][i] for key in earnings} for i in range(len(weights))]
-
-
 def _platform_credits(account: Optional[suppliers.SupplierAccount], supplier_id: Optional[int], agency_id: int,
                       charged: Decimal, earnings: Optional[Dict[str, Decimal]], ticket: Dict[str, Any]) -> List[Line]:
     """Where the platform tier's charge for one ticket goes: all to the supplier, or (net-charged) split up."""
@@ -237,19 +242,6 @@ def passengers_without_ticket(booking_id: int, store: Optional[Store] = None) ->
             "  SELECT 1 FROM at_flight_tickets t WHERE t.booking_id = p.booking_id AND t.passenger_id = p.id "
             "     AND t.ticket_number IS NOT NULL AND t.status IN ('ISSUED', 'REISSUE_PENDING'))", b=booking_id) or 0)
     return in_transaction(store, run)
-
-
-def _shares(store: Store, booking_id: int, tickets: List[Dict[str, Any]]) -> Tuple[List[Any], List[int]]:
-    """
-    The booking's price is for all its passengers. Returns one weight per passenger, and which of those shares the
-    given tickets pay, so a booking with only some tickets issued is charged for those alone.
-    """
-    passengers = [int(r["id"]) for r in store.rows(
-        "SELECT id FROM at_booking_passengers WHERE booking_id = :b ORDER BY id", b=booking_id)]
-    holders = [int(t["passenger_id"] or 0) for t in tickets]
-    if len(tickets) >= len(passengers) or len(set(holders)) < len(holders) or not set(holders) <= set(passengers):
-        return [t["total_amount"] for t in tickets], list(range(len(tickets)))
-    return [None] * len(passengers), [passengers.index(holder) for holder in holders]
 
 
 def _tickets_by_number(store: Store, booking_id: int, numbers: Sequence[str]) -> List[Dict[str, Any]]:
@@ -526,14 +518,20 @@ def hold_missing_tickets(booking_id: int, acting_agency_id: int, fare_amount: An
                          upfront: Any = None, store: Optional[Store] = None) -> None:
     """Some passengers got no ticket: hold their part of the price until the case is settled."""
     def run(s: Store) -> None:
-        b, pax = _booking(s, booking_id), _pax_count(s, booking_id)
-        missing = passengers_without_ticket(booking_id, store=s)
+        b = _booking(s, booking_id)
+        shares = passenger_shares.load(s, booking_id, s.rows(
+            "SELECT passenger_id, total_amount FROM at_flight_tickets WHERE booking_id = :b AND status = 'ISSUED' "
+            "AND ticket_number IS NOT NULL", b=booking_id))
         held: Dict[int, Any] = defaultdict(lambda: ZERO)
         for e in _open_hold_entries(s, booking_id=booking_id):
             held[int(e["wallet_id"])] += D(e["amount"])
-        for t in quote(s, acting_agency_id, fare_amount, fare_currency, pax, already_issued=True):
+        tiers = quote(s, acting_agency_id, fare_amount, fare_currency, len(shares), already_issued=True)
+        charges = shares.charges(tiers[0].amount, _booking_earnings(s, booking_id))
+        for t in tiers:
             pays_now = min(D(upfront), t.amount) if upfront is not None and t.tier == TIER_PLATFORM else t.amount
-            _hold_up_to(s, b, t, q4(pays_now * missing / pax), held, "ticket_issue", "Hold for missing tickets", ctx)
+            parts = split(pays_now, charges)
+            _hold_up_to(s, b, t, sum((parts[i] for i in shares.others), ZERO), held, "ticket_issue",
+                        "Hold for missing tickets", ctx)
     in_transaction(store, run, ctx)
 
 
@@ -588,24 +586,26 @@ def settle_issue(booking_id: int, acting_agency_id: int, fare_amount: Any, fare_
         if existing:
             return {"status": "already_charged", "entry_no": existing.entry_no, "invoice": existing.doc_no}
 
-        weights, mine = _shares(s, booking_id, tickets)
-        tiers = quote(s, acting_agency_id, fare_amount, fare_currency, len(weights), already_issued=True)
+        shares = passenger_shares.load(s, booking_id, tickets)
+        tiers = quote(s, acting_agency_id, fare_amount, fare_currency, len(shares), already_issued=True)
         for e in _open_hold_entries(s, booking_id=booking_id):
             _release_entry(s, e, "ticket_issue", "Released into ticket payment", ctx)
 
         supplier_id = _supplier_id(s, b)
         account = suppliers.for_booking(s, b)
-
-        def share(amount: Any) -> List[Any]:
-            parts = split(amount, weights)
-            return [parts[i] for i in mine]
-
-        all_earnings = _earnings_per_ticket(_booking_earnings(s, booking_id), weights)
-        earnings = [all_earnings[i] for i in mine]
         result: Dict[str, Any] = {"status": "charged", "tiers": [],
                                   "supplier_account": account.name if account else None}
         platform = next(t for t in tiers if t.tier == TIER_PLATFORM)
         platform_agency = platform.agency_id
+        booked = _booking_earnings(s, booking_id)
+        charges, all_earnings = shares.charges(platform.amount, booked), shares.earnings(booked)
+        earnings = [all_earnings[i] for i in shares.mine]
+
+        def share(amount: Any) -> List[Any]:
+            """The part of `amount` for each of these tickets."""
+            parts = split(amount, charges)
+            return [parts[i] for i in shares.mine]
+
         issue_fee = fees.compute(s, fees.ISSUE, platform_agency, sum(share(platform.amount), ZERO), tickets=len(tickets))
 
         for t in tiers:
@@ -836,7 +836,7 @@ def refund_tickets(booking_id: int, ticket_numbers: Sequence[str], net_refund: A
         given = {tid: amount for tid, amount in given.items() if amount > 0}
         earned = {tid: amount for tid, amount in earned.items() if amount > 0}
         total_given = sum(given.values(), ZERO)
-        pricing = _net_pricing(s, booking_id)
+        pricing = _pricing_of_tickets(s, booking_id, tickets)
         recall = _commission_recall(pricing, refund_bdt, total_given)
         agency_refund = q4(refund_bdt - recall)
         if platform_wallet is None and platform_agency:
@@ -1017,7 +1017,8 @@ def charge_extra(booking_id: int, amount: Any, currency: str, old_ticket_numbers
             raise WalletError("This booking is not linked to an agency, so its wallet can't be charged.", code="no_agency")
 
         targets = new_tickets or []
-        weights = [t["total_amount"] for t in targets] if targets else [1]
+        old_fares = {int(t["id"]): t["total_amount"] for t in old}
+        weights = [old_fares[int(t["original_ticket_id"])] for t in targets] if targets else [1]
         supplier_id = _supplier_id(s, b)
         account = suppliers.for_booking(s, b)
         tiers = quote(s, int(b["agency_id"]), max(D(amount), ZERO), currency, _pax_count(s, booking_id), apply_sub_rule=False,

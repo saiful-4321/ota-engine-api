@@ -13,6 +13,8 @@ from app.utils.flight.errors import (
     SupplierError, PriceChangedError, PartialExchangeError, OperationNotSupportedError, may_have_arrived, no_ticket_yet,
 )
 from app.helpers.common import write_log
+from app.helpers.flight.passenger_fares import add_fare
+from app.helpers.pricing.flight_fare import passenger_type
 from app.utils.flight.pnr_changes import match_ssrs
 from app.utils.flight import exchange_residual, exchange_segments
 from app.utils.flight.sabre import format_ticketing_response
@@ -434,14 +436,6 @@ def _is_active_fare(fare: dict) -> bool:
     return status in ("A", "ACTIVE")
 
 
-def _pax_type(code: Any) -> str:
-    """adult, child or infant for a Sabre traveller type (CNN, C07, INF, INS ...); anything else is an adult fare."""
-    code = str(code or "").upper()
-    if re.fullmatch(r"C(NN|HD|\d\d)?", code):
-        return "child"
-    return "infant" if code in ("INF", "INS") else "adult"
-
-
 def extract_booking_fares(booking: dict) -> dict:
     """
     Reads the stored price quotes from a Booking Management getBooking response (`fares`, one entry
@@ -464,7 +458,7 @@ def extract_booking_fares(booking: dict) -> dict:
             latest[group] = fare
 
     pricing = {"total_fare": 0.0, "base_fare": 0.0, "tax_amount": 0.0, "currency": None, "quote_numbers": [],
-               "quote_pax_types": {}}
+               "quote_pax_types": {}, "passenger_fares": {}}
     for fare in latest.values():
         totals = fare.get("totals") or {}
         travellers = len(fare.get("travelerIndices") or []) or 1
@@ -472,11 +466,13 @@ def extract_booking_fares(booking: dict) -> dict:
         pricing["base_fare"] += _to_float(totals.get("subtotal")) * travellers
         pricing["tax_amount"] += _to_float(totals.get("taxes")) * travellers
         pricing["currency"] = pricing["currency"] or totals.get("currencyCode")
+        pax_type = passenger_type(fare.get("requestedTravelerType") or fare.get("pricedTravelerType"))
+        add_fare(pricing["passenger_fares"], pax_type, travellers,
+                 _to_float(totals.get("subtotal")) or 0.0, _to_float(totals.get("taxes")) or 0.0)
         if fare.get("recordId") is not None:
             number = int(_to_float(fare["recordId"]))
             pricing["quote_numbers"].append(number)
-            pricing["quote_pax_types"][number] = _pax_type(
-                fare.get("requestedTravelerType") or fare.get("pricedTravelerType"))
+            pricing["quote_pax_types"][number] = pax_type
 
     # With exactly one PQ per traveller group, Sabre's own grand total is authoritative
     flight_totals = _as_list((data.get("payments") or {}).get("flightTotals"))
@@ -1020,7 +1016,8 @@ class SabreFlightService(SabreBaseService):
         return {
             "amount": pricing["total_fare"], "base": pricing["base_fare"], "tax": pricing["tax_amount"],
             "currency": pricing["currency"],
-            "context": {"quote_numbers": pricing["quote_numbers"], "quote_pax_types": pricing["quote_pax_types"]},
+            "context": {"quote_numbers": pricing["quote_numbers"], "quote_pax_types": pricing["quote_pax_types"],
+                        "passenger_fares": pricing["passenger_fares"]},
         }
 
     def issue_ticket(self, ticketing_params: TicketingRequest, quote: dict) -> dict:

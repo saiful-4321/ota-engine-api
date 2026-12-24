@@ -47,6 +47,17 @@ class LogTicketTest(unittest.TestCase):
     def test_a_ticket_without_a_name_takes_the_passenger_who_is_left(self):
         self.assertEqual(self.log((KARIM, ""), (RAHIM, "UDDIN/RAHIM MR")), {1: RAHIM, 2: KARIM})
 
+    def test_each_ticket_is_saved_with_its_passengers_fare(self):
+        self.db.get(logger.AtBookingPassenger, 2).type = "INF"
+        self.db.commit()
+        details = [{"TicketNumber": RAHIM, "PassengerName": ""}, {"TicketNumber": KARIM, "PassengerName": ""}]
+        logger.log_ticket(SimpleNamespace(pnr="ABC123", validating_carrier="BG"),
+                          {"status": "Success", "AirTicketRS": {"TicketDetails": details}}, "SABRE",
+                          fares={"adult": {"base": "35000", "tax": "5000"}, "infant": {"base": "3500", "tax": "500"}})
+        saved = {t.ticket_number: (t.base_fare, t.tax_amount, t.total_amount)
+                 for t in self.db.query(logger.AtFlightTicket).all()}
+        self.assertEqual(saved, {RAHIM: (35000, 5000, 40000), KARIM: (3500, 500, 4000)})
+
 
 if __name__ == "__main__":
     unittest.main()

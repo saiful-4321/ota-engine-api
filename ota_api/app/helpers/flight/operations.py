@@ -48,6 +48,7 @@ try:
     from app.helpers.finance import residuals as money_residuals
 except ImportError:          # pragma: no cover - depends on deployment order
     money_residuals = None
+from app.helpers.flight.passenger_fares import passenger_fares
 from app.helpers.flight.passenger_rules import check_passengers
 from app.helpers.flight.registry import resolve_request_service, resolve_supplier, resolve_booking_supplier
 from app.helpers.flight.ticket_rules import assert_live_ticket, assert_voidable, recorded_number, ticket_digits
@@ -593,6 +594,7 @@ def issue_ticket(request: TicketingRequest, query_supplier: Optional[str], calle
 
     # 4. Issue (the ticket claims the commission the booking recorded)
     quote["commission_rates"] = ticket_commission_rates((snapshot or {}).get("pricing"))
+    fares = passenger_fares(quote, snapshot)
 
     def let_resolver_check(reason: Any) -> None:
         """Keep the holds and record the case: the resolver job asks the supplier what was really issued."""
@@ -601,7 +603,7 @@ def issue_ticket(request: TicketingRequest, query_supplier: Optional[str], calle
             "issue", pnr=request.pnr, booking_id=booking_id, agency_id=agency_id,
             supplier_code=svc.supplier_code, supplier_id=(snapshot or {}).get("supplier_id"), error=reason,
             payload={"amount": str(charge_amount), "currency": charge_currency, "ctx": ctx.to_dict(),
-                     "request": request.dict(), "tickets_before": already,
+                     "request": request.dict(), "tickets_before": already, "passenger_fares": fares,
                      "pay_later": {k: str(v) if v is not None else None for k, v in pay_later.items()}
                      if pay_later else None})
 
@@ -618,7 +620,7 @@ def issue_ticket(request: TicketingRequest, query_supplier: Optional[str], calle
     formatted = format_ticketing_response(svc.integration_provider, response)
 
     record_saved = log_ticket(request=request, response=response,
-                              supplier_code=svc.supplier_code, user_id=user_id)
+                              supplier_code=svc.supplier_code, user_id=user_id, fares=fares)
     if not record_saved and formatted.get("status") == "success":
         write_log(f"[Ticket] TICKETS NOT RECORDED in DB for PNR {request.pnr}: {formatted}",
                   source="flight.operations.issue_ticket", type="error")

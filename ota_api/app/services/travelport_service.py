@@ -13,6 +13,8 @@ from app.models.flight_schemas import (
     RefundQuoteRequest, RefundTicketRequest, SeatMapRequest,
     BaggageAllowanceRequest, QueueRequest, FareRulesRequest
 )
+from app.helpers.flight.passenger_fares import add_fare
+from app.helpers.pricing.flight_fare import passenger_type
 from app.utils.flight.errors import SupplierError, OperationNotSupportedError, no_ticket_yet
 from app.utils.flight.pnr_changes import MEAL_SSR_CODES, match_ssrs
 from app.utils.flight import exchange_residual, exchange_segments
@@ -739,6 +741,7 @@ class TravelportFlightService(TravelportBaseService):
         return {
             "amount": round(total, 2), "base": round(base, 2), "tax": round(tax, 2), "currency": currency,
             "context": {"workbench_id": wb_id, "headers": headers, "offers": offers,
+                        "passenger_fares": _passenger_fares(offers, currency),
                         # FOP / payment left by an earlier failed issue attempt: reused, never re-posted
                         "existing_payment": {"FormOfPayment": reservation.get("FormOfPayment"),
                                              "Payment": reservation.get("Payment")}},
@@ -1461,6 +1464,22 @@ def _currency(price: Any) -> Optional[str]:
     if isinstance(cc, dict):
         return cc.get("value")
     return cc or price.get("code")
+
+
+def _passenger_fares(offers: List[Dict[str, Any]], currency: Optional[str]) -> Dict[str, Dict[str, Any]]:
+    """One passenger's base and tax per type. An entry in the filed currency (no total) repeats a type: skipped."""
+    fares: Dict[str, Dict[str, Any]] = {}
+    for offer in offers:
+        for entry in (offer.get("Price") or {}).get("PriceBreakdown") or []:
+            amount = entry.get("Amount") or {}
+            total, count = _amount(amount), int(entry.get("quantity") or 0)
+            if total is None or not count or _currency(amount) != currency:
+                continue
+            taxes = amount.get("Taxes") or {}
+            tax = float((taxes.get("TotalTaxes") if isinstance(taxes, dict) else taxes) or 0)
+            pax_type = passenger_type(entry.get("requestedPassengerType"))
+            add_fare(fares, pax_type, count, total - tax, tax)
+    return fares
 
 
 def _products_for_replaced(products: List[Dict[str, Any]], replaced: List[Dict[str, Any]],

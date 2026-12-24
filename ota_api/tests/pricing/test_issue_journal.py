@@ -7,6 +7,7 @@ import unittest
 from decimal import Decimal
 
 from app.helpers.finance import booking
+from app.helpers.finance.passenger_shares import PassengerShares
 
 TICKET = {"ticket_id": 11, "passenger_id": 21}
 
@@ -57,7 +58,7 @@ class IssueJournalTest(unittest.TestCase):
         self.assertEqual(by_account(lines), {"2200": Decimal("120000")})
 
     def test_earnings_split_over_tickets_add_up(self):
-        parts = booking._earnings_per_ticket(EARNINGS, [60000, 40000, 20000])
+        parts = PassengerShares([60000, 40000, 20000], [0, 1, 2]).earnings(EARNINGS)
 
         for key, amount in EARNINGS.items():
             self.assertEqual(sum(part[key] for part in parts), amount)

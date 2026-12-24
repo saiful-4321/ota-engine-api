@@ -199,7 +199,7 @@ def _resolve_issue(row: Dict[str, Any], p: Dict[str, Any], svc: Any) -> Dict[str
     holders = _holders(svc, pnr)
     recorded = log_ticket(request=request, response={"status": "Success", "pnr": pnr, "TicketDetails": [
                               {"TicketNumber": t, "PassengerName": holders.get(t) or ""} for t in new]},
-                          supplier_code=row.get("supplier_code"), user_id=ctx.actor_id)
+                          supplier_code=row.get("supplier_code"), user_id=ctx.actor_id, fares=p.get("passenger_fares"))
     if not recorded:
         raise RuntimeError(f"Tickets {', '.join(new)} are issued but could not be saved in our records.")
     wallet = money_hooks.issued(booking_id, int(row["agency_id"]), p["amount"], p["currency"], ctx,
