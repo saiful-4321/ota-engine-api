@@ -1,7 +1,7 @@
 """
 app/helpers/flight/outcomes.py
 
-Unknown outcomes of ticket issue / reissue / void, and the job that settles them.
+Unknown outcomes of ticket issue / reissue / void / refund, and the job that settles them.
 
 When the supplier times out (or a commit went through but its tickets can't be read back) we don't
 know whether tickets exist. operations.py then keeps every wallet hold, keeps the quote locked and
@@ -11,8 +11,9 @@ resolver job (`POST /flights/jobs/resolve-unknown`, run by the back office sched
 
   ticketed  new tickets are on the PNR → record them (log_ticket / log_reissue) and charge through
             the usual finance hooks (capture; a failed posting is queued as always), residuals too
-  released  no new tickets and nothing changed → release the hold (and the quote lock); a void: the ticket is still live
+  released  no new tickets and nothing changed → release the hold (and the quote lock); a void or refund: the ticket is still live
   voided    void only: the supplier shows the ticket as no longer live → record it, credit the wallet, release the seats
+  refunded  refund only: no ticket of the request is live any more → credit the wallet, record it, release the seats
   partial   reissue only (Sabre): the itinerary changed but the ticket was not reissued → the stored
             reissue record (PQR) is read from the PNR and kept on the quote (hold_placed, no longer
             flagged unknown), ticket marked REISSUE_PENDING, hold extended, the quote unlocked so
@@ -38,11 +39,11 @@ The row is the audit trail of what was decided and why (resolution + last_error)
 
 import datetime
 import json
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from app.helpers.common import write_log
 from app.helpers.finance.journal import Context
-from app.helpers.finance.store import finance_transaction, new_uuid
+from app.helpers.finance.store import Store, finance_transaction, new_uuid
 
 TABLE = "at_flight_pending_outcomes"
 MAX_ATTEMPTS = 12          # every 10 minutes → about two hours of asking before a person must look
@@ -52,7 +53,7 @@ KEEPALIVE_HOURS = 6        # manual rows: holds / quote lock re-extended (to +24
 _SOURCE = "flight.outcomes"
 
 UNKNOWN, TICKETED, RELEASED, PARTIAL, MANUAL = "unknown", "ticketed", "released", "partial", "manual"
-VOIDED = "voided"
+VOIDED, REFUNDED = "voided", "refunded"
 RESOLVED = "resolved"      # closed by a person (mark_resolved)
 OPEN_STATUSES = (UNKNOWN, MANUAL)
 
@@ -86,18 +87,24 @@ def _open_rows(limit: int) -> List[Dict[str, Any]]:
 
 
 def is_open(booking_id: int) -> bool:
-    """An issue, reissue or void of this booking is not settled yet: which tickets are live is not certain."""
+    """An issue, reissue, void or refund of this booking is not settled yet: which tickets are live is not certain."""
     with finance_transaction() as s:
         return bool(s.rows(f"SELECT id FROM {TABLE} WHERE booking_id = :b AND status IN (:unknown, :manual) LIMIT 1",
                            b=booking_id, unknown=UNKNOWN, manual=MANUAL))
 
 
-def void_is_open(booking_id: int, ticket_number: str) -> bool:
-    """A void of this ticket is not settled yet. The other passengers' tickets can still be voided."""
+def return_is_open(booking_id: int, ticket_number: str, statuses: Sequence[str] = OPEN_STATUSES,
+                   store: Optional[Store] = None) -> bool:
+    """A void or refund of this ticket is not settled yet. The other passengers' tickets are free."""
+    def find(s: Store) -> bool:
+        rows = s.rows(f"SELECT payload, status FROM {TABLE} WHERE booking_id = :b AND operation IN ('void', 'refund')",
+                      b=booking_id)
+        cases = [json.loads(r["payload"] or "{}") for r in rows if r["status"] in statuses]
+        return any(ticket_number in (c.get("ticket_numbers") or [c.get("ticket_number")]) for c in cases)
+    if store is not None:
+        return find(store)
     with finance_transaction() as s:
-        rows = s.rows(f"SELECT payload FROM {TABLE} WHERE booking_id = :b AND operation = 'void' "
-                      f"AND status IN (:unknown, :manual)", b=booking_id, unknown=UNKNOWN, manual=MANUAL)
-    return any(json.loads(r["payload"] or "{}").get("ticket_number") == ticket_number for r in rows)
+        return find(s)
 
 
 def _close(row: Dict[str, Any], status: str, resolution: Dict[str, Any]) -> None:
@@ -367,10 +374,52 @@ def _resolve_void(row: Dict[str, Any], p: Dict[str, Any], svc: Any) -> Dict[str,
     return {"status": VOIDED, "tickets": [number], "wallet": done["wallet"], "warning": done.get("warning")}
 
 
+# ── Refund ───────────────────────────────────────────────────────────────────
+
+def _resolve_refund(row: Dict[str, Any], p: Dict[str, Any], svc: Any) -> Dict[str, Any]:
+    from app.helpers.flight import operations
+    from app.helpers.flight.logger import get_booking_snapshot
+    from app.helpers.flight.ticket_rules import ticket_digits
+
+    pnr, numbers = row["pnr"], p["ticket_numbers"]
+    snapshot = get_booking_snapshot(pnr)
+    open_ones = [n for n in numbers if str(snapshot["ticket_statuses"].get(n) or "").upper() != "REFUNDED"]
+    if not open_ones:
+        return {"status": REFUNDED, "tickets": numbers, "reason": "Already recorded as refunded (offline entry)."}
+
+    listed = {ticket_digits(t["ticket_number"]): t for t in svc.ticket_status(pnr)["tickets"]}      # raises → stays unknown
+    found = {n: listed.get(ticket_digits(n)) for n in open_ones}
+    gone = [n for n, t in found.items() if t and not t["live"]]
+    if gone != numbers and _too_early(row, svc):
+        raise RuntimeError(f"Tickets {', '.join(open_ones)} are not all shown as refunded yet, but the supplier may still be "
+                           f"working on it.")
+    if all(t and t["live"] for t in found.values()):
+        write_log(f"REFUND DID NOT HAPPEN — ticket(s) {', '.join(open_ones)} on PNR {pnr} are still live. Refund them again.",
+                  source=_SOURCE, type="critical")
+        return {"status": RELEASED, "reason": f"Ticket(s) {', '.join(open_ones)} still live: the refund did not happen. "
+                                              f"Refund again."}
+    voided = [n for n in gone if "VOID" in str(found[n].get("status") or "").upper()]
+    if gone != numbers or voided:
+        # The airline's amount is for all the tickets together, so a part of them can't be paid by the system
+        why = f"{', '.join(voided)} shown as voided" if voided else f"only {', '.join(gone) or 'none'} shown as refunded"
+        return {"status": MANUAL, "reason": f"The refund of {', '.join(numbers)} can't be confirmed: {why}. No money was given "
+                                            f"back. Check at the ticketing desk, enter the refund under Offline Tickets, "
+                                            f"then check again."}
+
+    ctx = Context.from_dict(p.get("ctx"))
+    done = operations.finish_refund(svc, snapshot, pnr, numbers, p, ctx, ctx.actor_id, {"message": "Refund confirmed"})
+    if not done["record_saved"]:
+        raise RuntimeError(f"Tickets {', '.join(numbers)} are refunded but could not be saved in our records.")
+    if done.get("warning"):
+        write_log(f"PNR {pnr}: {done['warning']}", source=_SOURCE, type="critical")
+    return {"status": REFUNDED, "tickets": numbers, "wallet": done["wallet"], "warning": done.get("warning")}
+
+
 _RESOLVERS: Dict[str, Callable[[Dict[str, Any], Dict[str, Any], Any], Dict[str, Any]]] = {
     "issue": _resolve_issue,
     "reissue": _resolve_reissue,
     "void": _resolve_void,
+    "refund": _resolve_refund,
 }
 
 
@@ -390,7 +439,7 @@ def _settle(row: Dict[str, Any], service_for: Optional[Callable[[Dict[str, Any]]
 
 def resolve_pending(limit: int = 25, service_for: Optional[Callable[[Dict[str, Any]], Any]] = None) -> Dict[str, int]:
     """Asks the supplier about every open unknown outcome and settles it (see the module docstring)."""
-    stats = {TICKETED: 0, RELEASED: 0, PARTIAL: 0, VOIDED: 0, UNKNOWN: 0, MANUAL: 0}
+    stats = {TICKETED: 0, RELEASED: 0, PARTIAL: 0, VOIDED: 0, REFUNDED: 0, UNKNOWN: 0, MANUAL: 0}
     for row in _open_rows(limit):
         try:
             stats[_settle(row, service_for)["status"]] += 1

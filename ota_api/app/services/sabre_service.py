@@ -1511,8 +1511,16 @@ class SabreFlightService(SabreBaseService):
         payload: dict = {"tickets": [{"number": t} for t in params.ticket_numbers]}
         if params.waiver_code:
             payload["refundQualifiers"] = {"waiverCode": params.waiver_code}
-        return self._post(SabreEndpoints.REFUND_FLIGHT_TICKETS, payload, "Ticket refund",
-                          timeout=90, unknown_unless_clear=True)
+        res = self._post(SabreEndpoints.REFUND_FLIGHT_TICKETS, payload, "Ticket refund",
+                         timeout=90, unknown_unless_clear=True)
+        # Sabre also answers HTTP 200 with `errors`: such a refund must never be paid out as done
+        done = {str(t) for t in _as_list(res.get("refundedTickets"))}
+        if res.get("errors") and not done.issuperset(params.ticket_numbers):
+            if done:
+                raise self._no_clear_answer("Ticket refund", f"only some tickets were refunded | Details: {json.dumps(res)}")
+            raise SupplierError(f"Ticket refund failed. Sabre refused it | Details: {json.dumps(res['errors'])}",
+                                outcome_unknown=False)
+        return res
 
     # ── Ancillaries ──────────────────────────────────────────────────────────
 

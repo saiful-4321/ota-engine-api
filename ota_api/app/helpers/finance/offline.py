@@ -20,6 +20,7 @@ from app.helpers.finance.journal import Context
 from app.helpers.finance.money import BASE_CURRENCY, D, ZERO, q4, s4
 from app.helpers.finance.store import Store, in_transaction, new_uuid
 from app.helpers.finance.wallets import WalletError
+from app.helpers.flight import outcomes
 
 EVENT = "offline_entry"
 MODEL = "App\\Modules\\Finance\\Models\\FinOfflineEntry"
@@ -160,6 +161,10 @@ def _refund(s: Store, e: Dict[str, Any], data: Dict[str, Any], ctx: Context) -> 
     numbers = list(data.get("tickets") or [])
     # A refunded ticket can get a second refund later (unused taxes), under its own airline reference
     tickets = _tickets(s, int(e["booking_id"]), numbers, statuses=("ISSUED", "REFUNDED"))
+    for number in numbers:
+        if outcomes.return_is_open(int(e["booking_id"]), number, (outcomes.UNKNOWN,), s):
+            _refuse(f"The online void or refund of ticket {number} is still being checked with the airline. Wait for the "
+                    f"result in Pending Outcomes, or the same refund could be paid twice.", "being_checked")
     result = _posted_once(booking.refund_tickets(int(e["booking_id"]), numbers, _amount(data, "amount"), BASE_CURRENCY,
                                                  ctx, store=s, reference=e["reference"]))
     for t in tickets:

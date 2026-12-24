@@ -55,7 +55,7 @@ class UnknownVoidTest(FinanceTestCase):
         self.assertTrue(outcomes.is_open(self.booking_id))
         with self.assertRaises(BookingBusyError):
             self.void()
-        self.assertFalse(outcomes.void_is_open(self.booking_id, "another passenger's ticket"))
+        self.assertFalse(outcomes.return_is_open(self.booking_id, "another passenger's ticket"))
 
     def test_a_voided_ticket_is_paid_back_and_its_seats_released(self):
         self.lost_void()
@@ -73,7 +73,7 @@ class UnknownVoidTest(FinanceTestCase):
         self.assertEqual(self.check(live=True)["released"], 1)
         self.assertWallet(self.agency_id, 200000 - NET)
         self.assertFalse(self.svc.cancel_itinerary.called)
-        self.assertFalse(outcomes.void_is_open(self.booking_id, self.number))     # it can be voided again
+        self.assertFalse(outcomes.return_is_open(self.booking_id, self.number))     # it can be voided again
 
     def test_a_ticket_the_airline_no_longer_lists_waits_for_a_person(self):
         self.lost_void()

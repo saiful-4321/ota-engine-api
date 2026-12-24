@@ -25,6 +25,7 @@ from app.models.otadb.AtRefundItem import AtRefundItem
 from app.models.otadb.AtBookingStatusHistory import AtBookingStatusHistory
 from app.models.otadb.AtAuditEvent import AtAuditEvent
 from app.helpers.common import get_ota_db_session, write_log
+from app.helpers.finance.money import q4, split
 from app.helpers.finance.store import LOCAL_TZ, local_now
 from app.utils.currency import convert_to_bdt, normalize_rate, DEFAULT_CURRENCY
 from app.helpers.pricing.flight_fare import passenger_type
@@ -1935,8 +1936,9 @@ def log_refund(
     supplier_reference: Optional[str] = None,
     reason: Optional[str] = None,
     user_id: Optional[str] = None,
+    booking_status: Optional[str] = None,
 ) -> bool:
-    """Creates the refund record (amounts stored in BDT) and marks the tickets REFUNDED."""
+    """Creates the refund record (amounts stored in BDT), marks the tickets REFUNDED and sets the booking's status."""
     db = next(get_ota_db_session())
     try:
         booking = _find_booking(db, pnr)
@@ -1964,19 +1966,29 @@ def log_refund(
             AtFlightTicket.booking_id == booking.id,
             AtFlightTicket.ticket_number.in_(ticket_numbers),
         ).all()
-        per_ticket = Decimal(len(tickets) or 1)
+        # Each ticket's part follows its own fare: an infant's ticket gets an infant's part
+        fares = [Decimal(str(t.total_amount or 0)) for t in tickets]
+        weights = fares if fares and all(f > 0 for f in fares) else [Decimal(1)] * (len(tickets) or 1)
         amount_bdt = convert_to_bdt(amount, currency or DEFAULT_CURRENCY, rate)
         penalty_bdt = convert_to_bdt(penalty, currency or DEFAULT_CURRENCY, rate)
-        for ticket in tickets or [None]:
+        parts = zip(tickets or [None], split(q4(amount_bdt), weights), split(q4(penalty_bdt), weights))
+        for ticket, ticket_amount, ticket_penalty in parts:
             db.add(AtRefundItem(
                 refund_id=refund.id,
                 ticket_id=ticket.id if ticket else None,
-                refund_amount=amount_bdt / per_ticket,
-                penalty_amount=penalty_bdt / per_ticket,
+                refund_amount=ticket_amount,
+                penalty_amount=ticket_penalty,
             ))
             if ticket:
                 ticket.status = "REFUNDED"
                 ticket.ticket_status = "REFUNDED"
+
+        old_status = booking.status
+        if booking_status and booking_status != old_status:
+            booking.status = booking_status
+            booking.booking_status = booking_status
+            db.add(AtBookingStatusHistory(booking_id=booking.id, old_status=old_status, new_status=booking_status,
+                                          remarks="REFUND via API"))
 
         db.add(AtAuditEvent(
             booking_id=booking.id,

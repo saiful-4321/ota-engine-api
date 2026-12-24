@@ -106,6 +106,34 @@ def fee_preview(event: str, booking_id: Optional[int], agency_id: Optional[int],
         return None
 
 
+class _PreviewOnly(Exception):
+    """Ends the preview's transaction without saving it."""
+
+
+def refund_preview(booking_id: int, agency_id: Optional[int], tickets: Sequence[str], amount: Any, currency: str,
+                   ctx: Context) -> Optional[Dict[str, Any]]:
+    """
+    What a refund would pay this agency: the real posting, rolled back. None when it can't be worked out.
+    `to_wallet` is after our fee; `settles_pay_later` pays off an unpaid ticket instead of reaching the wallet.
+    """
+    from app.helpers.finance.money import D
+    from app.helpers.finance.store import finance_transaction
+    result: Dict[str, Any] = {}
+    try:
+        with finance_transaction() as s:
+            result = booking.refund_tickets(booking_id, tickets, amount or 0, currency, ctx, store=s)
+            raise _PreviewOnly()
+    except _PreviewOnly:
+        pass
+    except Exception as exc:
+        write_log(f"Refund preview failed (booking {booking_id}): {exc}", source=_SOURCE, type="warning")
+        return None
+    mine = next((t for t in result.get("tiers") or [] if str(t["agency_id"]) == str(agency_id)), {"amount": "0"})
+    credited, fee = D(mine.get("to_wallet", mine["amount"])), D(mine.get("fee") or 0)
+    return {"to_wallet": str(credited - fee), "settles_pay_later": str(D(mine["amount"]) - credited), "fee": str(fee),
+            "commission_taken_back": str(D(mine.get("commission_recalled") or 0)), "currency": "BDT"}
+
+
 def is_unknown_outcome(exc: Exception) -> bool:
     """No clear answer from the supplier: the action may or may not have happened, so money must stay held."""
     import requests

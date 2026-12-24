@@ -306,8 +306,12 @@ class MessageTest(unittest.TestCase):
         self.assertIn("We are checking the result with the airline", told)
         self.assertIn("If the void time is about to end", told)
 
-    def test_a_refund_is_not_checked_by_us(self):
+    def test_a_lost_refund_is_checked_and_must_not_be_repeated(self):
         told = describe(SupplierError("HTTP 502", outcome_unknown=True), "refund")["user_message"]
+        self.assertIn("We are checking the result with the airline: do not refund again", told)
+
+    def test_a_cancellation_is_not_checked_by_us(self):
+        told = describe(SupplierError("HTTP 502", outcome_unknown=True), "cancel")["user_message"]
         self.assertIn("Check the booking before trying again.", told)
         self.assertNotIn("We are checking", told)
 

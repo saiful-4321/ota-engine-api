@@ -443,6 +443,8 @@ class RefundTicketRequest(RefundQuoteRequest):
     confirmed_refund_amount: float = Field(..., ge=0, description="Refund amount the customer accepted (from /ticket/refund/quote)")
     confirmed_currency: Optional[str] = Field(None, description="Currency of confirmed_refund_amount")
     reason: Optional[str] = Field(None, max_length=255, description="Reason recorded on the refund")
+    cancel_itinerary: bool = Field(True, description="After the last live ticket on the PNR, also cancel the flights so the "
+                                                     "seats are released (avoids airline no-show charges).")
 
 class SeatMapRequest(BaseModel):
     pnr: Optional[str] = Field(None, description="Optional. When given, the seat map is fetched from the supplier that made this booking.")

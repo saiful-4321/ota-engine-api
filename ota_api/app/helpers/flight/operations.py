@@ -485,8 +485,9 @@ def cancel_pnr(request: CancelItineraryRequest, query_supplier: Optional[str], c
         )
     formatted = format_cancel_response(svc.integration_provider, svc.cancel_itinerary(request))
     if isinstance(formatted, dict) and formatted.get("status") == "success":
-        log_ticket_status_change(request.pnr, [], "CANCELLED", "CANCEL",
-                                 user_id=caller.user_id, booking_status="CANCELLED")
+        refunded = str((snapshot or {}).get("status") or "").upper() == "REFUNDED"      # only its seats were left
+        log_ticket_status_change(request.pnr, [], "CANCELLED", "CANCEL", user_id=caller.user_id,
+                                 booking_status=None if refunded else "CANCELLED")
         if snapshot:
             money_hooks.safely("Release booking hold", money.release_holds, snapshot["booking_id"], "cancel",
                                "Booking cancelled", Context.from_caller(caller))
@@ -653,9 +654,7 @@ def void_ticket(request: VoidTicketRequest, query_supplier: Optional[str], calle
     snapshot = _booking(request.pnr, caller, "void")
     number = assert_voidable(snapshot, request.ticket_number)
     booking_id = int(snapshot["booking_id"])
-    if outcomes.void_is_open(booking_id, number):
-        raise BookingBusyError(f"The last void of ticket {number} is still being checked with the airline. Wait until "
-                               f"the result is confirmed. Our staff can see it in Pending Outcomes.")
+    _refuse_while_returning(booking_id, [number])
     svc = resolve_request_service(request, query_supplier, snapshot, post_booking=True,
                                   system_job=caller is BACKGROUND)   # pay-later auto-void always runs (PM-R3-4)
     ctx = Context.from_caller(caller)
@@ -700,21 +699,28 @@ def finish_void(svc: Any, snapshot: Dict[str, Any], pnr: str, number: str, cance
 
     # A voided PNR still holds its seats: release them, or the airline charges a no-show (ADM)
     if remaining == [] and cancel_itinerary:
-        try:
-            cancelled = format_cancel_response(
-                svc.integration_provider, svc.cancel_itinerary(CancelItineraryRequest(pnr=pnr)))
-            if isinstance(cancelled, dict) and cancelled.get("status") == "success":
-                body["itinerary_cancelled"] = True
-                body["message"] += "; flights cancelled"
-                log_ticket_status_change(pnr, [], "CANCELLED", "CANCEL", user_id=user_id,
-                                         booking_status="CANCELLED", details={"after": "VOID"})
-            else:
-                body["warning"] = f"Ticket voided but the flights could not be cancelled: {cancelled}. The seats are still booked: cancel the booking, or the airline may charge a no-show."
-        except Exception as exc:
-            body["warning"] = f"Ticket voided but the flights could not be cancelled: {exc}. The seats are still booked: cancel the booking, or the airline may charge a no-show."
+        _release_seats(svc, pnr, body, "voided", user_id, booking_status="CANCELLED")
     elif remaining is None:
         body["warning"] = "Ticket voided. The flights were left booked because the remaining tickets could not be checked."
     return body
+
+
+def _release_seats(svc: Any, pnr: str, body: Dict[str, Any], done: str, user_id: Optional[str],
+                   booking_status: Optional[str]) -> None:
+    """Cancels the flights after the last ticket was voided or refunded. A failure becomes a warning: the ticket is done."""
+    try:
+        cancelled = format_cancel_response(svc.integration_provider, svc.cancel_itinerary(CancelItineraryRequest(pnr=pnr)))
+        problem = None if isinstance(cancelled, dict) and cancelled.get("status") == "success" else cancelled
+    except Exception as exc:
+        problem = exc
+    if problem is not None:
+        body["warning"] = (f"Ticket {done} but the flights could not be cancelled: {problem}. The seats are still booked: "
+                           f"cancel the booking, or the airline may charge a no-show.")
+        return
+    body["itinerary_cancelled"] = True
+    body["message"] += "; flights cancelled"
+    log_ticket_status_change(pnr, [], "CANCELLED", "CANCEL", user_id=user_id, booking_status=booking_status,
+                             details={"after": done})
 
 
 # ── Exchange (reissue) ───────────────────────────────────────────────────────
@@ -1073,26 +1079,45 @@ def _record_unknown_exchange(request: ExchangeTicketRequest, saved: Dict[str, An
 
 # ── Refund ───────────────────────────────────────────────────────────────────
 
+def _refuse_waiver(request: RefundQuoteRequest) -> None:
+    """The suppliers price a refund without the waiver, so the wallet would get another amount than the airline pays."""
+    if request.waiver_code:
+        raise ValueError("A refund with an airline waiver code can't be made here. Refund it at the ticketing desk and "
+                         "enter it under Offline Tickets.")
+
+
+def _refuse_while_returning(booking_id: int, numbers: List[str]) -> None:
+    for number in numbers:
+        if outcomes.return_is_open(booking_id, number):
+            raise BookingBusyError(f"The last void or refund of ticket {number} is still being checked with the airline. "
+                                   f"Wait until the result is confirmed. Our staff can see it in Pending Outcomes.")
+
+
 def quote_refund(request: RefundQuoteRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
     snapshot = _booking(request.pnr, caller)
-    for number in request.ticket_numbers:
-        assert_live_ticket(snapshot, number, "refunded")
+    numbers = [assert_live_ticket(snapshot, t, "refunded") for t in request.ticket_numbers]
+    _refuse_waiver(request)
+    booking_id = int(snapshot["booking_id"])
+    _refuse_while_returning(booking_id, numbers)
     svc = resolve_request_service(request, query_supplier, snapshot, post_booking=True)
     live = svc.quote_refund(request)
     body = format_refund_response(live)
-    if isinstance(body, dict) and snapshot:
-        # Our refund fee, so the agent sees what reaches the wallet before confirming
-        body["our_fee"] = money_hooks.fee_preview("refund", snapshot.get("booking_id"), snapshot.get("agency_id"),
-                                                  live.get("amount"), live.get("currency") or "BDT", len(request.ticket_numbers))
+    # What reaches the wallet, so the agent sees it before confirming
+    body["our_fee"] = money_hooks.fee_preview("refund", booking_id, snapshot.get("agency_id"), live.get("amount"),
+                                              live.get("currency") or "BDT", len(numbers))
+    body["wallet_preview"] = money_hooks.refund_preview(booking_id, snapshot.get("agency_id"), numbers, live.get("amount"),
+                                                        live.get("currency") or "BDT", Context.from_caller(caller))
     return body
 
 
 @one_at_a_time
 def refund_ticket(request: RefundTicketRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
-    user_id = caller.user_id
     snapshot = _booking(request.pnr, caller, "refund")
     # Sabre refunds by ticket number alone, so a number of another booking must never reach it
     numbers = [assert_live_ticket(snapshot, t, "refunded") for t in request.ticket_numbers]
+    _refuse_waiver(request)
+    booking_id = int(snapshot["booking_id"])
+    _refuse_while_returning(booking_id, numbers)
     svc = resolve_request_service(request, query_supplier, snapshot, post_booking=True,
                                   system_job=caller is BACKGROUND)   # pay-later auto-refund always runs (PM-R3-4)
 
@@ -1107,18 +1132,47 @@ def refund_ticket(request: RefundTicketRequest, query_supplier: Optional[str], c
                             supplier_tolerance(svc), request.confirmed_currency, _public_quote(live))
 
     # 3. Refund
-    response = svc.refund_ticket(request, live)
-    record_saved = log_refund(
-        request.pnr, numbers, live["amount"], live["penalty"], live["currency"],
-        reason=request.reason, user_id=user_id,
-    )
-    formatted = format_refund_response(live, response)
-    formatted["record_saved"] = record_saved
-    # Credit the supplier's refund (capped at what the tickets were charged)
-    if snapshot and snapshot.get("booking_id"):
-        formatted["wallet"] = money_hooks.refunded(int(snapshot["booking_id"]), numbers,
-                                                   live["amount"], live["currency"] or "BDT", Context.from_caller(caller))
-    return formatted
+    ctx = Context.from_caller(caller)
+    terms = {"amount": live["amount"], "penalty": live["penalty"], "currency": live["currency"] or "BDT",
+             "reason": request.reason, "cancel_itinerary": request.cancel_itinerary}
+    try:
+        response = svc.refund_ticket(request, live)
+    except Exception as exc:
+        if money_hooks.is_unknown_outcome(exc):      # the resolver job asks the supplier; no money moves until then
+            outcomes.record_unknown(
+                "refund", pnr=request.pnr, booking_id=booking_id, agency_id=snapshot.get("agency_id"),
+                supplier_code=svc.supplier_code, supplier_id=snapshot.get("supplier_id"), error=exc,
+                payload={"ticket_numbers": numbers, "tickets_before": numbers, "ctx": ctx.to_dict(), **terms})
+        raise
+    body = {**format_refund_response(live, response), "itinerary_cancelled": False}
+    return finish_refund(svc, snapshot, request.pnr, numbers, terms, ctx, caller.user_id, body)
+
+
+def finish_refund(svc: Any, snapshot: Dict[str, Any], pnr: str, numbers: List[str], terms: Dict[str, Any], ctx: Context,
+                  user_id: Optional[str], body: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    The airline refunded the tickets: pay the wallet, record it, and release the seats after the last ticket.
+    The wallet goes first: it posts once however often this runs, so a REFUNDED ticket is always a paid one.
+    """
+    body["wallet"] = money_hooks.refunded(int(snapshot["booking_id"]), numbers, terms["amount"], terms["currency"], ctx)
+    left = [t for t in snapshot.get("issued_tickets") or [] if t not in numbers]
+    body["record_saved"] = log_refund(pnr, numbers, terms["amount"], terms["penalty"], terms["currency"],
+                                      reason=terms.get("reason"), user_id=user_id,
+                                      booking_status="PARTIAL_REFUNDED" if left else "REFUNDED")
+    if left or not terms.get("cancel_itinerary") or snapshot.get("unflown_segments") == 0:
+        return body
+
+    refunded = {ticket_digits(t) for t in numbers}
+    try:
+        others = [t for t in _live_tickets(svc, pnr, snapshot) if t not in refunded]
+    except Exception as exc:
+        write_log(f"[Refund] Could not list tickets on {pnr} after the refund: {exc}",
+                  source="flight.operations.refund_ticket", type="warning")
+        body["warning"] = "Ticket refunded. The flights were left booked because the remaining tickets could not be checked."
+        return body
+    if not others:
+        _release_seats(svc, pnr, body, "refunded", user_id, booking_status=None)     # the booking stays Refunded
+    return body
 
 
 # ── Pay later: cancel an unpaid ticket at its deadline ──────────────────────
