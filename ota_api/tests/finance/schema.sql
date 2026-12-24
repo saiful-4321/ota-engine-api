@@ -616,3 +616,23 @@ CREATE TABLE "fin_bank_accounts" (
     "type" TEXT NOT NULL,
     "is_active" INTEGER NOT NULL DEFAULT '1'
 );
+
+CREATE TABLE "at_flight_pending_outcomes" (
+    "id" INTEGER PRIMARY KEY AUTOINCREMENT,
+    "uuid" TEXT NOT NULL,
+    "operation" TEXT NOT NULL,
+    "pnr" TEXT NOT NULL,
+    "booking_id" INTEGER,
+    "agency_id" INTEGER,
+    "supplier_code" TEXT,
+    "supplier_id" INTEGER,
+    "quote_id" TEXT,
+    "payload" TEXT NOT NULL,
+    "status" TEXT NOT NULL DEFAULT 'unknown',
+    "attempts" INTEGER NOT NULL DEFAULT '0',
+    "last_error" TEXT,
+    "resolution" TEXT,
+    "resolved_at" TEXT,
+    "created_at" TEXT,
+    "updated_at" TEXT
+);

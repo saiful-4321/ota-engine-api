@@ -59,7 +59,8 @@ from app.helpers.pricing.service import (
 )
 from app.helpers.pricing.flight_fare import booking_pax
 from app.utils.flight.errors import (
-    ExchangeInProgressError, OperationNotSupportedError, PartialExchangeError, PolicyBlockedError, PriceChangedError,
+    BookingBusyError, ExchangeInProgressError, OperationNotSupportedError, PartialExchangeError, PolicyBlockedError,
+    PriceChangedError,
 )
 from app.models.flight_schemas import (
     BaggageAllowanceRequest, CancelItineraryRequest, ExchangeQuoteRequest, ExchangeTicketRequest,
@@ -651,49 +652,66 @@ def void_ticket(request: VoidTicketRequest, query_supplier: Optional[str], calle
     user_id = caller.user_id
     snapshot = _booking(request.pnr, caller, "void")
     number = assert_voidable(snapshot, request.ticket_number)
+    booking_id = int(snapshot["booking_id"])
+    if outcomes.void_is_open(booking_id, number):
+        raise BookingBusyError(f"The last void of ticket {number} is still being checked with the airline. Wait until "
+                               f"the result is confirmed. Our staff can see it in Pending Outcomes.")
     svc = resolve_request_service(request, query_supplier, snapshot, post_booking=True,
                                   system_job=caller is BACKGROUND)   # pay-later auto-void always runs (PM-R3-4)
-    response = svc.void_ticket(request)
+    ctx = Context.from_caller(caller)
+    try:
+        response = svc.void_ticket(request)
+    except Exception as exc:
+        if money_hooks.is_unknown_outcome(exc):      # the resolver job asks the supplier; no money moves until then
+            outcomes.record_unknown(
+                "void", pnr=request.pnr, booking_id=booking_id, agency_id=snapshot.get("agency_id"),
+                supplier_code=svc.supplier_code, supplier_id=snapshot.get("supplier_id"), error=exc,
+                payload={"ticket_number": number, "tickets_before": [number], "ctx": ctx.to_dict(),
+                         "cancel_itinerary": request.cancel_itinerary})
+        raise
 
     errors = response.get("errors") if isinstance(response, dict) else None
     if errors:
         return {"status": "error", "message": "Void failed", "errors": errors}
 
-    body: Dict[str, Any] = {"status": "success", "message": f"Ticket {request.ticket_number} voided",
-                            "supplier_response": response, "itinerary_cancelled": False}
+    return {"supplier_response": response, **finish_void(svc, snapshot, request.pnr, number, request.cancel_itinerary, ctx, user_id)}
+
+
+def finish_void(svc: Any, snapshot: Dict[str, Any], pnr: str, number: str, cancel_itinerary: bool, ctx: Context,
+                user_id: Optional[str]) -> Dict[str, Any]:
+    """The airline voided the ticket: record it, give the money back, and release the seats after the last ticket."""
+    body: Dict[str, Any] = {"status": "success", "message": f"Ticket {number} voided", "itinerary_cancelled": False}
     try:
-        remaining: Optional[List[str]] = [t for t in _live_tickets(svc, request.pnr, snapshot) if t != ticket_digits(number)]
+        remaining: Optional[List[str]] = [t for t in _live_tickets(svc, pnr, snapshot) if t != ticket_digits(number)]
     except Exception as exc:
         # The void itself succeeded — only the follow-up check failed; never cancel without knowing
         remaining = None
-        write_log(f"[Void] Could not list tickets on {request.pnr} after voiding: {exc}",
+        write_log(f"[Void] Could not list tickets on {pnr} after voiding: {exc}",
                   source="flight.operations.void_ticket", type="warning")
 
     body["record_saved"] = log_ticket_status_change(
-        request.pnr, [number], "VOIDED", "VOID",
+        pnr, [number], "VOIDED", "VOID",
         user_id=user_id, booking_status="VOIDED" if remaining == [] else None,
     )
     body["remaining_tickets"] = remaining
 
     # Credit back exactly what this ticket was charged (the other tickets on the PNR stay charged)
-    if snapshot and snapshot.get("booking_id"):
-        body["wallet"] = money_hooks.voided(int(snapshot["booking_id"]), [number],
-                                            remaining == [], Context.from_caller(caller))
+    body["wallet"] = money_hooks.voided(int(snapshot["booking_id"]), [number], remaining == [], ctx)
 
     # A voided PNR still holds its seats: release them, or the airline charges a no-show (ADM)
-    if remaining == [] and request.cancel_itinerary:
+    if remaining == [] and cancel_itinerary:
         try:
             cancelled = format_cancel_response(
-                svc.integration_provider, svc.cancel_itinerary(CancelItineraryRequest(pnr=request.pnr)))
+                svc.integration_provider, svc.cancel_itinerary(CancelItineraryRequest(pnr=pnr)))
             if isinstance(cancelled, dict) and cancelled.get("status") == "success":
                 body["itinerary_cancelled"] = True
                 body["message"] += "; flights cancelled"
-                log_ticket_status_change(request.pnr, [], "CANCELLED", "CANCEL", user_id=user_id,
+                log_ticket_status_change(pnr, [], "CANCELLED", "CANCEL", user_id=user_id,
                                          booking_status="CANCELLED", details={"after": "VOID"})
             else:
-                body["warning"] = f"Ticket voided but the flights could not be cancelled: {cancelled}. Cancel the PNR (/pnr/cancel)."
+                body["warning"] = f"Ticket voided but the flights could not be cancelled: {cancelled}. The seats are still booked: cancel the booking, or the airline may charge a no-show."
         except Exception as exc:
-            body["warning"] = f"Ticket voided but the flights could not be cancelled: {exc}. Cancel the PNR (/pnr/cancel)."
+            body["warning"] = f"Ticket voided but the flights could not be cancelled: {exc}. The seats are still booked: cancel the booking, or the airline may charge a no-show."
     elif remaining is None:
         body["warning"] = "Ticket voided. The flights were left booked because the remaining tickets could not be checked."
     return body

@@ -1,7 +1,7 @@
 """
 app/helpers/flight/outcomes.py
 
-Unknown outcomes of ticket issue / reissue, and the job that settles them.
+Unknown outcomes of ticket issue / reissue / void, and the job that settles them.
 
 When the supplier times out (or a commit went through but its tickets can't be read back) we don't
 know whether tickets exist. operations.py then keeps every wallet hold, keeps the quote locked and
@@ -11,7 +11,8 @@ resolver job (`POST /flights/jobs/resolve-unknown`, run by the back office sched
 
   ticketed  new tickets are on the PNR → record them (log_ticket / log_reissue) and charge through
             the usual finance hooks (capture; a failed posting is queued as always), residuals too
-  released  no new tickets and nothing changed → release the hold (and the quote lock)
+  released  no new tickets and nothing changed → release the hold (and the quote lock); a void: the ticket is still live
+  voided    void only: the supplier shows the ticket as no longer live → record it, credit the wallet, release the seats
   partial   reissue only (Sabre): the itinerary changed but the ticket was not reissued → the stored
             reissue record (PQR) is read from the PNR and kept on the quote (hold_placed, no longer
             flagged unknown), ticket marked REISSUE_PENDING, hold extended, the quote unlocked so
@@ -51,6 +52,7 @@ KEEPALIVE_HOURS = 6        # manual rows: holds / quote lock re-extended (to +24
 _SOURCE = "flight.outcomes"
 
 UNKNOWN, TICKETED, RELEASED, PARTIAL, MANUAL = "unknown", "ticketed", "released", "partial", "manual"
+VOIDED = "voided"
 RESOLVED = "resolved"      # closed by a person (mark_resolved)
 OPEN_STATUSES = (UNKNOWN, MANUAL)
 
@@ -84,10 +86,18 @@ def _open_rows(limit: int) -> List[Dict[str, Any]]:
 
 
 def is_open(booking_id: int) -> bool:
-    """An issue or reissue of this booking is not settled yet: a ticket may exist."""
+    """An issue, reissue or void of this booking is not settled yet: which tickets are live is not certain."""
     with finance_transaction() as s:
         return bool(s.rows(f"SELECT id FROM {TABLE} WHERE booking_id = :b AND status IN (:unknown, :manual) LIMIT 1",
                            b=booking_id, unknown=UNKNOWN, manual=MANUAL))
+
+
+def void_is_open(booking_id: int, ticket_number: str) -> bool:
+    """A void of this ticket is not settled yet. The other passengers' tickets can still be voided."""
+    with finance_transaction() as s:
+        rows = s.rows(f"SELECT payload FROM {TABLE} WHERE booking_id = :b AND operation = 'void' "
+                      f"AND status IN (:unknown, :manual)", b=booking_id, unknown=UNKNOWN, manual=MANUAL)
+    return any(json.loads(r["payload"] or "{}").get("ticket_number") == ticket_number for r in rows)
 
 
 def _close(row: Dict[str, Any], status: str, resolution: Dict[str, Any]) -> None:
@@ -328,9 +338,39 @@ def _partial(row: Dict[str, Any], p: Dict[str, Any], svc: Any, ctx: Context, ori
                                          f"tickets the stored PQR {pqr}.", "pqr_number": pqr}
 
 
+# ── Void ─────────────────────────────────────────────────────────────────────
+
+def _resolve_void(row: Dict[str, Any], p: Dict[str, Any], svc: Any) -> Dict[str, Any]:
+    from app.helpers.flight import operations
+    from app.helpers.flight.logger import get_booking_snapshot
+    from app.helpers.flight.ticket_rules import ticket_digits
+
+    pnr, number = row["pnr"], p["ticket_number"]
+    listed = {ticket_digits(t["ticket_number"]): t["live"] for t in svc.ticket_status(pnr)["tickets"]}   # raises → stays unknown
+    live = listed.get(ticket_digits(number))
+    if live is not False and _too_early(row, svc):
+        raise RuntimeError(f"Ticket {number} is not shown as voided yet, but the supplier may still be working on it.")
+    if live is None:
+        return {"status": MANUAL, "reason": f"The supplier no longer lists ticket {number}, so the void can't be confirmed. "
+                                            f"Check it at the ticketing desk; no money was given back."}
+    if live:
+        write_log(f"VOID DID NOT HAPPEN — ticket {number} on PNR {pnr} is still live. Void it again before the void time "
+                  f"ends, or refund it.", source=_SOURCE, type="critical")
+        return {"status": RELEASED, "reason": f"Ticket {number} is still live: the void did not happen. Void it again."}
+
+    ctx = Context.from_dict(p.get("ctx"))
+    done = operations.finish_void(svc, get_booking_snapshot(pnr), pnr, number, bool(p.get("cancel_itinerary")), ctx, ctx.actor_id)
+    if not done["record_saved"]:
+        raise RuntimeError(f"Ticket {number} is voided but could not be saved in our records.")
+    if done.get("warning"):
+        write_log(f"PNR {pnr}: {done['warning']}", source=_SOURCE, type="critical")
+    return {"status": VOIDED, "tickets": [number], "wallet": done["wallet"], "warning": done.get("warning")}
+
+
 _RESOLVERS: Dict[str, Callable[[Dict[str, Any], Dict[str, Any], Any], Dict[str, Any]]] = {
     "issue": _resolve_issue,
     "reissue": _resolve_reissue,
+    "void": _resolve_void,
 }
 
 
@@ -350,7 +390,7 @@ def _settle(row: Dict[str, Any], service_for: Optional[Callable[[Dict[str, Any]]
 
 def resolve_pending(limit: int = 25, service_for: Optional[Callable[[Dict[str, Any]], Any]] = None) -> Dict[str, int]:
     """Asks the supplier about every open unknown outcome and settles it (see the module docstring)."""
-    stats = {TICKETED: 0, RELEASED: 0, PARTIAL: 0, UNKNOWN: 0, MANUAL: 0}
+    stats = {TICKETED: 0, RELEASED: 0, PARTIAL: 0, VOIDED: 0, UNKNOWN: 0, MANUAL: 0}
     for row in _open_rows(limit):
         try:
             stats[_settle(row, service_for)["status"]] += 1

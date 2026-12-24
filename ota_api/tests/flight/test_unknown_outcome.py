@@ -301,8 +301,13 @@ class MessageTest(unittest.TestCase):
             self.assertEqual((told["outcome"], told["error_code"]), ("unknown", "OUTCOME_UNKNOWN"))
             self.assertIn("We are checking the result with the airline: do not try again", told["user_message"])
 
-    def test_a_void_is_not_checked_by_us(self):
+    def test_a_lost_void_is_checked_and_the_void_time_is_mentioned(self):
         told = describe(SupplierError("HTTP 502", outcome_unknown=True), "void")["user_message"]
+        self.assertIn("We are checking the result with the airline", told)
+        self.assertIn("If the void time is about to end", told)
+
+    def test_a_refund_is_not_checked_by_us(self):
+        told = describe(SupplierError("HTTP 502", outcome_unknown=True), "refund")["user_message"]
         self.assertIn("Check the booking before trying again.", told)
         self.assertNotIn("We are checking", told)
 

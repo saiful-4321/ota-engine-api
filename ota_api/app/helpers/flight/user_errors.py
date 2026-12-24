@@ -108,9 +108,11 @@ _OUTCOME_MESSAGES = {
 }
 _UNKNOWN_ACTION = {"issue": "the ticket issue", "exchange": "the reissue", "void": "the void", "refund": "the refund",
                    "cancel": "the cancellation", "book": "the booking"}
-# Only issue and reissue are asked again by the resolver job (outcomes.py)
+# Issue, reissue and void are asked again by the resolver job (outcomes.py)
 _CHECKED_BY_US = ("We are checking the result with the airline: do not try again until it is confirmed. "
                   "The wallet hold is kept until then.")
+_VOID_CHECKED_BY_US = ("We are checking the result with the airline. The money is given back once the void is confirmed. "
+                       "If the void time is about to end, contact support now.")
 _CHECK_YOURSELF = "Check the booking before trying again."
 
 
@@ -129,7 +131,8 @@ def describe(exc: Exception, operation: Optional[str] = None, internal: bool = F
     if outcome in _OUTCOME_MESSAGES:
         error_code, template = _OUTCOME_MESSAGES[outcome]
         user_message = template.format(action=_UNKNOWN_ACTION.get(operation or "", "the request"),
-                                       next_step=_CHECKED_BY_US if operation in ("issue", "exchange") else _CHECK_YOURSELF)
+                                       next_step=_CHECKED_BY_US if operation in ("issue", "exchange") else
+                                       _VOID_CHECKED_BY_US if operation == "void" else _CHECK_YOURSELF)
     elif known:
         error_code, template = known
         user_message = template.format(state=state).strip()
