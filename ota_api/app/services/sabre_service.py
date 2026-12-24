@@ -550,6 +550,17 @@ def _requested_class_first(res: dict, booking_classes: list) -> dict:
     return {**res, "offers": [best] + [o for o in offers if o is not best]}
 
 
+# Sabre's error list: these say that nothing was voided or refunded, whatever else went wrong
+_NOTHING_DONE_TYPES = {"NO_TICKETS_VOIDED", "NO_TICKETS_REFUNDED"}
+_REQUEST_REFUSED = {"BAD_REQUEST", "UNAUTHORIZED", "RESOURCE_NOT_FOUND", "REQUEST_NOT_ALLOWED", "INVALID_DATA"}
+
+
+def _is_clear_refusal(errors: list) -> bool:
+    if any(e.get("type") in _NOTHING_DONE_TYPES for e in errors):
+        return True
+    return bool(errors) and all(e.get("category") in _REQUEST_REFUSED for e in errors)
+
+
 def _refund_penalty(ticket_penalties: Any) -> dict:
     """
     The one penalty that applies to a ticket. Sabre lists the penalty before and after departure as
@@ -610,6 +621,19 @@ class SabreFlightService(SabreBaseService):
     def _no_clear_answer(action: str, detail: Any) -> SupplierError:
         return SupplierError(f"{action}: Sabre gave no clear answer — the outcome is UNKNOWN. "
                              f"Retrieve the PNR to check before retrying. ({detail})", outcome_unknown=True)
+
+    def _assert_tickets_done(self, res: dict, done_key: str, numbers: list, action: str) -> None:
+        """
+        Sabre lists the voided / refunded tickets, and also answers HTTP 200 with `errors`. Passes only when every
+        ticket is listed. A refusal must be stated; anything else is unknown, and the airline is asked before money moves.
+        """
+        done = {str(t) for t in _as_list(res.get(done_key))}
+        if done.issuperset(numbers):
+            return
+        errors = [e for e in _as_list(res.get("errors")) if isinstance(e, dict)]
+        if not done and _is_clear_refusal(errors):
+            raise SupplierError(f"{action} failed. Sabre refused it | Details: {json.dumps(errors)}", outcome_unknown=False)
+        raise self._no_clear_answer(action, f"not every ticket is listed as done | Details: {json.dumps(res)}")
 
     def _post_air_ticket(self, payload: dict, action: str) -> dict:
         """AirTicketRQ, for an issue or a reissue. An answer without a result status doesn't say what happened."""
@@ -1180,13 +1204,8 @@ class SabreFlightService(SabreBaseService):
         number = void_params.ticket_number
         res = self._post(SabreEndpoints.VOID_TICKET, {"tickets": [number]}, "Ticket voiding",
                          unknown_unless_clear=True)
-        if not res.get("errors"):
-            return res
-        # Sabre also answers HTTP 200 with `errors`: only warnings when the ticket is listed as voided
-        if number not in {str(t) for t in _as_list(res.get("voidedTickets"))}:
-            raise SupplierError(f"Ticket voiding failed. Sabre refused it | Details: {json.dumps(res['errors'])}",
-                                outcome_unknown=False)
-        return {**res, "errors": [], "warnings": res["errors"]}
+        self._assert_tickets_done(res, "voidedTickets", [number], "Ticket voiding")
+        return {**res, "errors": [], "warnings": _as_list(res.get("errors"))}
 
     # ── Exchange / Refund ────────────────────────────────────────────────────
 
@@ -1236,6 +1255,7 @@ class SabreFlightService(SabreBaseService):
         else:
             cancel = [f for f in flights if str(f.get("itemId")) in open_items]
         segments = [i + 1 for i, f in enumerate(flights) if f in cancel]
+        kept = [i + 1 for i, f in enumerate(flights) if str(f.get("itemId")) in open_items and f not in cancel]
         cancel_items = {str(f.get("itemId")) for f in cancel}
 
         # The exchange cancels these segments for the whole PNR and rebooks them for every seated
@@ -1256,7 +1276,8 @@ class SabreFlightService(SabreBaseService):
             (travelers[0] if len(travelers) == 1 else None)
         name_number = f"{(holder or {}).get('nameAssociationId') or traveler_index or 1}.1"
         seated = sum(1 for t in travelers if str(t.get("passengerCode") or t.get("type") or "ADT").upper() != "INF") or 1
-        return {"segments": segments, "name_number": name_number, "seated": seated}
+        return {"segments": segments, "kept_segments": kept, "name_number": name_number, "seated": seated,
+                "currency": (ticket.get("payment") or {}).get("currencyCode")}
 
     def _exchange_booking(self, pnr: str, ticket_number: str, new_segments: list, ctx: dict,
                           amount_specified: float, increase_tolerance: float, halt_on_decrease: bool,
@@ -1277,9 +1298,14 @@ class SabreFlightService(SabreBaseService):
                 "MarketingAirline": {"Code": p["marketing_airline"], "FlightNumber": flight_no},
             })
 
+        itinerary: dict = {"id": pnr}
+        if ctx.get("kept_segments"):
+            # Sabre exchanges only the flights named here and the new ones: an unnamed flight falls off the ticket
+            itinerary["SegmentPricing"] = {"SegmentSelect": [{"number": n} for n in ctx["kept_segments"]]}
+
         payload = {"ExchangeBookingRQ": {
             "version": "1.1.0",
-            "Itinerary": {"id": pnr},
+            "Itinerary": itinerary,
             "Cancel": {"Segment": [{"Number": n} for n in ctx["segments"]]},
             "AirBook": {
                 # Halt (change nothing) unless every new segment is confirmed by the airline
@@ -1316,7 +1342,7 @@ class SabreFlightService(SabreBaseService):
         return rs
 
     @staticmethod
-    def _parse_exchange_result(rs: dict) -> dict:
+    def _parse_exchange_result(rs: dict, ticket_currency: Optional[str] = None) -> dict:
         app = rs.get("ApplicationResults") or {}
         messages = _sabre_messages(app)
         confirmation = next(iter(_as_list(rs.get("ExchangeConfirmation"))), {}) or {}
@@ -1329,8 +1355,10 @@ class SabreFlightService(SabreBaseService):
         change_fee = sum(_to_float(c.get("Amount")) for c in _as_list(details.get("ChangeFeeInformation")) if isinstance(c, dict))
         fare_diff = sum(_to_float(t.get("Amount")) for t in _as_list(details.get("TransactionInformation")) if isinstance(t, dict))
         total_node = next(iter(_find_all(rs, "TotalFare")), {}) or {}
-        currency = details.get("CurrencyCode") or (total_node.get("CurrencyCode") if isinstance(total_node, dict) else None)
-        amount = _to_float(returned) if returned is not None else (fare_diff + change_fee if details else None)
+        currency = (details.get("CurrencyCode") or (total_node.get("CurrencyCode") if isinstance(total_node, dict) else None)
+                    or ticket_currency)       # the price comparison itself names no currency
+        # Only Sabre's own total counts: the details can say 0.00 while value is given back
+        amount = _to_float(returned) if returned is not None else None
         # A negative amount is value given back (downgrade): nothing to collect, the rest is a residual
         # Refundability from the residual's own level only (the amountReturned node; residual-specific keys
         # on ExchangeDetails) — never a ChangeFeeInformation / tax `Refundable` nested below (N5)
@@ -1376,7 +1404,7 @@ class SabreFlightService(SabreBaseService):
                                      getattr(params, "replaced_segments", None))
         rs = self._exchange_booking(params.pnr, params.original_ticket_number, params.new_flight_segments, ctx,
                                     amount_specified=-1, increase_tolerance=0, halt_on_decrease=True)
-        result = self._parse_exchange_result(rs)
+        result = self._parse_exchange_result(rs, ctx.get("currency"))
 
         if result["pqr_number"] and result["status"] == "Complete":
             # Price happened to equal the sentinel and Sabre committed: the exchange is already stored
@@ -1458,7 +1486,7 @@ class SabreFlightService(SabreBaseService):
                 amount_specified=float(params.confirmed_amount), increase_tolerance=float(ctx.get("tolerance", 1)),
                 halt_on_decrease=False, commit=True,
             )
-            result = self._parse_exchange_result(rs)
+            result = self._parse_exchange_result(rs, ctx.get("currency"))
             if not result["pqr_number"] or result["status"] != "Complete":
                 if result["amount"] is not None and result["amount"] > float(params.confirmed_amount) + float(ctx.get("tolerance", 1)):
                     raise PriceChangedError(
@@ -1544,18 +1572,10 @@ class SabreFlightService(SabreBaseService):
         Submits the refund via Booking Management refundFlightTickets. Called only after the
         controller re-quoted with quote_refund() and the price guard accepted the amount.
         """
-        payload: dict = {"tickets": [{"number": t} for t in params.ticket_numbers]}
-        if params.waiver_code:
-            payload["refundQualifiers"] = {"waiverCode": params.waiver_code}
+        payload = {"tickets": [{"number": t} for t in params.ticket_numbers]}
         res = self._post(SabreEndpoints.REFUND_FLIGHT_TICKETS, payload, "Ticket refund",
                          timeout=90, unknown_unless_clear=True)
-        # Sabre also answers HTTP 200 with `errors`: such a refund must never be paid out as done
-        done = {str(t) for t in _as_list(res.get("refundedTickets"))}
-        if res.get("errors") and not done.issuperset(params.ticket_numbers):
-            if done:
-                raise self._no_clear_answer("Ticket refund", f"only some tickets were refunded | Details: {json.dumps(res)}")
-            raise SupplierError(f"Ticket refund failed. Sabre refused it | Details: {json.dumps(res['errors'])}",
-                                outcome_unknown=False)
+        self._assert_tickets_done(res, "refundedTickets", params.ticket_numbers, "Ticket refund")
         return res
 
     # ── Ancillaries ──────────────────────────────────────────────────────────

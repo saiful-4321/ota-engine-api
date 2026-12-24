@@ -194,9 +194,19 @@ class SabreRefundAnswerTest(FinanceTestCase):
         return caught.exception.outcome_unknown
 
     def test_errors_are_a_refusal_unless_some_tickets_were_refunded(self):
-        error = {"errors": [{"description": "NOT REFUNDED"}]}
+        error = {"errors": [{"type": "NO_TICKETS_REFUNDED", "category": "WARNING", "description": "No tickets were refunded."}]}
         self.assertIs(self.outcome(error), False)
         self.assertIs(self.outcome({**error, "refundedTickets": ["1571234567890"]}), True)
+
+    def test_an_answer_that_does_not_say_what_happened_is_unknown(self):
+        for answer in ({}, {"errors": [{"category": "INTERNAL_SERVER_ERROR", "type": "UNKNOWN_ERROR"}]},
+                       {"errors": [{"category": "WARNING", "type": "REFUND_TICKET_PROBLEM"}]},
+                       {"errors": [{"category": "BAD_REQUEST"}, {"category": "INTERNAL_SERVER_ERROR"}]}):
+            with self.subTest(answer):
+                self.assertIs(self.outcome(answer), True)
+
+    def test_automated_refunds_switched_off_is_a_refusal(self):
+        self.assertIs(self.outcome({"errors": [{"category": "UNAUTHORIZED", "type": "AUTOMATED_REFUNDS_INACTIVE"}]}), False)
 
     def test_a_warning_next_to_all_tickets_is_a_refund(self):
         self.refund({"errors": [{"description": "note"}], "refundedTickets": ["1571234567890", "1571234567891"]})
