@@ -1,7 +1,7 @@
-from datetime import datetime
 from sqlalchemy import Column, String, BigInteger, TIMESTAMP, ForeignKey, Enum, Text
 from sqlalchemy.orm import relationship
 from databases.database import OtaDbBase
+from app.utils.clock import local_now
 
 class AtBookingStatusHistory(OtaDbBase):
     __tablename__ = "at_booking_status_history"
@@ -14,7 +14,7 @@ class AtBookingStatusHistory(OtaDbBase):
     
     remarks     = Column(Text, nullable=True)
     changed_by  = Column(String(36), nullable=True) # UUID of user who changed status
-    created_at  = Column(TIMESTAMP, nullable=False, default=datetime.utcnow)
+    created_at  = Column(TIMESTAMP, nullable=False, default=local_now)
 
     # Relationships
     booking = relationship("AtBooking", back_populates="history")

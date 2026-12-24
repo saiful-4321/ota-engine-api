@@ -1,8 +1,8 @@
 import uuid
-from datetime import datetime
 from sqlalchemy import Column, String, Integer, BigInteger, DECIMAL, TIMESTAMP, ForeignKey, CHAR
 from sqlalchemy.orm import relationship
 from databases.database import OtaDbBase
+from app.utils.clock import local_now
 
 
 class AtAncillary(OtaDbBase):
@@ -34,8 +34,8 @@ class AtAncillary(OtaDbBase):
     markup_amount      = Column(DECIMAL(12, 2), nullable=False, default=0)
     amount             = Column(DECIMAL(12, 2), nullable=False, default=0)
     currency_code      = Column(CHAR(3), nullable=False, default='BDT')
-    created_at         = Column(TIMESTAMP, nullable=True, default=datetime.utcnow)
-    updated_at         = Column(TIMESTAMP, nullable=True, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at         = Column(TIMESTAMP, nullable=True, default=local_now)
+    updated_at         = Column(TIMESTAMP, nullable=True, default=local_now, onupdate=local_now)
 
     # Relationships
     booking   = relationship("AtBooking", back_populates="ancillaries")

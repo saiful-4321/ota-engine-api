@@ -1,7 +1,7 @@
-from datetime import datetime
 from sqlalchemy import Column, String, Integer, BigInteger, TIMESTAMP, ForeignKey, Text
 from sqlalchemy.orm import relationship
 from databases.database import OtaDbBase
+from app.utils.clock import local_now
 
 class AtBookingSegment(OtaDbBase):
     """
@@ -54,8 +54,8 @@ class AtBookingSegment(OtaDbBase):
     baggage_allowance   = Column(String(50), nullable=True)
     baggage_info        = Column(Text, nullable=True)           # Legacy: free-text baggage
 
-    created_at          = Column(TIMESTAMP, nullable=False, default=datetime.utcnow)
-    updated_at          = Column(TIMESTAMP, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at          = Column(TIMESTAMP, nullable=False, default=local_now)
+    updated_at          = Column(TIMESTAMP, nullable=False, default=local_now, onupdate=local_now)
 
     # Legacy fields (kept for backward compat)
     segment_order       = Column(Integer, default=1, nullable=True)

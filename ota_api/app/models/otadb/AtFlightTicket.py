@@ -1,8 +1,8 @@
 import uuid
-from datetime import datetime
 from sqlalchemy import Column, String, TIMESTAMP, ForeignKey, BigInteger, Numeric
 from sqlalchemy.orm import relationship
 from databases.database import OtaDbBase
+from app.utils.clock import local_now
 
 class AtFlightTicket(OtaDbBase):
     """
@@ -38,11 +38,11 @@ class AtFlightTicket(OtaDbBase):
     original_ticket_id  = Column(BigInteger, ForeignKey("at_flight_tickets.id", ondelete="SET NULL"), nullable=True, index=True)
 
     # Timestamps
-    issued_at           = Column("issue_date", TIMESTAMP, nullable=True, default=datetime.utcnow)
+    issued_at           = Column("issue_date", TIMESTAMP, nullable=True, default=local_now)
     voided_at           = Column(TIMESTAMP, nullable=True)
     exchanged_at        = Column(TIMESTAMP, nullable=True)
-    created_at          = Column(TIMESTAMP, nullable=False, default=datetime.utcnow)
-    updated_at          = Column(TIMESTAMP, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at          = Column(TIMESTAMP, nullable=False, default=local_now)
+    updated_at          = Column(TIMESTAMP, nullable=False, default=local_now, onupdate=local_now)
     deleted_at          = Column(TIMESTAMP, nullable=True)
 
     # Backoffice columns (at_flight_tickets migration)

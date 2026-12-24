@@ -27,6 +27,7 @@ from app.models.flight_schemas import (
     HoldExpireRequest, PassengerUpdateRequest, SegmentCancelRequest, SplitPNRRequest, SSRRequest,
     TicketingDeadlineRequest, CancelItineraryRequest,
 )
+from app.utils.clock import to_utc
 from app.utils.flight import format_cancel_response
 from app.utils.flight.deadlines import find_deadlines, in_local_time, parse_duration_minutes
 from app.utils.flight.pnr_changes import check_passengers, check_segments, check_split
@@ -180,7 +181,7 @@ def _deadline_info(svc: Any, view: Dict[str, Any], booked: Optional[datetime.dat
     airline = sources[0]["deadline"] if sources else None
 
     hold_minutes = parse_duration_minutes((svc.config.raw_config or {}).get("hold_time_limit"))
-    hold = booked + offset + datetime.timedelta(minutes=hold_minutes) if booked and hold_minutes else None
+    hold = to_utc(booked) + offset + datetime.timedelta(minutes=hold_minutes) if booked and hold_minutes else None
 
     effective = min((d for d in (airline, hold) if d), default=None)
     return {

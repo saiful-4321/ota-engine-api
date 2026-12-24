@@ -38,10 +38,10 @@ CANCELLED_FLIGHT = ("HX", "XX")       # segment status: cancelled by the airline
 
 
 def _wait(limit: Optional[datetime.datetime], booked_at: Optional[datetime.datetime]) -> datetime.timedelta:
-    """How long until this PNR is read again. `booked_at` is UTC, `limit` is local time."""
+    """How long until this PNR is read again. Both times are local."""
     if limit:
         return SHORT_WAIT if datetime.timedelta(0) < limit - local_now() < SOON else NORMAL_WAIT
-    is_new = booked_at and datetime.datetime.utcnow() - booked_at < datetime.timedelta(days=1)
+    is_new = booked_at and local_now() - booked_at < datetime.timedelta(days=1)
     return SHORT_WAIT if is_new else LONG_WAIT
 
 
@@ -61,7 +61,7 @@ def refresh(limit: int = 10) -> Dict[str, int]:
     """Reads up to `limit` PNRs and saves their airline time limit."""
     counts = {"checked": 0, "saved": 0, "no_limit": 0, "gone": 0, "expired": 0, "failed": 0}
     redis, silent = RedisHelper(), set()
-    since = datetime.datetime.utcnow() - BOOKED_WITHIN
+    since = local_now() - BOOKED_WITHIN
 
     for booking in records.awaiting_ticket(since):
         if counts["checked"] >= limit:

@@ -1,8 +1,8 @@
 import uuid
-from datetime import datetime
 from sqlalchemy import Column, String, BigInteger, ForeignKey, DECIMAL, TIMESTAMP, CHAR, JSON, Text
 from sqlalchemy.orm import relationship
 from databases.database import OtaDbBase
+from app.utils.clock import local_now
 
 class AtFlightReissue(OtaDbBase):
     """
@@ -40,8 +40,8 @@ class AtFlightReissue(OtaDbBase):
     remarks             = Column(Text, nullable=True)
     processed_at        = Column(TIMESTAMP, nullable=True)
 
-    created_at          = Column(TIMESTAMP, nullable=True, default=datetime.utcnow)
-    updated_at          = Column(TIMESTAMP, nullable=True, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at          = Column(TIMESTAMP, nullable=True, default=local_now)
+    updated_at          = Column(TIMESTAMP, nullable=True, default=local_now, onupdate=local_now)
 
     # ── Relationships ──────────────────────────────────────────────────────
     booking          = relationship("AtBooking", back_populates="flight_reissues")

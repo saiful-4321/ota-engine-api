@@ -1,8 +1,8 @@
 import uuid
-from datetime import datetime
 from sqlalchemy import Column, String, Integer, BigInteger, TIMESTAMP, ForeignKey, DECIMAL, Boolean, CHAR, NUMERIC, JSON
 from sqlalchemy.orm import relationship, synonym
 from databases.database import OtaDbBase
+from app.utils.clock import local_now
 
 class AtPricingSnapshot(OtaDbBase):
     """
@@ -49,7 +49,7 @@ class AtPricingSnapshot(OtaDbBase):
     # `metadata` is a reserved name on SQLAlchemy models, hence the attribute name.
     pricing_metadata        = Column("metadata", JSON, nullable=True)
     
-    created_at              = Column(TIMESTAMP, nullable=False, default=datetime.utcnow)
+    created_at              = Column(TIMESTAMP, nullable=False, default=local_now)
 
     # Relationships
     booking              = relationship("AtBooking", back_populates="pricing_snapshots")

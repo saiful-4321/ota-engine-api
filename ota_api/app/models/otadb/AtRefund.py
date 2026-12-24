@@ -1,8 +1,8 @@
 import uuid
-from datetime import datetime
 from sqlalchemy import Column, String, DECIMAL, TIMESTAMP, ForeignKey, BigInteger, Text
 from sqlalchemy.orm import relationship
 from databases.database import OtaDbBase
+from app.utils.clock import local_now
 
 class AtRefund(OtaDbBase):
     """
@@ -38,8 +38,8 @@ class AtRefund(OtaDbBase):
     actioned_by         = Column(BigInteger, nullable=True)
 
     completed_at        = Column("processed_at", TIMESTAMP, nullable=True)
-    created_at          = Column(TIMESTAMP, nullable=False, default=datetime.utcnow)
-    updated_at          = Column(TIMESTAMP, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at          = Column(TIMESTAMP, nullable=False, default=local_now)
+    updated_at          = Column(TIMESTAMP, nullable=False, default=local_now, onupdate=local_now)
     deleted_at          = Column(TIMESTAMP, nullable=True)
 
     # Legacy fields

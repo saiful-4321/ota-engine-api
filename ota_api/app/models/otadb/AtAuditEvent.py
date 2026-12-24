@@ -1,7 +1,7 @@
-from datetime import datetime
 from sqlalchemy import Column, String, BigInteger, TIMESTAMP, ForeignKey, JSON
 from sqlalchemy.orm import relationship
 from databases.database import OtaDbBase
+from app.utils.clock import local_now
 
 
 class AtAuditEvent(OtaDbBase):
@@ -33,7 +33,7 @@ class AtAuditEvent(OtaDbBase):
     actor_id    = Column(String(50), nullable=True)     # user UUID, system name, etc.
     ip_address  = Column(String(45), nullable=True)
 
-    created_at  = Column(TIMESTAMP, nullable=False, default=datetime.utcnow)
+    created_at  = Column(TIMESTAMP, nullable=False, default=local_now)
 
     # Relationships
     booking = relationship("AtBooking", back_populates="audit_events")

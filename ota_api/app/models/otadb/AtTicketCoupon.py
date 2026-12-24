@@ -1,7 +1,7 @@
-from datetime import datetime
 from sqlalchemy import Column, String, Integer, BigInteger, TIMESTAMP, ForeignKey, Date
 from sqlalchemy.orm import relationship
 from databases.database import OtaDbBase
+from app.utils.clock import local_now
 
 
 class AtTicketCoupon(OtaDbBase):
@@ -37,8 +37,8 @@ class AtTicketCoupon(OtaDbBase):
     fare_basis        = Column(String(50), nullable=True)
     booking_class     = Column(String(10), nullable=True)
 
-    created_at     = Column(TIMESTAMP, nullable=False, default=datetime.utcnow)
-    updated_at     = Column(TIMESTAMP, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at     = Column(TIMESTAMP, nullable=False, default=local_now)
+    updated_at     = Column(TIMESTAMP, nullable=False, default=local_now, onupdate=local_now)
 
     # Relationships
     ticket  = relationship("AtFlightTicket", back_populates="coupons")

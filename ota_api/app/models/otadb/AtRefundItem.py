@@ -1,7 +1,7 @@
-from datetime import datetime
 from sqlalchemy import Column, BigInteger, DECIMAL, TIMESTAMP, ForeignKey
 from sqlalchemy.orm import relationship
 from databases.database import OtaDbBase
+from app.utils.clock import local_now
 
 
 class AtRefundItem(OtaDbBase):
@@ -22,7 +22,7 @@ class AtRefundItem(OtaDbBase):
     refund_amount     = Column(DECIMAL(18, 4), nullable=False, default=0.0000)
     penalty_amount    = Column(DECIMAL(18, 4), nullable=False, default=0.0000)
     tax_refund_amount = Column(DECIMAL(18, 4), nullable=False, default=0.0000)
-    created_at        = Column(TIMESTAMP, nullable=False, default=datetime.utcnow)
+    created_at        = Column(TIMESTAMP, nullable=False, default=local_now)
 
     # Relationships
     refund = relationship("AtRefund", back_populates="items")

@@ -1,8 +1,8 @@
 import uuid
-from datetime import datetime
 from sqlalchemy import Column, String, Integer, TIMESTAMP, ForeignKey, Enum, Date, BigInteger
 from sqlalchemy.orm import relationship
 from databases.database import OtaDbBase
+from app.utils.clock import local_now
 
 class AtBookingPassenger(OtaDbBase):
     """
@@ -42,8 +42,8 @@ class AtBookingPassenger(OtaDbBase):
     email                   = Column(String(255), nullable=True)
     phone                   = Column(String(50), nullable=True)
 
-    created_at              = Column(TIMESTAMP, nullable=False, default=datetime.utcnow)
-    updated_at              = Column(TIMESTAMP, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at              = Column(TIMESTAMP, nullable=False, default=local_now)
+    updated_at              = Column(TIMESTAMP, nullable=False, default=local_now, onupdate=local_now)
     deleted_at              = Column(TIMESTAMP, nullable=True)
 
     # Legacy fields (kept for Laravel backoffice compatibility)

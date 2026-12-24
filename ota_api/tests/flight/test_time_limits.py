@@ -86,7 +86,7 @@ class RefreshTest(unittest.TestCase):
     def add(self, pnr, limit=None, supplier="TP", booked_hours_ago=1, pcc="N3SL"):
         self.bookings.append({"booking_id": len(self.bookings) + 1, "pnr": pnr, "supplier_code": supplier, "supplier_id": 1,
                               "ticketing_time_limit": limit, "pcc": pcc,
-                              "booked_at": datetime.datetime.utcnow() - datetime.timedelta(hours=booked_hours_ago)})
+                              "booked_at": NOW - datetime.timedelta(hours=booked_hours_ago)})
 
     def refresh(self, later=False):
         """Only the counts that are not zero. `later`: after the waiting time of the last read."""

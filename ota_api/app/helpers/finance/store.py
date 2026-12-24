@@ -15,16 +15,10 @@ import uuid as uuid_lib
 from contextlib import contextmanager
 from typing import Any, Callable, Dict, Iterator, List, Optional
 
-import pytz
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
-LOCAL_TZ = pytz.timezone("Asia/Dhaka")
-
-
-def local_now() -> datetime.datetime:
-    return datetime.datetime.now(LOCAL_TZ).replace(tzinfo=None, microsecond=0)
-
+from app.utils.clock import LOCAL_TZ, local_now  # noqa: F401  (also imported from here)
 
 def new_uuid() -> str:
     return str(uuid_lib.uuid4())

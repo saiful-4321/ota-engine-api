@@ -1,8 +1,8 @@
 import uuid
-from datetime import datetime
 from sqlalchemy import Column, String, Integer, DECIMAL, NUMERIC, TIMESTAMP, ForeignKey, Enum, BigInteger, Boolean, text
 from sqlalchemy.orm import relationship
 from databases.database import OtaDbBase
+from app.utils.clock import local_now
 
 class AtBooking(OtaDbBase):
     """
@@ -36,8 +36,8 @@ class AtBooking(OtaDbBase):
     booking_expiry      = Column(TIMESTAMP, nullable=True, server_default=text("'1970-01-01 00:00:00'"))
     issued_at           = Column(TIMESTAMP, nullable=True)
     created_by          = Column(BigInteger, nullable=True)
-    created_at          = Column(TIMESTAMP, nullable=False, default=datetime.utcnow)
-    updated_at          = Column(TIMESTAMP, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at          = Column(TIMESTAMP, nullable=False, default=local_now)
+    updated_at          = Column(TIMESTAMP, nullable=False, default=local_now, onupdate=local_now)
     deleted_at          = Column(TIMESTAMP, nullable=True)
 
     # Legacy fields (kept for Laravel backoffice compatibility — Phase 4 cleanup)

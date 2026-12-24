@@ -718,7 +718,7 @@ def log_booking(
             supplier_booking_id = pnr,
             contact_email     = request.passengers[0].email if request.passengers and request.passengers[0].email else "",
             contact_phone     = request.passengers[0].phone if request.passengers and request.passengers[0].phone else "",
-            booking_date      = datetime.datetime.utcnow(),
+            booking_date      = local_now(),
             pcc               = pcc,
             ticketing_time_limit = ttl,
             booking_expiry    = ttl,
