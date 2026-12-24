@@ -1155,9 +1155,17 @@ class SabreFlightService(SabreBaseService):
                           unknown_unless_clear=True)
 
     def void_ticket(self, void_params: VoidTicketRequest) -> dict:
-        payload = {"tickets": [void_params.ticket_number], "confirmationId": void_params.pnr}
-        return self._post(SabreEndpoints.VOID_TICKET, payload, "Ticket voiding",
-                          unknown_unless_clear=True)
+        # Sabre takes ticket numbers or a PNR (= every ticket on it), never both
+        number = void_params.ticket_number
+        res = self._post(SabreEndpoints.VOID_TICKET, {"tickets": [number]}, "Ticket voiding",
+                         unknown_unless_clear=True)
+        if not res.get("errors"):
+            return res
+        # Sabre also answers HTTP 200 with `errors`: only warnings when the ticket is listed as voided
+        if number not in {str(t) for t in _as_list(res.get("voidedTickets"))}:
+            raise SupplierError(f"Ticket voiding failed. Sabre refused it | Details: {json.dumps(res['errors'])}",
+                                outcome_unknown=False)
+        return {**res, "errors": [], "warnings": res["errors"]}
 
     # ── Exchange / Refund ────────────────────────────────────────────────────
 
