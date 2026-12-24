@@ -530,6 +530,26 @@ def _sabre_ptc(ptc: Optional[str]) -> str:
     return "CNN" if ptc == "CHD" else ptc
 
 
+def _offer_classes(offer: dict) -> list:
+    """The booking class of each flight in an offer, e.g. ["Q", "Q"]."""
+    fares = [fare for item in _as_list(offer.get("items")) for fare in _as_list(item.get("fares"))]
+    components = _as_list(fares[0].get("fareComponents")) if fares else []
+    return [d.get("bookingClassCode") for c in components for d in _as_list(c.get("segmentDetails"))]
+
+
+def _requested_class_first(res: dict, booking_classes: list) -> dict:
+    """
+    flightCheck offers the flight in other booking classes too, often a dearer one first. Puts the cheapest
+    offer in the classes asked for on top; without one the order stays, and the client sees the new price.
+    """
+    offers = _as_list(res.get("offers"))
+    asked_for = [o for o in offers if _offer_classes(o) == booking_classes]
+    if not asked_for:
+        return res
+    best = min(asked_for, key=lambda o: _to_float((o.get("totalPrice") or {}).get("amount")))
+    return {**res, "offers": [best] + [o for o in offers if o is not best]}
+
+
 def _refund_penalty(ticket_penalties: Any) -> dict:
     """
     The one penalty that applies to a ticket. Sabre lists the penalty before and after departure as
@@ -788,7 +808,8 @@ class SabreFlightService(SabreBaseService):
                 travelers.append({"passengerTypeCode": _sabre_ptc(p.passenger_type)})
 
         payload = {"journeys": [{"flights": flights}], "travelers": travelers}
-        return self._post(SabreEndpoints.FLIGHT_CHECK, payload, "Flight pricing revalidation")
+        res = self._post(SabreEndpoints.FLIGHT_CHECK, payload, "Flight pricing revalidation")
+        return _requested_class_first(res, [f["bookingClass"] for f in flights])
 
     # ── Booking ──────────────────────────────────────────────────────────────
 

@@ -1003,6 +1003,28 @@ def format_ticketing_response(sabre_response: Dict[str, Any]) -> Dict[str, Any]:
         },
     }
 
+def _offer_price(offer: Dict[str, Any]) -> Dict[str, Any]:
+    """An offer's price for the whole party. Sabre gives each fare per traveler, one fare per passenger type."""
+    base, taxes, tax_codes = 0.0, 0.0, {}
+    fares = [fare for item in offer.get("items") or [] for fare in item.get("fares") or []]
+    for fare in fares:
+        total, travelers = fare.get("fareTotal") or {}, len(fare.get("travelers") or []) or 1
+        base += float(total.get("equivalentFare") or 0) * travelers
+        taxes += float(total.get("taxAmount") or 0) * travelers
+        for tax in total.get("taxes") or []:
+            code = tax.get("taxCode", "TAX")
+            tax_codes[code] = tax_codes.get(code, 0.0) + float(tax.get("amount") or 0) * travelers
+    if not fares:
+        return {}
+
+    total_price = offer.get("totalPrice") or {}
+    return {
+        "baseFare": round(base, 2),
+        "taxAmount": [{"code": c, "amount": round(a, 2)} for c, a in tax_codes.items()] or round(taxes, 2),
+        "totalAmount": float(total_price.get("amount") or 0) or round(base + taxes, 2),
+        "currency": total_price.get("currencyCode") or (fares[0].get("fareTotal") or {}).get("currencyCode"),
+    }
+
 def format_pricing_response(sabre_response: Dict[str, Any]) -> Dict[str, Any]:
     """
     Formats the Sabre flightCheck response into a premium, standardized structure.
@@ -1023,28 +1045,8 @@ def format_pricing_response(sabre_response: Dict[str, Any]) -> Dict[str, Any]:
     formatted_offers = []
     
     for offer in offers:
-        # Get fare breakdown from the first item/fare
-        fare_details = {}
-        items = offer.get("items", [])
-        if items:
-            fares = items[0].get("fares", [])
-            if fares:
-                fare_total = fares[0].get("fareTotal", {})
-                
-                tax_breakdown = []
-                for tax in fare_total.get("taxes", []):
-                    tax_breakdown.append({
-                        "code": tax.get("taxCode", "TAX"),
-                        "amount": tax.get("amount", 0)
-                    })
-                
-                fare_details = {
-                    "baseFare": fare_total.get("equivalentFare"),
-                    "taxAmount": tax_breakdown if tax_breakdown else fare_total.get("taxAmount"),
-                    "totalAmount": fare_total.get("amount"),
-                    "currency": fare_total.get("currencyCode")
-                }
-        
+        fare_details = _offer_price(offer)
+
         # Resolve itinerary for this offer
         offer_itinerary = []
         journey_refs = offer.get("journeyRefs", [])
@@ -1076,7 +1078,7 @@ def format_pricing_response(sabre_response: Dict[str, Any]) -> Dict[str, Any]:
             "validUntil": offer.get("validUntil")
         })
 
-    # For the main response, we use the first offer as the 'recommended' one
+    # The first offer is the one asked for (sabre_service.price_flight puts it first)
     main_offer = formatted_offers[0] if formatted_offers else {}
 
     return {
