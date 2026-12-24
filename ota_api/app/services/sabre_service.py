@@ -530,6 +530,16 @@ def _sabre_ptc(ptc: Optional[str]) -> str:
     return "CNN" if ptc == "CHD" else ptc
 
 
+def _refund_penalty(ticket_penalties: Any) -> dict:
+    """
+    The one penalty that applies to a ticket. Sabre lists the penalty before and after departure as
+    alternatives: {"applicability": "BEFORE_DEPARTURE", "penalty": {"amount": "18531.0", "currencyCode": "BDT"}}
+    """
+    options = [p for p in _as_list(ticket_penalties) if isinstance(p, dict)]
+    chosen = next((p for p in options if p.get("applicability") == "BEFORE_DEPARTURE"), options[0] if options else {})
+    return chosen["penalty"] if isinstance(chosen.get("penalty"), dict) else chosen
+
+
 class SabreFlightService(SabreBaseService):
 
     def __init__(self, config: Optional[SupplierConfig] = None):
@@ -1469,13 +1479,10 @@ class SabreFlightService(SabreBaseService):
                 continue
             amount += _to_float(node.get("total"))
             currency = currency or node.get("currencyCode")
-        for pen in _find_all(res, "refundPenalties"):
-            for p in _as_list(pen):
-                if isinstance(p, dict):
-                    # {"applicability": "BEFORE_DEPARTURE", "penalty": {"amount": "18531.0", "currencyCode": "BDT"}}
-                    node = p.get("penalty") if isinstance(p.get("penalty"), dict) else p
-                    penalty += _to_float(node.get("amount") or node.get("total"))
-                    currency = currency or node.get("currencyCode")
+        for ticket_penalties in _find_all(res, "refundPenalties"):
+            node = _refund_penalty(ticket_penalties)
+            penalty += _to_float(node.get("amount") or node.get("total"))
+            currency = currency or node.get("currencyCode")
         flags = _find_all(res, "isRefundable")
         if not flags or not all(bool(f) for f in flags):
             refundable = False
