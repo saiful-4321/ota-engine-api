@@ -64,6 +64,7 @@ from app.helpers.finance.store import Store, agency_name, in_transaction, new_uu
 from app.helpers.finance.wallets import (
     TX_FEE, TX_PAYMENT, TX_REFUND, WalletError, extend_hold, move, place_hold, release_hold,
 )
+from app.services.monitoring.activities import money_moved
 
 BOOKING_MODEL = "App\\Modules\\Flight\\Models\\AtBooking"
 
@@ -295,6 +296,8 @@ def _record(store: Store, *, booking_id: Optional[int], agency_id: int, wallet_i
             transaction_id: Optional[int] = None, ticket_id: Optional[int] = None,
             journal_entry_id: Optional[int] = None, note: Optional[str] = None) -> int:
     now = store.now()
+    money_moved(store.db, action=action, amount=s4(amount), reason=event, booking_id=booking_id, agency_id=agency_id,
+                tier=tier, note=note)
     return store.insert("fin_booking_wallet_entries", {
         "booking_id": booking_id, "reservation_key": key, "agency_id": agency_id, "wallet_id": wallet_id,
         "tier": tier, "action": action, "amount": s4(amount), "wallet_currency": BASE_CURRENCY,

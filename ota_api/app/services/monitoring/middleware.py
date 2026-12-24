@@ -2,6 +2,7 @@ import json
 import re
 from typing import Any, Dict
 
+from app.services.monitoring.activities import report_request
 from app.services.monitoring.masking import mask_answer
 from app.services.monitoring.reporter import RequestErrors, capture_log, current_request
 from app.services.monitoring.sender import sender
@@ -79,6 +80,7 @@ class MonitoringMiddleware:
             capture_log(str(exc), source="unhandled", exc=exc)
             raise
         finally:
+            report_request(request, answer.status or None, answer.message if answer.body else "")
             current_request.reset(token)
             request.finish(answer.status or None, mask_answer(answer.body) if answer.body else "")
 

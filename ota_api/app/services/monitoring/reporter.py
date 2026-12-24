@@ -41,6 +41,7 @@ class RequestErrors:
         self.request_id = self.headers.get("x-request-id") or str(uuid.uuid4())
         self.events: List[Dict[str, Any]] = []
         self.seen: List[BaseException] = []
+        self.booking: Dict[str, Any] = {}       # PNR and number of the booking it made or changed
         self.finished = False
 
     @property
