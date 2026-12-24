@@ -2,7 +2,7 @@
 
 import json
 
-from app.helpers.finance import offline, postings
+from app.helpers.finance import booking, offline, postings
 from app.helpers.finance.money import D
 
 from tests.finance.finance_db import NET, FinanceTestCase
@@ -48,7 +48,7 @@ class OfflineEntryTest(FinanceTestCase):
                              "2400": -120, "5100": 2000})
         made = self.row("at_bookings", booking_id)
         self.assertEqual((made["pnr_code"], made["gds_source"], made["status"]), ("OFF123", "OFFLINE", "TICKETED"))
-        self.assertEqual(D(self.ticket("157-1111111111")["total_amount"]), D(40000))
+        self.assertEqual(D(self.ticket("1571111111111")["total_amount"]), D(40000))
 
     def test_an_entry_posts_once(self):
         entry_id = self.entry("issue", {"tickets": [TICKET], **EARNINGS}, pnr="OFF123")
@@ -80,7 +80,7 @@ class OfflineEntryTest(FinanceTestCase):
 
         self.assertEqual((D(result["amount"]), D(result["commission_recalled"])), (D(38000), D(2000)))
         self.assertWallet(self.agency_id, DEPOSIT - NET + 38000)
-        self.assertEqual(self.ticket("157-1111111111")["status"], "REFUNDED")
+        self.assertEqual(self.ticket("1571111111111")["status"], "REFUNDED")
 
     def test_the_same_airline_refund_is_refused_the_second_time(self):
         booking_id = self.issued()
@@ -107,6 +107,29 @@ class OfflineEntryTest(FinanceTestCase):
 
         self.assertEqual(result["status"], "charged")
         self.assertWallet(self.agency_id, DEPOSIT - NET - 3000)
-        self.assertEqual(self.ticket("157-1111111111")["status"], "EXCHANGED")
-        new = self.ticket("157-2222222222")
-        self.assertEqual((new["status"], new["original_ticket_id"]), ("ISSUED", self.ticket("157-1111111111")["id"]))
+        self.assertEqual(self.ticket("1571111111111")["status"], "EXCHANGED")
+        new = self.ticket("1572222222222")
+        self.assertEqual((new["status"], new["original_ticket_id"]), ("ISSUED", self.ticket("1571111111111")["id"]))
+
+    # ── Ticket numbers ───────────────────────────────────────────────────
+    def test_a_dash_does_not_make_another_ticket(self):
+        self.issued()
+        for typed in ("1571111111111", "157-1111111111", "157 1111 111111", "157\u20131111111111"):
+            entry_id = self.entry("issue", {"tickets": [{**TICKET, "ticket_number": typed}], **EARNINGS}, pnr="OFF124")
+            self.assertRefused("ticket_exists", self.post, entry_id)
+        self.assertWallet(self.agency_id, DEPOSIT - NET)
+
+    def test_an_online_refund_finds_a_ticket_typed_with_a_dash(self):
+        booking.refund_tickets(self.issued(), ["1571111111111"], 40000, "BDT", self.ctx, reference="RF-1")
+        self.assertWallet(self.agency_id, DEPOSIT - NET + 38000)
+
+    def test_a_ticket_typed_twice_is_refused(self):
+        twice = [TICKET, {**TICKET, "ticket_number": "1571111111111"}]
+        self.assertRefused("ticket_twice", self.post, self.entry("issue", {"tickets": twice, **EARNINGS}, pnr="OFF123"))
+        self.assertEqual(self.count("at_bookings"), 0)
+
+    def test_anything_but_13_digits_is_refused(self):
+        for typed in ("157-111111111", "157-1111111111-12", "15711111111114", "QR1-1111111111", None):
+            entry_id = self.entry("issue", {"tickets": [{**TICKET, "ticket_number": typed}], **EARNINGS}, pnr="OFF123")
+            self.assertRefused("bad_ticket_number", self.post, entry_id)
+        self.assertEqual(self.count("at_bookings"), 0)

@@ -11,6 +11,7 @@ All amounts are BDT. Each entry posts once: a second approval of the same row fi
 """
 
 import json
+import re
 import uuid
 from typing import Any, Dict, List, Optional
 
@@ -23,6 +24,7 @@ from app.helpers.finance.wallets import WalletError
 EVENT = "offline_entry"
 MODEL = "App\\Modules\\Finance\\Models\\FinOfflineEntry"
 SOURCE = "OFFLINE"
+TICKET_KEYS = ("ticket_number", "old", "new")
 
 
 def _refuse(message: str, code: str) -> None:
@@ -38,6 +40,32 @@ def _amount(data: Dict[str, Any], key: str) -> Any:
     if value < ZERO:
         _refuse(f"{key.replace('_', ' ').capitalize()} can't be below zero.", "below_zero")
     return value
+
+
+# ── Ticket numbers ──────────────────────────────────────────────────────────
+
+def _ticket_number(value: Any) -> str:
+    """The 13 digits online tickets are stored with, so the same ticket is always the same number."""
+    number = re.sub(r"[\s\u2010-\u2015-]", "", str(value or ""))
+    if not re.fullmatch(r"[0-9]{13}", number):
+        _refuse(f"'{value}' is not a ticket number. Send the entry again with the 13 digits of the ticket, "
+                f"for example 1571234567890.", "bad_ticket_number")
+    return number
+
+
+def _clean_ticket(ticket: Any) -> Any:
+    """One line of an entry: a number (refund), or a row with `ticket_number` (issue) or `old` and `new` (reissue)."""
+    if not isinstance(ticket, dict):
+        return _ticket_number(ticket)
+    return {**ticket, **{key: _ticket_number(ticket[key]) for key in TICKET_KEYS if key in ticket}}
+
+
+def _clean_tickets(data: Dict[str, Any]) -> Dict[str, Any]:
+    tickets = [_clean_ticket(t) for t in data.get("tickets") or []]
+    numbers = [n for t in tickets for n in ([t[k] for k in TICKET_KEYS if k in t] if isinstance(t, dict) else [t])]
+    if len(numbers) != len(set(numbers)):
+        _refuse("The same ticket number is in this entry twice. Send it again with each ticket once.", "ticket_twice")
+    return {**data, "tickets": tickets}
 
 
 # ── Issue ───────────────────────────────────────────────────────────────────
@@ -172,7 +200,7 @@ def post(entry_id: int, approval_request_id: Optional[int], ctx: Context, store:
         if e["kind"] not in KINDS:
             _refuse(f"Unknown offline entry kind '{e['kind']}'.", "bad_kind")
 
-        result = KINDS[e["kind"]](s, e, _json(e["data"]), ctx)
+        result = KINDS[e["kind"]](s, e, _clean_tickets(_json(e["data"])), ctx)
         s.update("fin_offline_entries", e["id"], {"booking_id": result["booking_id"], "result": json.dumps(result, default=str),
                                                   "posted_at": s.now(), "updated_at": s.now()})
         return result
