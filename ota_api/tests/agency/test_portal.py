@@ -6,7 +6,7 @@ from unittest import mock
 
 from sqlalchemy import text
 
-from app.helpers.agency import access, bookings, profile, requests
+from app.helpers.agency import access, bookings, notices, profile, requests
 from app.helpers.flight.access import Caller
 from tests.finance.finance_db import FinanceTestCase
 
@@ -42,6 +42,9 @@ CREATE TABLE airlines (id INTEGER PRIMARY KEY, iata_code TEXT, name TEXT, delete
 CREATE TABLE at_after_sales_requests (id INTEGER PRIMARY KEY, uuid TEXT, booking_id INTEGER, agency_id INTEGER, type TEXT,
   tickets TEXT, note TEXT, status TEXT, quote_amount NUMERIC, answer TEXT, requested_by INTEGER, handled_by INTEGER,
   handled_at TEXT, resolved_at TEXT, tell_staff INTEGER DEFAULT 0, created_at TEXT, updated_at TEXT);
+CREATE TABLE notifications (id INTEGER PRIMARY KEY, title TEXT, body TEXT, type TEXT, source_ref_type TEXT, source_ref_id INTEGER,
+  publish_at TEXT, expired_at TEXT, deleted_at TEXT);
+CREATE TABLE notification_recipients (id INTEGER PRIMARY KEY, notification_id INTEGER, user_id INTEGER, read_at TEXT);
 """
 
 
@@ -192,6 +195,44 @@ class RequestsTest(PortalTestCase):
         self.assertEqual(requests.cancel(self.me, self.ask()["uuid"])["status"], "cancelled")
         self.assertEqual(self.ask()["status"], "pending")
         self.assertEqual(requests.page(self.me, "closed")["total"], 1)
+
+
+class NoticesTest(PortalTestCase):
+    def notice(self, title="Flight time changed", user=9, model=notices.BOOKING_MODEL, about=None, sent="2026-12-01 10:00:00", **more):
+        made = self.insert("notifications", title=title, body="", type="info", source_ref_type=model, source_ref_id=about,
+                           publish_at=sent, **more)
+        return self.insert("notification_recipients", notification_id=made, user_id=user)
+
+    def test_a_notice_opens_its_booking(self):
+        self.notice(about=self.booked)
+        self.notice("Reissue price", model=notices.REQUEST_MODEL, about=self.ask()["id"], sent="2026-12-02 10:00:00")
+        self.notice("Loan due", model=None, sent="2026-12-03 10:00:00")
+        shown = notices.page(self.me)
+        self.assertEqual([("Loan due", None), ("Reissue price", self.booked), ("Flight time changed", self.booked)],
+                         [(n["title"], n["booking_id"]) for n in shown["notices"]])
+        self.assertEqual((3, 3), (shown["total"], shown["unread"]))
+
+    def test_only_the_users_own_current_notices_are_shown(self):
+        self.notice(user=10)
+        self.notice(sent="2099-01-01 00:00:00")
+        self.notice(expired_at="2026-12-01 11:00:00")
+        self.notice(deleted_at="2026-12-01 11:00:00")
+        self.assertEqual(0, notices.page(self.me)["total"])
+
+    def test_read_ones_leave_the_unread_list(self):
+        first, _ = self.notice("One"), self.notice("Two")
+        notices.read(self.me, first)
+        notices.read(self.me, first)
+        self.assertEqual(["Two"], [n["title"] for n in notices.page(self.me, unread_only=True)["notices"]])
+        notices.read_all(self.me)
+        self.assertEqual((2, 0), (notices.page(self.me)["total"], notices.page(self.me)["unread"]))
+
+    def test_nobody_reads_the_notice_of_another(self):
+        other = self.notice(user=10)
+        with self.assertRaises(PermissionError):
+            notices.read(self.me, other)
+        notices.read_all(self.me)
+        self.assertIsNone(self.query("SELECT read_at FROM notification_recipients WHERE id = :id", id=other)[0]["read_at"])
 
 
 class AccessTest(PortalTestCase):

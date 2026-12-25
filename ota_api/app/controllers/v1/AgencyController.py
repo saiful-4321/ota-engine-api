@@ -9,6 +9,9 @@ agency and its sub agencies, by the token they signed in with.
   GET  /agency/requests                     the agency's requests
   POST /agency/requests/{uuid}/accept       agree to the price of a reissue
   POST /agency/requests/{uuid}/cancel       take a request back
+  GET  /agency/notices                      the user's notices
+  POST /agency/notices/{id}/read            mark one as read
+  POST /agency/notices/read-all             mark all as read
 """
 
 from typing import List, Literal, Optional
@@ -16,7 +19,7 @@ from typing import List, Literal, Optional
 from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, Field
 
-from app.helpers.agency import bookings, profile, requests
+from app.helpers.agency import bookings, notices, profile, requests
 from app.helpers.agency.access import BOOK, VIEW, agency_user
 from app.helpers.common import common_response
 from app.helpers.flight.responses import handle_errors
@@ -79,3 +82,24 @@ def accept_request(http_request: Request, request_uuid: str):
 def cancel_request(http_request: Request, request_uuid: str):
     return common_response(message="Request cancelled.",
                            data={"request": requests.cancel(agency_user(http_request, BOOK), request_uuid)})
+
+
+@router.get("/notices", summary="The user's notices")
+@handle_errors
+def list_notices(http_request: Request, unread: bool = False, page: int = Query(1, ge=1),
+                 per_page: int = Query(20, ge=1, le=100)):
+    return common_response(data=notices.page(agency_user(http_request), unread, page, per_page))
+
+
+@router.post("/notices/read-all", summary="Mark all notices as read")
+@handle_errors
+def read_all_notices(http_request: Request):
+    notices.read_all(agency_user(http_request))
+    return common_response(message="All notices are marked as read.")
+
+
+@router.post("/notices/{notice_id}/read", summary="Mark a notice as read")
+@handle_errors
+def read_notice(http_request: Request, notice_id: int):
+    notices.read(agency_user(http_request), notice_id)
+    return common_response(message="Marked as read.")
