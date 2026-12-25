@@ -370,6 +370,24 @@ def resolve_pending_outcome(outcome_id: int, http_request: Request, body: Dict[s
     return {"status": "success", **outcomes.mark_resolved(outcome_id, str(body.get("note") or ""), caller.user_id)}
 
 
+@router.post("/outcomes/{outcome_id}/booking", summary="Save the PNR of a lost booking",
+             description="Staff found the PNR at the airline: it is read, compared with what was asked for, and saved.")
+@handle_errors
+def save_lost_booking(outcome_id: int, http_request: Request, found: PNRDetailsRequest):
+    from app.helpers.flight import lost_bookings
+    caller = _outcome_desk(http_request)
+    return {"status": "success", **lost_bookings.save_found(found, outcome_id, caller.user_id)}
+
+
+@router.post("/outcomes/{outcome_id}/no-booking", summary="Close a lost booking: the airline has none",
+             description="Staff found no booking at the airline (or cancelled it there): the wallet hold is released.")
+@handle_errors
+def close_lost_booking(outcome_id: int, http_request: Request, body: Dict[str, Any] = Body(...)):
+    from app.helpers.flight import lost_bookings
+    caller = _outcome_desk(http_request)
+    return {"status": "success", **lost_bookings.not_made(outcome_id, str(body.get("note") or ""), caller.user_id)}
+
+
 @router.post("/ticket/refund/quote", summary="Quote Ticket Refund",
              description="Prices a refund (refundable amount and penalty) without changing anything.")
 @handle_errors

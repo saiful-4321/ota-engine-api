@@ -115,6 +115,8 @@ _VOID_CHECKED_BY_US = ("We are checking the result with the airline. The money i
                        "If the void time is about to end, contact support now.")
 _REFUND_CHECKED_BY_US = ("We are checking the result with the airline: do not refund again. "
                          "The money reaches the wallet once the refund is confirmed.")
+_BOOKING_CHECKED_BY_US = ("Our team is checking it with the airline: do not book these passengers again until you hear from "
+                          "us. The wallet hold is kept until then.")
 _CHECK_YOURSELF = "Check the booking before trying again."
 
 
@@ -135,7 +137,8 @@ def describe(exc: Exception, operation: Optional[str] = None, internal: bool = F
         user_message = template.format(action=_UNKNOWN_ACTION.get(operation or "", "the request"),
                                        next_step=_CHECKED_BY_US if operation in ("issue", "exchange") else
                                        _VOID_CHECKED_BY_US if operation == "void" else
-                                       _REFUND_CHECKED_BY_US if operation == "refund" else _CHECK_YOURSELF)
+                                       _REFUND_CHECKED_BY_US if operation == "refund" else
+                                       _BOOKING_CHECKED_BY_US if operation == "book" else _CHECK_YOURSELF)
     elif known:
         error_code, template = known
         user_message = template.format(state=state).strip()

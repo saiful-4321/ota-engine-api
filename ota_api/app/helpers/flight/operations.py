@@ -29,7 +29,7 @@ from app.helpers.finance import paylater as money_paylater
 from app.helpers.finance.journal import Context
 from app.helpers.finance.store import local_now
 from app.helpers.finance.wallets import WalletError
-from app.helpers.flight import outcomes
+from app.helpers.flight import lost_bookings, outcomes
 from app.helpers.flight.booking_lock import one_at_a_time, refuse_while_checking
 from app.helpers.flight.access import Caller, authorize, authorize_job, may_read_outside_pnr, require_agency
 from app.helpers.flight.logger import (
@@ -325,6 +325,16 @@ def _refuse_closed_booked_trip(svc: Any, request: FlightBookingRequest, formatte
         raise
 
 
+def record_booking(svc: Any, request: FlightBookingRequest, response: Dict[str, Any], agency_id: int,
+                   user_id: Any) -> Tuple[Dict[str, Any], bool]:
+    """Saves a PNR of the supplier as our booking, at the supplier's fare. Returns (price_check, saved)."""
+    price_check, log_request = _verified_booking_price(svc, request, response)
+    priced = _price_booked_fare(svc, log_request, agency_id)
+    charged = CHARGED_NET if (pricing_mode() == MODE_LIVE and priced) else CHARGED_GROSS
+    return price_check, log_booking(request=log_request, response=response, supplier_code=svc.supplier_code,
+                                    user_id=user_id, agency_id=agency_id, priced=priced, charged=charged)
+
+
 def book(request: FlightBookingRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
     """
     Creates the PNR and records it as a booking of the caller's agency, made by the acting user.
@@ -337,6 +347,7 @@ def book(request: FlightBookingRequest, query_supplier: Optional[str], caller: C
     _refuse_unbookable_ndc(svc, request)
     check_passengers(request.passengers, request.flight_segments)
     refuse_closed_trip("Booking", request.flight_segments, request.validating_carrier, _supplier_id(svc), agency_id)
+    lost_bookings.refuse_second_booking(request, agency_id)
 
     live = pricing_mode() == MODE_LIVE
     hold_amount, hold_currency = _booking_hold(svc, request, agency_id, live)
@@ -345,31 +356,36 @@ def book(request: FlightBookingRequest, query_supplier: Optional[str], caller: C
     if hold_amount and hold_amount > 0:
         reservation = money.reserve(agency_id, hold_amount, hold_currency,
                                     len(request.passengers), local_now() + datetime.timedelta(hours=1), ctx)
+
+    def keep_for_staff(error: Any, pnr: Optional[str] = None) -> None:
+        lost_bookings.keep(request, supplier_code=svc.supplier_code, supplier_id=_supplier_id(svc), agency_id=agency_id,
+                           reservation=reservation, ctx=ctx, error=error, pnr=pnr)
+
     try:
         response = svc.create_pnr(request)
-    except Exception:
-        if reservation:
+    except Exception as exc:
+        if money_hooks.is_unknown_outcome(exc):
+            keep_for_staff(exc)
+        elif reservation:
             money_hooks.safely("Release booking hold", money.cancel_reservation, reservation, "Supplier did not create the booking", ctx)
         raise
     formatted = format_pnr_response(svc.integration_provider, response)
     _refuse_closed_booked_trip(svc, request, formatted, reservation, agency_id, ctx)
 
-    price_check, log_request = _verified_booking_price(svc, request, response)
-    priced = _price_booked_fare(svc, log_request, agency_id)
-    charged = CHARGED_NET if (live and priced) else CHARGED_GROSS
-    record_saved = log_booking(request=log_request, response=response, supplier_code=svc.supplier_code,
-                               user_id=caller.user_id, agency_id=agency_id, priced=priced, charged=charged)
+    price_check, record_saved = record_booking(svc, request, response, agency_id, caller.user_id)
     if not record_saved:
         write_log(f"[Book] BOOKING NOT RECORDED in DB for supplier {svc.supplier_code}: {formatted}",
                   source="flight.operations.book", type="error")
 
     pnr = _pnr_of(formatted)
     snapshot = get_booking_snapshot(pnr) if (record_saved and pnr) else None
-    if reservation:
+    if not snapshot and pnr and pnr != "N/A":
+        keep_for_staff("The airline made this PNR, but it could not be saved in our records", pnr)
+    elif reservation:
         if snapshot:
             money_hooks.safely("Attach booking hold", money.attach, reservation, snapshot["booking_id"], pnr, None)
         else:
-            money_hooks.safely("Release booking hold", money.cancel_reservation, reservation, "Booking not recorded", ctx)
+            money_hooks.safely("Release booking hold", money.cancel_reservation, reservation, "No PNR was made", ctx)
 
     if isinstance(formatted, dict):
         formatted["supplier_code"] = svc.supplier_code

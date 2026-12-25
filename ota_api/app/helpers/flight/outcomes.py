@@ -56,6 +56,7 @@ UNKNOWN, TICKETED, RELEASED, PARTIAL, MANUAL = "unknown", "ticketed", "released"
 VOIDED, REFUNDED = "voided", "refunded"
 RESOLVED = "resolved"      # closed by a person (mark_resolved)
 OPEN_STATUSES = (UNKNOWN, MANUAL)
+LOST_BOOKING = "book"      # worked by a person only (lost_bookings.py)
 
 
 def _json(data: Any) -> str:
@@ -64,7 +65,7 @@ def _json(data: Any) -> str:
 
 def record_unknown(operation: str, *, pnr: str, booking_id: Optional[int], agency_id: Optional[int],
                    supplier_code: Optional[str], supplier_id: Optional[int], payload: Dict[str, Any],
-                   error: Any, quote_id: Optional[str] = None) -> Optional[int]:
+                   error: Any, quote_id: Optional[str] = None, status: str = UNKNOWN) -> Optional[int]:
     """Writes the case for the resolver. Never raises: the request is already failing with 'unknown'."""
     try:
         with finance_transaction() as s:
@@ -72,7 +73,7 @@ def record_unknown(operation: str, *, pnr: str, booking_id: Optional[int], agenc
             return s.insert(TABLE, {
                 "uuid": new_uuid(), "operation": operation, "pnr": pnr, "booking_id": booking_id,
                 "agency_id": agency_id, "supplier_code": supplier_code, "supplier_id": supplier_id,
-                "quote_id": quote_id, "payload": _json(payload), "status": UNKNOWN, "attempts": 0,
+                "quote_id": quote_id, "payload": _json(payload), "status": status, "attempts": 0,
                 "last_error": str(error)[:2000], "created_at": now, "updated_at": now,
             })
     except Exception as exc:
@@ -177,7 +178,7 @@ def _failed_attempt(row: Dict[str, Any], exc: Exception) -> str:
     return status
 
 
-def _service(row: Dict[str, Any]) -> Any:
+def service_of(row: Dict[str, Any]) -> Any:
     from app.helpers.flight.registry import resolve_booking_supplier
     return resolve_booking_supplier(row.get("supplier_code"), row.get("supplier_id"), system_job=True)
 
@@ -438,7 +439,7 @@ def _settle(row: Dict[str, Any], service_for: Optional[Callable[[Dict[str, Any]]
     """Asks the supplier about one open row and records the decision. Raises when it can't be settled yet."""
     payload = json.loads(row.get("payload") or "{}")
     resolver = _RESOLVERS[str(row["operation"])]
-    result = resolver(row, payload, (service_for or _service)(row))
+    result = resolver(row, payload, (service_for or service_of)(row))
     if result["status"] == MANUAL:
         _to_manual(row, result)
     else:
@@ -480,6 +481,8 @@ def keep_manual_alive(limit: int = 200) -> int:
         try:
             if row.get("booking_id"):
                 money.mark_issue_unknown(int(row["booking_id"]))
+            elif row["operation"] == LOST_BOOKING:
+                money.keep_reservation(json.loads(row["payload"] or "{}").get("reservation"))
             if row.get("quote_id"):
                 price_guard.hold_unknown(row["quote_id"])
             with finance_transaction() as s:
@@ -491,7 +494,7 @@ def keep_manual_alive(limit: int = 200) -> int:
     return kept
 
 
-def _row(outcome_id: int) -> Dict[str, Any]:
+def get_row(outcome_id: int) -> Dict[str, Any]:
     with finance_transaction() as s:
         row = s.row(f"SELECT * FROM {TABLE} WHERE id = :id", id=int(outcome_id))
     if not row:
@@ -499,11 +502,18 @@ def _row(outcome_id: int) -> Dict[str, Any]:
     return row
 
 
+def _refuse_lost_booking(row: Dict[str, Any]) -> None:
+    if row["operation"] == LOST_BOOKING:
+        raise ValueError("The airline can't be asked about a booking without its PNR. Enter the PNR you found, or say "
+                         "that there is no booking.")
+
+
 def check_one(outcome_id: int, service_for: Optional[Callable[[Dict[str, Any]], Any]] = None) -> Dict[str, Any]:
     """"Check again now" for one open row (unknown or manual): same resolver as the job."""
-    row = _row(outcome_id)
+    row = get_row(outcome_id)
     if row["status"] not in OPEN_STATUSES:
         raise ValueError(f"This outcome is already {row['status']}; nothing to check.")
+    _refuse_lost_booking(row)
     try:
         result = _settle(row, service_for)
         return {"id": int(row["id"]), "status": result["status"], "result": result}
@@ -526,9 +536,10 @@ def mark_resolved(outcome_id: int, note: str, actor_id: Any = None,
     note = str(note or "").strip()
     if not note:
         raise ValueError("A note is required to mark an outcome resolved.")
-    row = _row(outcome_id)
+    row = get_row(outcome_id)
     if row["status"] not in OPEN_STATUSES:
         raise ValueError(f"This outcome is already {row['status']}.")
+    _refuse_lost_booking(row)
     try:
         checked = _settle(row, service_for)
     except Exception as exc:
@@ -539,7 +550,7 @@ def mark_resolved(outcome_id: int, note: str, actor_id: Any = None,
         write_log(f"Pending {row['operation']} outcome {row['id']} (PNR {row['pnr']}): resolve by {actor_id} found "
                   f"supplier outcome '{checked['status']}' and recorded it. Note: {note}", source=_SOURCE, type="info")
         return {"id": int(row["id"]), "status": checked["status"], "recorded_by_system": True, "result": checked}
-    row = _row(outcome_id)
+    row = get_row(outcome_id)
     resolution = {"status": RESOLVED, "note": note[:2000], "by": actor_id, "previous_status": row["status"],
                   "previous": json.loads(row["resolution"]) if row.get("resolution") else None}
     _close(row, RESOLVED, resolution)

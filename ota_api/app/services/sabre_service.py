@@ -993,7 +993,9 @@ class SabreFlightService(SabreBaseService):
         return res_data
 
     def extract_booked_price(self, response: dict) -> dict:
-        """Fare Sabre stored in the PNR at booking (AirPrice Retain=true)."""
+        """Fare Sabre stored in the PNR at booking (AirPrice Retain=true), also from a PNR read back later."""
+        if "CreatePassengerNameRecordRS" not in response:
+            return extract_booking_fares(response)
         return extract_sabre_price_quote(response)
 
     def _stored_fare(self, pnr: str) -> dict:

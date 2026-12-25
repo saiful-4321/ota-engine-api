@@ -12,6 +12,7 @@ import requests
 from app.helpers.finance.hooks import is_unknown_outcome
 from app.helpers.flight import operations
 from app.helpers.flight.user_errors import describe
+from app.models.flight_schemas import FlightBookingRequest
 from app.services.sabre_service import SabreFlightService
 from app.services.travelport_service import TravelportFlightService
 from app.utils.flight.errors import PartialExchangeError, SupplierError
@@ -51,6 +52,16 @@ class Supplier(BaseHTTPRequestHandler):
         pass
 
 
+def booking_request():
+    return FlightBookingRequest(
+        offer_id="o1", validating_carrier="BG", price_info={"total_fare": 100, "currency": "BDT"},
+        flight_segments=[{"airline": "BG", "flightNumber": "435", "origin": "DAC", "destination": "CXB", "bookingClass": "Y",
+                          "departureDate": "2027-01-25", "departureTime": "10:00", "arrivalDate": "2027-01-25",
+                          "arrivalTime": "11:05"}],
+        passengers=[{"first_name": "KARIM", "last_name": "RAHMAN", "passenger_type": "ADT", "gender": "M",
+                     "date_of_birth": "1990-01-01", "phone": "01700000000", "email": "karim@example.test"}])
+
+
 class SupplierTestCase(unittest.TestCase):
     service_class = None
 
@@ -64,7 +75,7 @@ class SupplierTestCase(unittest.TestCase):
         self.service = self.service_class.__new__(self.service_class)
         self.service.base_url = f"http://127.0.0.1:{self.server.server_port}"
         self.service.session = requests.Session()
-        self.service.config = SimpleNamespace(settings={}, country_code="BD", pcc="TEST", environment="test")
+        self.service.config = SimpleNamespace(settings={}, country_code="BD", pcc="TEST", environment="test", station_code="DAC")
         self.service.pcc, self.service.lniata = "TEST", None
         self.service.get_headers = lambda *_: {}
         self.service._refresh_token = mock.Mock()
@@ -178,6 +189,12 @@ class SabreTest(SupplierTestCase):
         for read in (self.service.issued_tickets, self.service.ticket_status, self.service.quote_issue):
             self.assertRefusal(read, "ABC123")
 
+    def test_a_lost_answer_to_a_booking_is_unknown(self):
+        for name, answer in LOST.items():
+            with self.subTest(name):
+                self.server.answers["POST /v2.4.0/passenger/records"] = answer
+                self.assertUnknown(self.service.create_pnr, booking_request())
+
 
 class TravelportTest(SupplierTestCase):
     service_class = TravelportFlightService
@@ -202,6 +219,18 @@ class TravelportTest(SupplierTestCase):
     def reissue(self):
         params = SimpleNamespace(pnr="ABC123", original_ticket_number="1571234567890")
         return self.service.exchange_ticket(params, self.quote())
+
+    def test_a_booking_is_only_unknown_once_the_commit_was_sent(self):
+        create = "POST /air/book/session/reservationworkbench"
+        workbench = {"ReservationResponse": {"Reservation": {"Identifier": {"value": "WB1"}}}}
+        for name, answer in LOST.items():
+            with self.subTest(name):
+                self.server.answers = {create: answer}
+                self.assertRefusal(self.service.create_pnr, booking_request())
+                self.server.answers = {create: (200, workbench), self.COMMIT: answer}
+                self.assertUnknown(self.service.create_pnr, booking_request())
+        self.server.answers[self.COMMIT] = (200, TP_REFUSAL)
+        self.assertRefusal(self.service.create_pnr, booking_request())
 
     def test_a_lost_answer_to_the_commit_is_unknown(self):
         for name, answer in {**LOST, "500 naming a refusal": (500, TP_REFUSAL),

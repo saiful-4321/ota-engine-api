@@ -401,6 +401,16 @@ def cancel_reservation(reservation_key: str, why: str, ctx: Context, store: Opti
     in_transaction(store, run, ctx)
 
 
+def keep_reservation(reservation_key: Optional[str], store: Optional[Store] = None) -> None:
+    """The booking's answer was lost: its hold stays another day, until a person has looked at the airline."""
+    def run(s: Store) -> None:
+        until = s.now() + datetime.timedelta(hours=UNKNOWN_HOLD_HOURS)
+        for e in _open_hold_entries(s, key=reservation_key):
+            extend_hold(s, int(e["wallet_hold_id"]), until)
+    if reservation_key:
+        in_transaction(store, run)
+
+
 def release_holds(booking_id: int, event: str, note: Optional[str], ctx: Context, store: Optional[Store] = None) -> int:
     def run(s: Store) -> int:
         entries = _open_hold_entries(s, booking_id=booking_id)
