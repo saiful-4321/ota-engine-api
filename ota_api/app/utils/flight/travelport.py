@@ -112,6 +112,29 @@ def _tp_penalties(terms: Dict[str, Any]) -> list:
     return out
 
 
+# The fare brand's features we show, by Travelport's name for them.
+_TP_FACILITIES = {"meals": "meal", "wifi": "wifi", "seatassignment": "seat",
+                  "entertainment": "entertainment", "power": "power", "lounge access": "lounge"}
+_TP_INCLUSIONS = {"included": "included", "chargeable": "paid", "notoffered": "no"}
+
+
+def _tp_inclusion(value: Any) -> Any:
+    """Travelport's "Included" / "Chargeable" / "Not Offered" → included / paid / no. None when not stated."""
+    return _TP_INCLUSIONS.get(str(value or "").replace(" ", "").lower())
+
+
+def _tp_facilities(brand: Dict[str, Any]) -> list:
+    """What the fare brand says about meals, wifi and so on. A feature the airline doesn't mention is left out."""
+    out = {}
+    for item in _as_list(brand.get("BrandAttribute")) + _as_list(brand.get("AdditionalBrandAttribute")):
+        name = item.get("classification") or item.get("Classification")
+        kind = _TP_FACILITIES.get(str(name or "").lower())
+        status = _tp_inclusion(item.get("inclusion") or item.get("Inclusion"))
+        if kind and status:
+            out.setdefault(kind, {"kind": kind, "status": status, "label": None})
+    return list(out.values())
+
+
 _VALIDATING_KEYS = ("ValidatingAirline", "validatingAirline", "PlatingCarrier", "platingCarrier",
                     "ValidatingCarrier", "validatingCarrier")
 
@@ -196,6 +219,7 @@ def _tp_offer_details(pbo: Dict[str, Any], products: Dict[str, Any], brands: Dic
         "by_seq":       by_seq,
         "connections":  connections,
         "brand":        brand.get("name"),
+        "facilities":   _tp_facilities(brand),
         "refundable":   refundable,
         "checked":      checked,
         "cabin_bag":    cabin_bag,
@@ -362,6 +386,7 @@ def format_catalog_search_response(travelport_response: Dict[str, Any]) -> Dict[
                         "bookingClass": fare_seg.get("rbd"),
                         "fareBasis": fare_seg.get("basis"),
                         "brand": details["brand"],
+                        "facilities": details["facilities"],
                         "baggage": details["checked"].get(seg_seq, baggage_summary),
                         "cabinBaggage": details["cabin_bag"].get(seg_seq, cabin_baggage),
                         "baggageNote": details["checked_note"].get(seg_seq, baggage_note),

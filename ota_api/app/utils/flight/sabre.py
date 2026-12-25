@@ -170,6 +170,25 @@ def _bfm_fare_breakdown(pax_list: list) -> list:
     return rows
 
 
+# IATA meal codes → (included or paid, what is served)
+_MEAL_CODES = {
+    "M": ("included", "Meal"), "B": ("included", "Breakfast"), "K": ("included", "Continental breakfast"),
+    "L": ("included", "Lunch"), "D": ("included", "Dinner"), "S": ("included", "Snack"),
+    "H": ("included", "Hot meal"), "O": ("included", "Cold meal"), "R": ("included", "Refreshments"),
+    "F": ("paid", "Food"), "G": ("paid", "Food and drinks"), "V": ("paid", "Refreshments"), "N": ("no", None),
+}
+
+
+def _meal_facility(code: Any) -> list:
+    """Sabre's meal code for one flight. Empty when Sabre sent none, or a code we don't know."""
+    meals = [_MEAL_CODES[c] for c in str(code or "").upper() if c in _MEAL_CODES]
+    if not meals:
+        return []
+    status = meals[0][0]
+    label = ", ".join(name for state, name in meals if state == status and name) or None
+    return [{"kind": "meal", "status": status, "label": label}]
+
+
 def _primary_passenger_info(pax_list: list) -> Dict[str, Any]:
     """Adult fare drives the card (refund rule, baggage, fare basis); fall back to the first passenger type."""
     infos = [(item or {}).get("passengerInfo") or {} for item in pax_list or []]
@@ -321,6 +340,7 @@ def format_bfm_response(sabre_response: Dict[str, Any]) -> Dict[str, Any]:
                         s = seg.get("segment", {})
                         fare_segments.append({
                             "cabin_code":      s.get("cabinCode"),
+                            "meal_code":       s.get("mealCode"),
                             "seats_remaining": s.get("seatsAvailable"),
                             "booking_code":    s.get("bookingCode") or s.get("resBookDesigCode"),
                             "fare_basis":      fc_desc.get("fareBasisCode"),
@@ -495,6 +515,7 @@ def format_bfm_response(sabre_response: Dict[str, Any]) -> Dict[str, Any]:
                             "fareBasis":       seg_info.get("fare_basis"),
                             "brand":           seg_info.get("brand"),
                             "seatsRemaining":  seg_info.get("seats_remaining"),
+                            "facilities":      _meal_facility(seg_info.get("meal_code")),
                             "layover":         None,
                         }
                         leg_segments.append(segment)
