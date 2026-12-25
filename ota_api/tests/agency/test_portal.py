@@ -9,9 +9,9 @@ from unittest import mock
 from sqlalchemy import text
 
 from app.helpers.agency import access, bookings, cancellation, notices, profile, requests, wallet
-from app.helpers.finance import postings
+from app.helpers.finance import booking as ticket_money, postings
 from app.helpers.flight.access import Caller
-from tests.finance.finance_db import FinanceTestCase
+from tests.finance.finance_db import NET, FinanceTestCase
 
 MORE = """
 ALTER TABLE at_bookings ADD COLUMN airline_pnr TEXT;
@@ -41,6 +41,9 @@ CREATE TABLE at_booking_segments (id INTEGER PRIMARY KEY, booking_id INTEGER, ai
   operating_carrier TEXT, aircraft_code TEXT, origin TEXT, destination TEXT, departure_datetime TEXT, arrival_datetime TEXT,
   terminal_departure TEXT, terminal_arrival TEXT, departure_city_name TEXT, arrival_city_name TEXT, cabin_class TEXT,
   booking_class TEXT, fare_basis TEXT, duration_minutes INTEGER, stop_quantity INTEGER, baggage_allowance TEXT, segment_status TEXT);
+CREATE TABLE at_flight_changes (id INTEGER PRIMARY KEY, booking_id INTEGER, segment_id INTEGER, kind TEXT, old TEXT);
+CREATE TABLE at_pricing_components (id INTEGER PRIMARY KEY, pricing_snapshot_id INTEGER, component_type TEXT, code TEXT, scope TEXT,
+  direction TEXT, amount NUMERIC);
 CREATE TABLE airlines (id INTEGER PRIMARY KEY, iata_code TEXT, name TEXT, deleted_at TEXT);
 CREATE TABLE at_after_sales_requests (id INTEGER PRIMARY KEY, uuid TEXT, booking_id INTEGER, agency_id INTEGER, type TEXT,
   tickets TEXT, note TEXT, status TEXT, quote_amount NUMERIC, answer TEXT, requested_by INTEGER, handled_by INTEGER,
@@ -59,7 +62,7 @@ class PortalTestCase(FinanceTestCase):
         super().setUp()
         raw = self.engine.raw_connection()
         if not raw.execute("SELECT name FROM sqlite_master WHERE name = 'users'").fetchone():
-            raw.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)")
+            raw.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, agency_id INTEGER)")
         raw.executescript(MORE)
         raw.close()
         self.insert("airlines", iata_code="BG", name="Biman Bangladesh Airlines")
@@ -128,6 +131,40 @@ class BookingsTest(PortalTestCase):
         for booking, limit in ((late, "2026-12-20 10:00:00"), (soon, "2026-12-17 10:00:00")):
             self.execute("UPDATE at_bookings SET ticketing_time_limit = :l WHERE id = :id", l=limit, id=booking)
         self.assertEqual([b["id"] for b in bookings.page(self.me, status="on_hold")["bookings"]], [soon, late, none])
+
+    def test_the_agency_sees_which_of_its_users_booked_but_not_our_staff(self):
+        self.insert("users", id=501, name="Karim", agency_id=self.global_travel)
+        self.insert("users", id=502, name="Our staff", agency_id=999)
+        for user, name in ((501, "Karim"), (502, None)):
+            self.execute("UPDATE at_bookings SET created_by = :u WHERE id = :id", u=user, id=self.booked)
+            self.assertEqual(bookings.page(self.me)["bookings"][0]["booked_by"], name)
+
+    def price_lines(self, total, *parts):
+        self.execute("UPDATE at_bookings SET base_fare = 6024, tax_amount = 1225, total_amount = :t WHERE id = :id", t=total, id=self.booked)
+        self.execute("DELETE FROM at_pricing_components")
+        snapshot = self.query("SELECT id FROM at_pricing_snapshots WHERE booking_id = :b", b=self.booked)[0]["id"]
+        for kind, code, scope, direction, amount in parts:
+            self.insert("at_pricing_components", pricing_snapshot_id=snapshot, component_type=kind, code=code, scope=scope,
+                        direction=direction, amount=amount)
+        return [(x["label"], x["amount"]) for x in bookings.details(self.me, self.booked)["price_lines"]]
+
+    def test_the_price_adds_up(self):
+        ait = ("tax", "AIT", "customer", "debit", 21.75)
+        ours = ("commission", None, "internal", "credit", 144.72)
+        self.assertEqual(self.price_lines(7270.75, ait, ours), [("Advance income tax (AIT)", "21.75")])
+        self.assertEqual(self.price_lines(7220.75, ait, ("commission", None, "customer", "credit", 50)),
+                         [("Advance income tax (AIT)", "21.75"), ("Your commission", "-50.00")])
+        self.assertEqual(self.price_lines(7300, ait), [("AIT and other charges", "51.00")])     # other parts than we know
+        self.assertEqual(self.price_lines(7249), [])
+
+    def test_a_flight_the_airline_moved_shows_its_old_times(self):
+        flight = self.query("SELECT id FROM at_booking_segments WHERE booking_id = :b", b=self.booked)[0]["id"]
+        self.assertIsNone(bookings.details(self.me, self.booked)["segments"][0]["change"])
+        for number, kind in (("101", "changed"), ("102", "cancelled")):
+            old = {"carrier": "BG", "flight_number": number, "departure": "2027-01-10T10:00:00", "arrival": None}
+            self.insert("at_flight_changes", booking_id=self.booked, segment_id=flight, kind=kind, old=json.dumps(old))
+        self.assertEqual(bookings.details(self.me, self.booked)["segments"][0]["change"],
+                         {"kind": "cancelled", "flight": "BG 102", "departure_at": "2027-01-10T10:00:00", "arrival_at": None})
 
     def test_nothing_about_what_we_earn_is_sent(self):
         sent = json.dumps(bookings.details(self.me, self.booked), default=str)
@@ -329,6 +366,16 @@ class WalletTest(PortalTestCase):
         second = wallet.statement(me, number=2, size=1)
         self.assertEqual((second["lines"][0]["balance"], second["total"]), ("1000.00", 2))
         self.assertEqual(wallet.statement(me, last=datetime.date(2000, 1, 1))["total"], 0)
+
+    def test_a_ticket_line_names_its_passenger_and_ticket(self):
+        agency = self.agency("Names", deposit=200000)
+        self.supplier_account("bsp")
+        booked = self.booking(agency)
+        self.execute("UPDATE at_booking_passengers SET first_name = 'RAHIM', last_name = 'UDDIN' WHERE booking_id = :b", b=booked)
+        ticket_money.settle_issue(booked, agency, NET, "BDT", self.ctx)
+        sale, deposit = wallet.statement(self.caller(agency))["lines"]
+        self.assertEqual((sale["passenger"], sale["ticket_number"], sale["booking_id"]), ("RAHIM UDDIN", f"T{booked}-1", booked))
+        self.assertEqual((deposit["passenger"], deposit["ticket_number"], deposit["booking_id"]), ("", None, None))
 
     def test_nobody_sees_the_wallet_of_a_sub_agency(self):
         sub = self.agency("Rich sub agent", parent=self.global_travel, deposit=700)

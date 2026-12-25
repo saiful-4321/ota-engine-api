@@ -7,6 +7,8 @@ the PCC are never in the answer.
 """
 
 import datetime
+import json
+from decimal import Decimal
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from app.helpers.agency import cancellation, requests
@@ -20,9 +22,12 @@ GROUPS = {"on_hold": ON_HOLD, "ticketed": ("ticketed", "reissued", "partial_refu
 _COLUMNS = ("b.id, b.code, b.booking_reference, b.pnr_code, b.airline_pnr, b.airline_code, b.journey_type, b.currency, "
             "b.base_fare, b.tax_amount, b.total_amount, b.payment_status, b.is_refundable, b.contact_email, "
             "b.contact_phone, b.booking_date, b.issued_at, b.ticketing_time_limit, b.agency_id, "
-            "LOWER(COALESCE(NULLIF(b.booking_status, ''), b.status)) AS status, a.name AS agency_name")
+            "LOWER(COALESCE(NULLIF(b.booking_status, ''), b.status)) AS status, a.name AS agency_name, "
+            "u.name AS booked_by")
 _STATUS = "LOWER(COALESCE(NULLIF(b.booking_status, ''), b.status))"
-_FROM = "FROM at_bookings b LEFT JOIN agencies a ON a.id = b.agency_id"
+# Somebody of the agency itself: the name of our own staff is not told
+_FROM = ("FROM at_bookings b LEFT JOIN agencies a ON a.id = b.agency_id "
+         "LEFT JOIN users u ON u.id = b.created_by AND u.agency_id = b.agency_id")
 
 
 # ── List ─────────────────────────────────────────────────────────────────────
@@ -83,6 +88,8 @@ def _filters(search: str, status: str, airline: str, upcoming: bool, now: dateti
 def details(caller: Caller, booking_id: int) -> Dict[str, Any]:
     with finance_transaction() as store:
         booking = _with_parts(store, [find(store, caller, booking_id)])[0]
+        booking["price_lines"] = _price_lines(store, booking)
+        _add_flight_changes(store, booking)
         booking["requests"] = requests.of_booking(store, booking_id)
         booking["may_ask"] = requests.may_ask(store, booking)
         booking["may_cancel"] = cancellation.may_cancel(store, caller, booking)
@@ -97,6 +104,39 @@ def find(store: Store, caller: Caller, booking_id: int, lock: bool = False) -> D
     if row is None:
         raise PermissionError("You do not have access to this booking")
     return row
+
+
+def _price_lines(store: Store, booking: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """What stands between the airline's fare with taxes and the price of the agency. One line when the parts don't add up."""
+    rest = _money(booking["total_amount"]) - _money(booking["base_fare"]) - _money(booking["tax_amount"])
+    parts = store.rows(
+        "SELECT c.component_type AS type, c.code, c.direction, c.amount FROM at_pricing_components c "
+        "WHERE c.pricing_snapshot_id = (SELECT MAX(s.id) FROM at_pricing_snapshots s WHERE s.booking_id = :id "
+        "AND s.snapshot_type = 'booking') AND (c.scope = 'customer' OR c.component_type = 'fee') ORDER BY c.id", id=booking["id"])
+    lines = [{"label": _PRICE_LABELS.get(p["code"] or p["type"], "Other charge"),
+              "amount": _money(p["amount"]) * (-1 if p["direction"] == "credit" else 1)} for p in parts]
+    if abs(sum(line["amount"] for line in lines) - rest) > Decimal("0.05"):
+        lines = [{"label": "AIT and other charges" if rest > 0 else "Discount", "amount": rest}]
+    return [{**line, "amount": f"{line['amount']:.2f}"} for line in lines if line["amount"]]
+
+
+_PRICE_LABELS = {"commission": "Your commission", "markup": "Service charge", "AIT": "Advance income tax (AIT)", "fee": "Payment charge"}
+
+
+def _money(value: Any) -> Decimal:
+    return Decimal(str(value or 0))
+
+
+def _add_flight_changes(store: Store, booking: Dict[str, Any]) -> None:
+    """The last thing the airline changed on each flight (saved by the back office), with the times before it."""
+    rows = store.rows("SELECT segment_id, kind, old FROM at_flight_changes WHERE booking_id = :id "
+                      "AND kind IN ('changed', 'cancelled') ORDER BY id", id=booking["id"])
+    last = {r["segment_id"]: r for r in rows}
+    for segment in booking["segments"]:
+        change = last.get(segment["id"])
+        old = json.loads(change["old"]) if change and isinstance(change["old"], str) else (change or {}).get("old")
+        segment["change"] = {"kind": change["kind"], "flight": f"{old['carrier']} {old['flight_number']}",
+                             "departure_at": old["departure"], "arrival_at": old["arrival"]} if change else None
 
 
 def tickets_of(store: Store, booking_ids: Iterable[int]) -> List[Dict[str, Any]]:
@@ -139,7 +179,7 @@ def _with_parts(store: Store, bookings: List[Dict[str, Any]]) -> List[Dict[str, 
 def _flights(store: Store, booking_ids: Iterable[int], which: str) -> List[Dict[str, Any]]:
     names, params = _in("booking", booking_ids)
     return store.rows(
-        "SELECT s.booking_id, s.airline_code, s.flight_number, s.operating_carrier, s.aircraft_code, s.origin, s.destination, "
+        "SELECT s.id, s.booking_id, s.airline_code, s.flight_number, s.operating_carrier, s.aircraft_code, s.origin, s.destination, "
         "s.departure_datetime AS departure_at, s.arrival_datetime AS arrival_at, s.terminal_departure, s.terminal_arrival, "
         "s.departure_city_name AS origin_city, s.arrival_city_name AS destination_city, s.cabin_class, s.booking_class, "
         "s.fare_basis, s.duration_minutes, s.stop_quantity, s.baggage_allowance, s.segment_status "

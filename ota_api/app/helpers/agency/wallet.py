@@ -39,7 +39,9 @@ def statement(caller: Caller, first: Optional[datetime.date] = None, last: Optio
               number: int = 1, size: int = 20) -> Dict[str, Any]:
     """The wallet's movements, newest first, each with the balance after it."""
     with finance_transaction() as store:
-        lines = "FROM fin_journal_lines l JOIN fin_journal_entries e ON e.id = l.entry_id WHERE l.wallet_id = :wallet AND l.account_id = :account"
+        source = "FROM fin_journal_lines l JOIN fin_journal_entries e ON e.id = l.entry_id"
+        own = "WHERE l.wallet_id = :wallet AND l.account_id = :account"
+        lines = f"{source} {own}"
         params: Dict[str, Any] = {"wallet": (_wallet(store, caller) or {}).get("id", 0), "account": store.account_id("2100")}
         dates, limits = "", {}
         if first:
@@ -47,7 +49,10 @@ def statement(caller: Caller, first: Optional[datetime.date] = None, last: Optio
         if last:
             dates, limits["after"] = dates + " AND l.created_at < :after", last + datetime.timedelta(days=1)
 
-        rows = store.rows(f"SELECT l.id, l.credit, l.debit, l.created_at, e.event_type, e.description, e.entry_no {lines}{dates} "
+        rows = store.rows(f"SELECT l.id, l.credit, l.debit, l.created_at, e.event_type, e.description, e.entry_no, "
+                          f"COALESCE(l.booking_id, e.booking_id) AS booking_id, t.ticket_number, p.first_name, p.last_name "
+                          f"{source} LEFT JOIN at_flight_tickets t ON t.id = l.ticket_id "
+                          f"LEFT JOIN at_booking_passengers p ON p.id = COALESCE(l.passenger_id, t.passenger_id) {own}{dates} "
                           f"ORDER BY l.id DESC LIMIT :size OFFSET :skip", **params, **limits, size=size, skip=(number - 1) * size)
         balance = _balance_after(store, lines, params, rows[0]["id"]) if rows else Decimal(0)
         shown = []
@@ -55,7 +60,9 @@ def statement(caller: Caller, first: Optional[datetime.date] = None, last: Optio
             added, taken = Decimal(str(row["credit"])), Decimal(str(row["debit"]))
             shown.append({"entry_no": row["entry_no"], "at": row["created_at"], "description": row["description"],
                           "kind": TAGS.get(row["event_type"]) or str(row["event_type"]).replace("_", " ").capitalize(),
-                          "added": f"{added:.2f}", "taken": f"{taken:.2f}", "balance": f"{balance:.2f}"})
+                          "added": f"{added:.2f}", "taken": f"{taken:.2f}", "balance": f"{balance:.2f}",
+                          "booking_id": row["booking_id"], "ticket_number": row["ticket_number"],
+                          "passenger": f"{row['first_name'] or ''} {row['last_name'] or ''}".strip()})
             balance -= added - taken
         return {"lines": shown, "total": int(store.scalar(f"SELECT COUNT(*) {lines}{dates}", **params, **limits)),
                 "page": number, "per_page": size}
