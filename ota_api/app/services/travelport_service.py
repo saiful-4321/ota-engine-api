@@ -1,4 +1,5 @@
 import datetime
+import re
 import uuid
 from typing import Optional, Dict, Any, List, Tuple
 
@@ -1330,6 +1331,8 @@ def _reservation_view(pnr: str, reservation: Dict[str, Any], raw: Dict[str, Any]
                     "ref": {"offer_id": offer_id, "product_id": product.get("id"), "segment_id": fs.get("id")},
                     "origin": dep.get("location"), "destination": arr.get("location"),
                     "date": dep.get("date"), "time": dep.get("time"), "carrier": flight.get("carrier"),
+                    "arrival_date": arr.get("date"), "arrival_time": arr.get("time"),
+                    "duration_minutes": _minutes(flight.get("duration")),
                     "flight_number": str(flight.get("number") or ""), "status": fs.get("status") or flight.get("status"),
                 })
     segments.sort(key=lambda s: (str(s["date"]), str(s.get("time"))))
@@ -1353,6 +1356,13 @@ def _reservation_view(pnr: str, reservation: Dict[str, Any], raw: Dict[str, Any]
                 })
     return {"pnr": pnr, "passengers": passengers, "segments": segments, "ssrs": ssrs,
             "issued_tickets": tickets, "signature": None, "raw": raw}
+
+
+def _minutes(duration: Optional[str]) -> Optional[int]:
+    """'PT6H35M' → 395; also 'P1DT2H'."""
+    found = re.fullmatch(r"P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?)?", duration or "")
+    days, hours, minutes = (int(n or 0) for n in found.groups()) if found else (0, 0, 0)
+    return days * 1440 + hours * 60 + minutes or None
 
 
 def _split_offer_id(offer_id: Optional[str]) -> Dict[str, Optional[str]]:

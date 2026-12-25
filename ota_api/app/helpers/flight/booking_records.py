@@ -11,6 +11,8 @@ import uuid
 from decimal import Decimal
 from typing import Any, Dict, List, Optional, Set
 
+from sqlalchemy import and_, exists
+
 from app.helpers.common import get_ota_db_session, write_log
 from app.helpers.flight.logger import _find_booking, cancel_flights
 from app.models.otadb.AtAuditEvent import AtAuditEvent
@@ -264,6 +266,38 @@ def recently_ticketed(changed_since: datetime.datetime, changed_before: datetime
                 for b in rows.order_by(AtBooking.id.desc()).limit(2000).all()]
     finally:
         db.close()
+
+
+def ticketed_and_ahead(now: datetime.datetime) -> List[Dict[str, Any]]:
+    """
+    Bookings with a valid ticket and a flight still ahead (`now` is Dhaka time), the soonest first, with those flights.
+    A departure is in its airport's own time, up to 16 hours behind Dhaka, so flights of the last 16 hours count too.
+    Left out: offline entries, and bookings with a reissue in progress.
+    """
+    db = next(get_ota_db_session())
+    try:
+        rows = db.query(AtBookingSegment, AtBooking).join(AtBooking, AtBooking.id == AtBookingSegment.booking_id).filter(
+            AtBookingSegment.departure_at > now - datetime.timedelta(hours=16), AtBooking.deleted_at.is_(None), AtBooking.primary_pnr.isnot(None),
+            AtBooking.gds_source.isnot(None), AtBooking.gds_source != "OFFLINE", _with_ticket("ISSUED"), ~_with_ticket("REISSUE_PENDING"),
+        ).order_by(AtBookingSegment.departure_at, AtBookingSegment.id).limit(5000).all()
+        bookings: Dict[int, Dict[str, Any]] = {}
+        for s, b in rows:
+            if str(s.segment_status or "").upper() in ("CANCELLED", "EXCHANGED") or str(s.status or "").upper() == "XX":
+                continue
+            booking = bookings.setdefault(b.id, {"booking_id": b.id, "pnr": b.primary_pnr, "supplier_code": b.gds_source,
+                                                 "supplier_id": b.supplier_id, "pcc": b.pcc, "segments": []})
+            booking["segments"].append({
+                "segment_id": s.id, "origin": s.origin, "destination": s.destination, "carrier": s.marketing_carrier or s.carrier_code,
+                "flight_number": str(s.flight_number or "").lstrip("0"), "departure": s.departure_at.replace(second=0),
+                "arrival": s.arrival_at.replace(second=0) if s.arrival_at else None, "duration_minutes": s.duration_minutes})
+        return list(bookings.values())
+    finally:
+        db.close()
+
+
+def _with_ticket(status: str):
+    return exists().where(and_(AtFlightTicket.booking_id == AtBooking.id, AtFlightTicket.status == status,
+                               AtFlightTicket.deleted_at.is_(None)))
 
 
 def known_tickets(numbers: List[str]) -> Set[str]:

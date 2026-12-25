@@ -1649,7 +1649,9 @@ class SabreFlightService(SabreBaseService):
         segments = [{
             "number": i + 1, "ref": f.get("itemId"),
             "origin": f.get("fromAirportCode"), "destination": f.get("toAirportCode"),
-            "date": f.get("departureDate"), "carrier": f.get("airlineCode"),
+            "date": f.get("departureDate"), "time": f.get("departureTime"),
+            "arrival_date": f.get("arrivalDate"), "arrival_time": f.get("arrivalTime"),
+            "duration_minutes": f.get("durationInMinutes"), "carrier": f.get("airlineCode"),
             "flight_number": str(f.get("flightNumber") or ""), "status": f.get("flightStatusCode"),
         } for i, f in enumerate(flights)]
         ssrs = [{

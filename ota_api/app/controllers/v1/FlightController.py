@@ -322,6 +322,21 @@ def check_tickets(http_request: Request, limit: int = Query(20, ge=1, le=50)):
     return {"status": "success", **ticket_check.compare(limit)}
 
 
+@router.post("/jobs/schedule-check", summary="Find flights the airline changed or cancelled",
+             description=(
+                 "Background job (back office scheduler, `flight:job schedule-check`): reads ticketed PNRs with a flight "
+                 "ahead from the supplier and returns every flight that differs from our records. It changes nothing. "
+                 "Only system jobs and engine staff may run it."
+             ))
+@handle_errors
+def check_schedules(http_request: Request, limit: int = Query(10, ge=1, le=50)):
+    from app.helpers.flight import schedule_check
+    from app.helpers.flight.access import can_run_jobs
+    if not can_run_jobs(get_caller(http_request)):
+        raise PermissionError("Only a system job or engine staff can run flight jobs")
+    return {"status": "success", **schedule_check.check(limit)}
+
+
 def _outcome_desk(http_request: Request):
     """
     Pending-outcome follow-up (back office Flight → Pending outcomes): the back office system account (the
