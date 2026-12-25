@@ -1,7 +1,8 @@
 import re
 import datetime
 from typing import Dict, Any
-from app.utils.flight.sabre import _build_filters, AIRLINE_NAMES
+from app.utils.flight.sabre import _build_filters
+from app.utils.flight.airlines import airline_logo, airline_name as name_of_airline
 
 
 def _parse_iso_duration(duration_str: str) -> tuple:
@@ -343,7 +344,7 @@ def format_catalog_search_response(travelport_response: Dict[str, Any]) -> Dict[
                     dep_info = f_obj.get("Departure", {})
                     arr_info = f_obj.get("Arrival", {})
                     carrier_code = f_obj.get("carrier", "")
-                    airline_name = AIRLINE_NAMES.get(carrier_code, carrier_code)
+                    airline_name = name_of_airline(carrier_code)
                     flight_num = f_obj.get("number", "")
                     seg_dur_mins, seg_dur_str = _parse_iso_duration(f_obj.get("duration", ""))
                     total_journey_mins += seg_dur_mins
@@ -357,7 +358,7 @@ def format_catalog_search_response(travelport_response: Dict[str, Any]) -> Dict[
                         "airline": {
                             "code": carrier_code,
                             "name": airline_name,
-                            "logo": f"https://pics.avs.io/al_sha/100/100/{carrier_code}.png" if carrier_code else ""
+                            "logo": airline_logo(carrier_code)
                         },
                         "operatingAirline": {
                             "code": carrier_code,
@@ -554,7 +555,7 @@ def format_catalog_search_response(travelport_response: Dict[str, Any]) -> Dict[
                         "airline": {
                             "code": top_c,
                             "name": top_name,
-                            "logo": f"https://pics.avs.io/al_sha/100/100/{top_c}.png" if top_c else ""
+                            "logo": airline_logo(top_c)
                         },
                         "departure": i1["leg"]["departure"],
                         "arrival": i1["leg"]["arrival"],
@@ -625,7 +626,7 @@ def format_catalog_search_response(travelport_response: Dict[str, Any]) -> Dict[
                     "airline": {
                         "code": top_c,
                         "name": top_name,
-                        "logo": f"https://pics.avs.io/al_sha/100/100/{top_c}.png" if top_c else ""
+                        "logo": airline_logo(top_c)
                     },
                     "departure": i1["leg"]["departure"],
                     "arrival": i1["leg"]["arrival"],
@@ -684,7 +685,7 @@ def format_catalog_search_response(travelport_response: Dict[str, Any]) -> Dict[
                 "airline": {
                     "code": top_c,
                     "name": top_name,
-                    "logo": f"https://pics.avs.io/al_sha/100/100/{top_c}.png" if top_c else ""
+                    "logo": airline_logo(top_c)
                 },
                 "departure": it["leg"]["departure"],
                 "arrival": it["leg"]["arrival"],

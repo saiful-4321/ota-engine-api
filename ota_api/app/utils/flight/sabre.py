@@ -1,21 +1,9 @@
 import datetime
-import os
 import json
 from typing import Dict, Any
 
-# Load airline names from data file
-AIRLINE_NAMES = {}
-try:
-    # Path: app/utils/flight/../../data/airlines.json  → app/data/airlines.json
-    base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    data_path = os.path.join(base_dir, "data", "airlines.json")
-    if os.path.exists(data_path):
-        with open(data_path, "r") as f:
-            AIRLINE_NAMES = json.load(f)
-    else:
-        print(f"WARNING: Airline data file not found at {data_path}")
-except Exception as e:
-    print(f"ERROR: Failed to load airlines.json: {e}")
+from app.utils.flight.airlines import airline_logo, airline_name
+
 
 def wrap_response(clean_data: Any, raw_data: Any, status: str = "success", message: str = "") -> Dict[str, Any]:
     """
@@ -94,12 +82,8 @@ def _get_airline_name(code: str, airline_descs: Dict[str, str], carrier_data: Di
     if carrier_data.get("marketingAirlineName"):
         return carrier_data["marketingAirlineName"]
     
-    # Priority 3: From local mapping
-    if code in AIRLINE_NAMES:
-        return AIRLINE_NAMES[code]
-    
-    # Priority 4: Fallback to code
-    return code
+    # Priority 3: From our airline list, else the code
+    return airline_name(code)
 
 # ── BFM detail helpers ───────────────────────────────────────────────────────
 # Everything below reads what Sabre returned; a value Sabre did not send stays None, never a default.
@@ -361,7 +345,7 @@ def format_bfm_response(sabre_response: Dict[str, Any]) -> Dict[str, Any]:
                 last_arr   = {}
                 top_airline_code = validating_carrier
                 top_airline_name = _get_airline_name(top_airline_code, airline_descs, {})
-                top_airline_logo = f"https://pics.avs.io/al_sha/100/100/{top_airline_code}.png" if top_airline_code else ""
+                top_airline_logo = airline_logo(top_airline_code)
 
                 global_seg_idx = 0
                 for leg_idx, itin_leg in enumerate(itin.get("legs", [])):
@@ -415,7 +399,7 @@ def format_bfm_response(sabre_response: Dict[str, Any]) -> Dict[str, Any]:
                                 mktg = carrier.get("marketing", "")
                                 top_airline_code = mktg or validating_carrier
                                 top_airline_name = _get_airline_name(top_airline_code, airline_descs, carrier)
-                                top_airline_logo = f"https://pics.avs.io/al_sha/100/100/{top_airline_code}.png"
+                                top_airline_logo = airline_logo(top_airline_code)
 
                         if idx > 0:
                             stop_code = departure.get("airport", "")
@@ -481,7 +465,7 @@ def format_bfm_response(sabre_response: Dict[str, Any]) -> Dict[str, Any]:
                                 "code":     mktg_code,
                                 "name":     mktg_name,
                                 "aircraft": aircraft,
-                                "logo":     f"https://pics.avs.io/al_sha/100/100/{mktg_code}.png"
+                                "logo":     airline_logo(mktg_code)
                             },
                             "operatingAirline": {
                                 "code":         oper_code,
@@ -822,7 +806,7 @@ def format_pnr_details_response(sabre_response: Dict[str, Any]) -> Dict[str, Any
             "airline": {
                 "code": flight.get("airlineCode"),
                 "name": flight.get("airlineName"),
-                "logo": f"https://pics.avs.io/al_sha/100/100/{flight.get('airlineCode')}.png"
+                "logo": airline_logo(flight.get('airlineCode'))
             },
             "operatingAirline": {
                 "code": flight.get("operatingAirlineCode"),
