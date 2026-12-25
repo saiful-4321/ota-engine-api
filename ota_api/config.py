@@ -63,6 +63,7 @@ SMTP_PORT = int(os.environ.get("SMTP_PORT", 2525))  # SMTP port
 SMTP_USER = os.environ.get("SMTP_USER", None)  # SMTP username
 SMTP_PASSWORD = os.environ.get("SMTP_PASSWORD", None)  # SMTP password
 SMTP_SENDER = os.environ.get("SMTP_SENDER", "backoffice@quantbd.com")  # Default sender email
+AGENT_PORTAL_URL = os.environ.get("AGENT_PORTAL_URL", "")  # Address of the agent portal, for the link in the email to a new agency user
 SMTP_TLS = int(os.environ.get("SMTP_TLS", 0))  # Enable/Disable TLS (1=True, 0=False)
 
 # SMS Configuration

@@ -5,6 +5,10 @@ agency and its sub agencies, by the token they signed in with.
   GET  /agency/profile                      the user, the agency, its rights and wallet
   PUT  /agency/profile                      change the user's own name and phone
   PUT  /agency/password                     change the user's own password
+  GET  /agency/users                        the agency's people and the roles the user may give
+  POST /agency/users                        add a colleague; they get an email to set their password
+  PUT  /agency/users/{id}                   change a colleague's name, phone and role
+  PUT  /agency/users/{id}/status            switch a colleague's sign in on or off
   GET  /agency/bookings                     bookings, with search and filters
   GET  /agency/bookings/{id}                one booking, its tickets and requests
   POST /agency/bookings/{id}/requests       ask for an issue, void, refund or reissue
@@ -23,11 +27,11 @@ import datetime
 from decimal import Decimal
 from typing import List, Literal, Optional
 
-from fastapi import APIRouter, File, Form, Query, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, File, Form, Query, Request, UploadFile
 from pydantic import BaseModel, Field
 
-from app.helpers.agency import account, bookings, notices, profile, requests, wallet
-from app.helpers.agency.access import BOOK, DEPOSIT, VIEW, WALLET, agency_user, has_permission
+from app.helpers.agency import account, bookings, notices, profile, requests, team, wallet
+from app.helpers.agency.access import ADD_USER, BOOK, CHANGE_USER, DEPOSIT, USERS, VIEW, WALLET, agency_user, has_permission
 from app.helpers.common import common_response
 from app.helpers.flight.responses import handle_errors
 
@@ -44,6 +48,21 @@ class PasswordChange(BaseModel):
     password: str = Field(min_length=8, max_length=72)
 
 
+class Colleague(BaseModel):
+    name: str = Field(min_length=2, max_length=64, regex=r"^[^<>&\"\\]+$")
+    phone: str = Field(regex=r"^\+?[0-9]{8,15}$")
+    role_id: int
+
+
+class NewColleague(Colleague):
+    username: str = Field(regex=r"^[a-z0-9][a-z0-9._-]{3,29}\Z")
+    email: str = Field(max_length=100, regex=r"^[a-z0-9._+-]+@[a-z0-9.-]+\.[a-z]{2,}\Z")
+
+
+class SwitchedOn(BaseModel):
+    active: bool
+
+
 class TicketRequest(BaseModel):
     type: Literal["issue", "void", "refund", "reissue"]
     tickets: List[str] = Field(default_factory=list, max_length=9)
@@ -54,7 +73,9 @@ class TicketRequest(BaseModel):
 @handle_errors
 def show_profile(http_request: Request):
     caller = agency_user(http_request)
-    rights = {"wallet": has_permission(caller, WALLET), "deposit": has_permission(caller, DEPOSIT)}
+    rights = {"wallet": has_permission(caller, WALLET), "deposit": has_permission(caller, DEPOSIT),
+              "users": has_permission(caller, USERS), "add_user": has_permission(caller, ADD_USER),
+              "change_user": has_permission(caller, CHANGE_USER)}
     return common_response(data={**profile.profile(caller), "rights": rights})
 
 
@@ -71,6 +92,34 @@ def change_password(http_request: Request, change: PasswordChange):
     token = http_request.headers.get("Authorization", "").removeprefix("Bearer ").strip()
     account.change_password(agency_user(http_request), change.current_password, change.password, token)
     return common_response(message="Your password was changed.")
+
+
+@router.get("/users", summary="The agency's people")
+@handle_errors
+def list_users(http_request: Request):
+    return common_response(data=team.members(agency_user(http_request, USERS)))
+
+
+@router.post("/users", summary="Add a colleague")
+@handle_errors
+def add_user(http_request: Request, person: NewColleague, background_tasks: BackgroundTasks):
+    added = team.add(agency_user(http_request, ADD_USER), person.dict())
+    background_tasks.add_task(team.invite, added)
+    return common_response(201, "User added.", {"user": added})
+
+
+@router.put("/users/{user_id}", summary="Change a colleague")
+@handle_errors
+def update_user(http_request: Request, user_id: int, change: Colleague):
+    team.update(agency_user(http_request, CHANGE_USER), user_id, change.name.strip(), change.phone, change.role_id)
+    return common_response(message="The changes were saved.")
+
+
+@router.put("/users/{user_id}/status", summary="Switch a colleague's sign in on or off")
+@handle_errors
+def switch_user(http_request: Request, user_id: int, change: SwitchedOn):
+    team.switch(agency_user(http_request, CHANGE_USER), user_id, change.active)
+    return common_response(message="The user can sign in again." if change.active else "The user was signed out and can no longer sign in.")
 
 
 @router.get("/bookings", summary="The agency's bookings")

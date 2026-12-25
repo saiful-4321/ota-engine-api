@@ -14,6 +14,7 @@ from app.helpers.flight.access import Caller, Directory, get_caller
 
 VIEW, BOOK = "flight-view", "flight-book"
 WALLET, DEPOSIT = "finance-view", "finance-limit-request"
+USERS, ADD_USER, CHANGE_USER = "user-list", "user-create", "user-update"
 
 
 def agency_user(request: Request, permission: Optional[str] = None) -> Caller:
