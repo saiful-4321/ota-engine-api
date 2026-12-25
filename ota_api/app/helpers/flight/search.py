@@ -221,12 +221,20 @@ def _fan_out(request: FlightSearchRequest, supplier: str) -> Dict[str, Any]:
 
 
 def _keep_asked_flights(formatted: Dict[str, Any], request: FlightSearchRequest) -> None:
-    """Suppliers do not always follow the asked number of stops and airlines, so both are checked again here."""
+    """Suppliers do not always follow the asked journeys, stops and airlines, so they are checked again here."""
+    journeys = _asked_journeys(request)
     most_stops = 0 if request.direct_flights_only else request.max_stops
     airlines = request.included_airlines
     _keep(formatted, [flight for flight in formatted["flights"]
-                      if (most_stops is None or _stops(flight) <= most_stops)
+                      if len(flight.get("legs") or []) == journeys
+                      and (most_stops is None or _stops(flight) <= most_stops)
                       and (not airlines or flight["airline"]["code"] in airlines)])
+
+
+def _asked_journeys(request: FlightSearchRequest) -> int:
+    if request.trip_type == "multi_city":
+        return len(request.segments)
+    return 2 if request.trip_type == "round_trip" else 1
 
 
 def _stops(flight: Dict[str, Any]) -> int:

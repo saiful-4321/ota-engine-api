@@ -13,7 +13,8 @@ Change / refund rules in one shape for both suppliers:
           "action": "refund" | "change",
           "allowed": true | false | null,        # null = the airline filed it as "conditions apply"
           "applies": ["before_departure", "no_show", ...],
-          "amount": 75.0 | null, "currency": "USD" | null
+          "amount": 75.0 | null, "currency": "USD" | null,
+          "percent": 50.0 | null                 # of the fare, when the airline files no amount
         }]
       }],
       "rule_text": [{"title": "Penalties", "text": "CHG-50USD/CXL BEF DEP-75USD/..."}]
@@ -33,9 +34,11 @@ def _snake(value: str) -> str:
     return re.sub(r"(?<!^)(?=[A-Z])", "_", value).lower() if not value.isupper() else value.lower()
 
 
-def _penalty(action: str, allowed: Optional[bool], applies: List[str],
-             amount: Optional[float] = None, currency: Optional[str] = None) -> Dict[str, Any]:
-    return {"action": action, "allowed": allowed, "applies": applies, "amount": amount, "currency": currency}
+def penalty_record(action: str, allowed: Optional[bool], applies: List[str],
+             amount: Optional[float] = None, currency: Optional[str] = None,
+             percent: Optional[float] = None) -> Dict[str, Any]:
+    return {"action": action, "allowed": allowed, "applies": applies, "amount": amount, "currency": currency,
+            "percent": percent}
 
 
 def _overall(penalties: List[Dict[str, Any]], action: str) -> Optional[bool]:
@@ -51,7 +54,7 @@ def _sabre_penalties(rule: Dict[str, Any], key: str, action: str, allowed: Optio
     penalties = []
     for item in rule.get(key) or []:
         amount = (item.get("penalty") or {})
-        penalties.append(_penalty(
+        penalties.append(penalty_record(
             action,
             None if item.get("conditionsApply") else allowed,
             [_snake(item["applicability"])] if item.get("applicability") else [],
@@ -59,7 +62,7 @@ def _sabre_penalties(rule: Dict[str, Any], key: str, action: str, allowed: Optio
             amount.get("currencyCode"),
         ))
     if not penalties and allowed is False:
-        penalties.append(_penalty(action, False, []))
+        penalties.append(penalty_record(action, False, []))
     return penalties
 
 
@@ -99,12 +102,15 @@ def _travelport_entry(action: str, entry: Dict[str, Any]) -> Dict[str, Any]:
         allowed = True
     else:
         allowed = None
-    amount = currency = None
+    amount = currency = percent = None
     for penalty in entry.get("Penalty", []):
-        if penalty.get("Amount"):
-            amount, currency = float(penalty["Amount"].get("value")), penalty["Amount"].get("code")
+        if penalty.get("Percent") is not None:
+            percent = float(penalty["Percent"])
+        filed = penalty.get("Amount") or {}
+        if filed.get("value") or filed.get("code"):     # a 0 without a currency means "not filed", not "free"
+            amount, currency = float(filed.get("value") or 0), filed.get("code")
             break
-    return _penalty(action, allowed, [_snake(t) for t in entry.get("penaltyTypes", [])], amount, currency)
+    return penalty_record(action, allowed, [_snake(t) for t in entry.get("penaltyTypes", [])], amount, currency, percent)
 
 
 def _penalty_entries(structured_rules: List[Dict[str, Any]]):
@@ -117,7 +123,7 @@ def _penalty_entries(structured_rules: List[Dict[str, Any]]):
                 yield "refund", entry
 
 
-def _travelport_penalties(structured_rules: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def travelport_penalties(structured_rules: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     penalties: List[Dict[str, Any]] = []
     for action, entry in _penalty_entries(structured_rules):
         item = _travelport_entry(action, entry)
@@ -142,7 +148,7 @@ def from_travelport(response: Dict[str, Any], text_response: Optional[Dict[str, 
         structured = fare_rule.get("StructuredFareRules", [])
         ref = (fare_rule.get("Flight") or [{}])[0].get("FlightRef")
         flight = flights.get(ref, {})
-        penalties = _travelport_penalties(structured)
+        penalties = travelport_penalties(structured)
         rules.append({
             "route": f"{(flight.get('Departure') or {}).get('location')}-{(flight.get('Arrival') or {}).get('location')}"
                      if flight else None,

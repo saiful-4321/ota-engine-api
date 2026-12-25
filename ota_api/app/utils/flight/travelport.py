@@ -1,6 +1,8 @@
 import re
 import datetime
-from typing import Dict, Any
+from itertools import islice, product as every_combination
+from typing import Any, Dict, List
+from app.utils.flight.fare_rules import travelport_penalties
 from app.utils.flight.sabre import _build_filters
 from app.utils.flight.airlines import airline_logo, airline_name as name_of_airline
 
@@ -95,24 +97,6 @@ def _tp_bag_summary(items: list) -> tuple:
     return (f"{pieces}PC x {weight}" if weight else f"{pieces}PC"), note
 
 
-def _tp_penalties(terms: Dict[str, Any]) -> list:
-    out = []
-    for block in _as_list(terms.get("Penalties")):
-        for key, kind in (("Change", "change"), ("Cancel", "refund")):
-            for rule in _as_list(block.get(key)):
-                pen = (_as_list(rule.get("Penalty")) or [{}])[0]
-                amount = pen.get("Amount") or {}
-                out.append({
-                    "type":     kind,
-                    "when":     str(rule.get("PenaltyAppliesTo") or "").lower() or None,
-                    "allowed":  None if rule.get("NotPermittedInd") is None else not rule.get("NotPermittedInd"),
-                    "amount":   amount.get("value") if isinstance(amount, dict) else amount,
-                    "currency": amount.get("code") if isinstance(amount, dict) else None,
-                    "percent":  pen.get("Percent"),
-                })
-    return out
-
-
 # The fare brand's features we show, by Travelport's name for them.
 _TP_FACILITIES = {"meals": "meal", "wifi": "wifi", "seatassignment": "seat",
                   "entertainment": "entertainment", "power": "power", "lounge access": "lounge"}
@@ -167,6 +151,53 @@ def _tp_validating(*nodes: Any) -> str:
     return ""
 
 
+def _tp_bags(term: Dict[str, Any]) -> Dict[str, Dict[Any, Any]]:
+    """
+    An adult's bags per segment. Travelport lists every passenger type apart; a child or an infant whose checked bag
+    is not the adult's is in `other_bags`: {segment: {"INF": "10KG"}}.
+    """
+    # kind → passenger type → segment → every bag (first, second checked bag, carry-on)
+    items: Dict[str, Dict[Any, Dict[Any, list]]] = {"checked": {}, "cabin": {}}
+    for detail in _as_list(term.get("BaggageAllowance")):
+        kind = "cabin" if "carry" in str(detail.get("baggageType", "")).lower() else "checked"
+        bag_items = [_tp_bag_item(i) for i in _as_list(detail.get("BaggageItem"))]
+        if not bag_items:
+            texts = _as_list(detail.get("Text"))
+            if not texts:
+                continue
+            bag_items = [{"included": True, "pieces": None, "weight": None, "by_weight": True, "note": texts[0]}]
+        for passenger_type in _as_list(detail.get("passengerTypeCodes")) or ["ADT"]:
+            of_type = items[kind].setdefault("CNN" if passenger_type == "CHD" else passenger_type, {})
+            for seq in _as_list(detail.get("SegmentSequenceList")) or [None]:
+                of_type.setdefault(seq, []).extend(bag_items)
+
+    checked = {passenger_type: _tp_bag_texts(bags) for passenger_type, bags in items["checked"].items()}
+    cabin = {passenger_type: _tp_bag_texts(bags) for passenger_type, bags in items["cabin"].items()}
+    adult, adult_cabin = _of_adult(checked), _of_adult(cabin)
+    others: Dict[Any, Dict[str, str]] = {}
+    for passenger_type, bags in checked.items():
+        for seq, (text, _) in bags.items():
+            if passenger_type != "ADT" and seq in adult and text != adult[seq][0]:
+                others.setdefault(seq, {})[passenger_type] = text
+    return {"checked": {seq: bag[0] for seq, bag in adult.items()}, "checked_note": {seq: bag[1] for seq, bag in adult.items()},
+            "cabin_bag": {seq: bag[0] for seq, bag in adult_cabin.items()},
+            "cabin_note": {seq: bag[1] for seq, bag in adult_cabin.items()}, "other_bags": others}
+
+
+def _of_adult(by_type: Dict[str, Dict[Any, tuple]]) -> Dict[Any, tuple]:
+    return by_type.get("ADT") or next(iter(by_type.values()), {})
+
+
+def _tp_bag_texts(bags: Dict[Any, list]) -> Dict[Any, tuple]:
+    """segment → (text, note). With nothing structured at all, the airline's own words are the text."""
+    texts = {}
+    for seq, bag_items in bags.items():
+        text, note = _tp_bag_summary(bag_items)
+        if text is not None or note:
+            texts[seq] = (text if text is not None else note, note)
+    return texts
+
+
 def _tp_offer_details(pbo: Dict[str, Any], products: Dict[str, Any], brands: Dict[str, Any],
                       terms: Dict[str, Any]) -> Dict[str, Any]:
     """
@@ -194,28 +225,7 @@ def _tp_offer_details(pbo: Dict[str, Any], products: Dict[str, Any], brands: Dic
         refundable = refund != "no" if refund else None
 
     term = terms.get((pbo.get("TermsAndConditions") or {}).get("termsAndConditionsRef"), {})
-    # Collect every bag (first, second checked bag, carry-on) per kind and segment, then summarise.
-    items_by_kind: Dict[str, Dict[Any, list]] = {"checked": {}, "cabin": {}}
-    for detail in _as_list(term.get("BaggageAllowance")):
-        kind = "cabin" if "carry" in str(detail.get("baggageType", "")).lower() else "checked"
-        bag_items = [_tp_bag_item(i) for i in _as_list(detail.get("BaggageItem"))]
-        if not bag_items:
-            texts = _as_list(detail.get("Text"))
-            if not texts:
-                continue
-            bag_items = [{"included": True, "pieces": None, "weight": None, "by_weight": True, "note": texts[0]}]
-        for seq in _as_list(detail.get("SegmentSequenceList")) or [None]:
-            items_by_kind[kind].setdefault(seq, []).extend(bag_items)
-
-    checked, cabin_bag, checked_note, cabin_note = {}, {}, {}, {}
-    for kind, texts, notes in (("checked", checked, checked_note), ("cabin", cabin_bag, cabin_note)):
-        for seq, bag_items in items_by_kind[kind].items():
-            text, note = _tp_bag_summary(bag_items)
-            if text is None and note:
-                text = note  # nothing structured at all: the airline's own words are all we have
-            if text is not None:
-                texts[seq] = text
-                notes[seq] = note
+    bags = _tp_bags(term)
 
     return {
         "by_seq":       by_seq,
@@ -223,21 +233,109 @@ def _tp_offer_details(pbo: Dict[str, Any], products: Dict[str, Any], brands: Dic
         "brand":        brand.get("name"),
         "facilities":   _tp_facilities(brand),
         "refundable":   refundable,
-        "checked":      checked,
-        "cabin_bag":    cabin_bag,
-        "checked_note": checked_note,
-        "cabin_note":   cabin_note,
-        "penalties":    _tp_penalties(term),
+        "checked":      bags["checked"],
+        "cabin_bag":    bags["cabin_bag"],
+        "checked_note": bags["checked_note"],
+        "cabin_note":   bags["cabin_note"],
+        "other_bags":   bags["other_bags"],
+        "penalties":    travelport_penalties([term]),
         "ticket_limit": term.get("PaymentTimeLimit") or term.get("ExpiryDate"),
         "validating":   _tp_validating(term, pbo, product),
     }
 
 
+_MOST_TRIPS = 500     # journeys that all fit each other multiply quickly
+
+
 def _merge_refundable(*values: Any) -> Any:
-    """Round trip is refundable only if every journey is; unknown if any journey is unknown."""
+    """A trip is refundable only if every journey is; unknown if any journey is unknown."""
     if any(v is False for v in values):
         return False
     return True if values and all(v is True for v in values) else None
+
+
+def _tp_trips(journeys: List[List[Dict[str, Any]]]) -> List[tuple]:
+    """
+    One offer of every journey (there and back, or each flight of a multi-city trip), put together where Travelport
+    says they can be sold together: they share a combinability code. Without any code, the same airline is taken.
+    """
+    by_code: List[Dict[str, list]] = []
+    for offers in journeys:
+        codes: Dict[str, list] = {}
+        for offer in offers:
+            for code in offer["comb_codes"]:
+                codes.setdefault(code, []).append(offer)
+        by_code.append(codes)
+
+    trips: Dict[tuple, tuple] = {}
+    for code in sorted(set.intersection(*(set(codes) for codes in by_code))):
+        for trip in islice(every_combination(*(codes[code] for codes in by_code)), _MOST_TRIPS):
+            key = tuple((offer["raw_offer_id"], offer["prod_ref"], *(s["flightNumber"] for s in offer["leg"]["segments"]))
+                        for offer in trip)
+            trips.setdefault(key, trip)
+    if trips:
+        return list(trips.values())[:_MOST_TRIPS]
+
+    return [(first, *(next((o for o in offers if o["top_carrier"] == first["top_carrier"]), offers[0]) for offers in journeys[1:]))
+            for first in journeys[0]]
+
+
+def _tp_trip(offers: Any, trace_id: str, cpo_id: str) -> Dict[str, Any]:
+    """The flight the search shows for one offer per journey. Its price is Travelport's price of the whole trip."""
+    first = offers[0]
+    legs = [offer["leg"] for offer in offers]
+    details = [offer["details"] for offer in offers]
+    price = next((offer for offer in offers if offer["total_price_num"] > 0), first)
+    is_ndc = any(offer["is_ndc"] for offer in offers)
+    source = "NDC" if is_ndc else "GDS"
+
+    offer_id = ",".join(offer["raw_offer_id"] for offer in offers)
+    if trace_id:
+        products = ",".join(offer["prod_ref"] for offer in offers)
+        offer_id = f"{offer_id}@@{trace_id}@@{cpo_id or ''}@@{products}@@{first['top_carrier']}"
+
+    return {
+        "id": offer_id,
+        "tripType": {1: "one-way", 2: "round-trip"}.get(len(offers), "multi-city"),
+        "airline": {"code": first["top_carrier"], "name": first["top_airline_name"], "logo": airline_logo(first["top_carrier"])},
+        "departure": legs[0]["departure"],
+        "arrival": legs[0]["arrival"],
+        "duration": legs[0]["duration"],
+        "price": f"{price['currency']} {price['total_price_num']:,}",
+        "numericPrice": price["total_price_num"],
+        "baseFare": price["base_fare"],
+        "taxes": price["taxes"],
+        "currency": price["currency"],
+        "stops": first["stops_list"],
+        "journeyDate": legs[0]["departure"].get("date", ""),
+        "isRefundable": _merge_refundable(*(d["refundable"] for d in details)),
+        "baggageSummary": _first_known(offer["baggage_summary"] for offer in offers),
+        "cabinBaggage": _first_known(leg["cabinBaggage"] for leg in legs),
+        "baggageNote": _first_known(leg["baggageNote"] for leg in legs),
+        "cabinBaggageNote": _first_known(leg["cabinBaggageNote"] for leg in legs),
+        "seatsRemaining": None,
+        "brand": details[0]["brand"],
+        "fareBasis": legs[0]["segments"][0].get("fareBasis"),
+        "penalties": [{**penalty, "route": f"{offer['dep_loc']}-{offer['arr_loc']}"}
+                      for offer in offers for penalty in offer["details"]["penalties"]],
+        "ticketTimeLimit": _first_known(d["ticket_limit"] for d in details),
+        "validatingCarrier": _first_known(d["validating"] for d in details),
+        "apiProvider": "Travelport",
+        "api_provider": "travelport",
+        "pcc": None,  # set from the supplier config by tag_flight_with_supplier
+        "isNdc": is_ndc,
+        "is_ndc": is_ndc,
+        "fareType": source,
+        "fare_type": source,
+        "tags": ["NDC"] if is_ndc else [],
+        "contentSource": source,
+        "legs": legs,
+    }
+
+
+def _first_known(values: Any) -> Any:
+    values = list(values)
+    return next((value for value in values if value), values[-1])
 
 
 def format_catalog_search_response(travelport_response: Dict[str, Any]) -> Dict[str, Any]:
@@ -390,6 +488,7 @@ def format_catalog_search_response(travelport_response: Dict[str, Any]) -> Dict[
                         "brand": details["brand"],
                         "facilities": details["facilities"],
                         "baggage": details["checked"].get(seg_seq, baggage_summary),
+                        "otherBaggage": details["other_bags"].get(seg_seq) or details["other_bags"].get(None) or {},
                         "cabinBaggage": details["cabin_bag"].get(seg_seq, cabin_baggage),
                         "baggageNote": details["checked_note"].get(seg_seq, baggage_note),
                         "cabinBaggageNote": details["cabin_note"].get(seg_seq, cabin_note),
@@ -501,224 +600,11 @@ def format_catalog_search_response(travelport_response: Dict[str, Any]) -> Dict[
         seq_set = sorted(list(set(it["seq"] for it in parsed_items)))
 
     if len(seq_set) >= 2:
-        # Multi-journey (Round-trip / Multi-city) pairing
-        s1_items = [it for it in parsed_items if it["seq"] == seq_set[0]]
-        s2_items = [it for it in parsed_items if it["seq"] == seq_set[1]]
+        journeys = [[it for it in parsed_items if it["seq"] == seq] for seq in seq_set]
+        formatted_flights = [_tp_trip(items, trace_id, cpo_id) for items in _tp_trips(journeys)]
 
-        from collections import defaultdict
-        comb_map_s1 = defaultdict(list)
-        comb_map_s2 = defaultdict(list)
-        for it in s1_items:
-            for c in it["comb_codes"]:
-                comb_map_s1[c].append(it)
-        for it in s2_items:
-            for c in it["comb_codes"]:
-                comb_map_s2[c].append(it)
-
-        shared_codes = sorted(list(set(comb_map_s1.keys()) & set(comb_map_s2.keys())))
-        seen_pairs = set()
-
-        for c in shared_codes:
-            for i1 in comb_map_s1[c]:
-                for i2 in comb_map_s2[c]:
-                    pair_key = (
-                        i1["raw_offer_id"], i2["raw_offer_id"],
-                        i1["prod_ref"], i2["prod_ref"],
-                        tuple(s["flightNumber"] for s in i1["leg"]["segments"]),
-                        tuple(s["flightNumber"] for s in i2["leg"]["segments"])
-                    )
-                    if pair_key in seen_pairs:
-                        continue
-                    seen_pairs.add(pair_key)
-
-                    if trace_id and cpo_id:
-                        offer_id = f"{i1['raw_offer_id']},{i2['raw_offer_id']}@@{trace_id}@@{cpo_id}@@{i1['prod_ref']},{i2['prod_ref']}@@{i1['top_carrier']}"
-                    elif trace_id:
-                        offer_id = f"{i1['raw_offer_id']},{i2['raw_offer_id']}@@{trace_id}@@@@{i1['prod_ref']},{i2['prod_ref']}@@{i1['top_carrier']}"
-                    else:
-                        offer_id = f"{i1['raw_offer_id']},{i2['raw_offer_id']}"
-
-                    price_det = i1["price_detail"] if i1["total_price_num"] > 0 else i2["price_detail"]
-                    total_price_num = price_det.get("TotalPrice", 0)
-                    base_fare = price_det.get("Base", 0)
-                    taxes = price_det.get("TotalTaxes", 0)
-                    currency = price_det.get("CurrencyCode", {}).get("value", "BDT")
-                    total_price_str = f"{currency} {total_price_num:,}"
-
-                    is_ndc = i1["is_ndc"] or i2["is_ndc"]
-                    top_c = i1["top_carrier"]
-                    top_name = i1["top_airline_name"]
-
-                    flight_dict = {
-                        "id": offer_id,
-                        "tripType": "round-trip",
-                        "airline": {
-                            "code": top_c,
-                            "name": top_name,
-                            "logo": airline_logo(top_c)
-                        },
-                        "departure": i1["leg"]["departure"],
-                        "arrival": i1["leg"]["arrival"],
-                        "duration": i1["leg"]["duration"],
-                        "price": total_price_str,
-                        "numericPrice": total_price_num,
-                        "baseFare": base_fare,
-                        "taxes": taxes,
-                        "currency": currency,
-                        "stops": i1["stops_list"],
-                        "journeyDate": i1["leg"]["departure"].get("date", ""),
-                        "isRefundable": _merge_refundable(i1["details"]["refundable"], i2["details"]["refundable"]),
-                        "baggageSummary": i1["baggage_summary"] or i2["baggage_summary"],
-                        "cabinBaggage": i1["leg"]["cabinBaggage"] or i2["leg"]["cabinBaggage"],
-                        "baggageNote": i1["leg"]["baggageNote"] or i2["leg"]["baggageNote"],
-                        "cabinBaggageNote": i1["leg"]["cabinBaggageNote"] or i2["leg"]["cabinBaggageNote"],
-                        "seatsRemaining": None,
-                        "brand": i1["details"]["brand"],
-                        "fareBasis": i1["leg"]["segments"][0].get("fareBasis"),
-                        "penalties": i1["details"]["penalties"] + i2["details"]["penalties"],
-                        "ticketTimeLimit": i1["details"]["ticket_limit"] or i2["details"]["ticket_limit"],
-                        "validatingCarrier": i1["details"]["validating"] or i2["details"]["validating"],
-                        "apiProvider": "Travelport",
-                        "api_provider": "travelport",
-                        "pcc": None,  # set from the supplier config by tag_flight_with_supplier
-                        "isNdc": is_ndc,
-                        "is_ndc": is_ndc,
-                        "fareType": "NDC" if is_ndc else "GDS",
-                        "fare_type": "NDC" if is_ndc else "GDS",
-                        "tags": ["NDC"] if is_ndc else [],
-                        "contentSource": "NDC" if is_ndc else "GDS",
-                        "legs": [i1["leg"], i2["leg"]]
-                    }
-                    formatted_flights.append(flight_dict)
-
-        # Fallback if no shared combinability codes: pair by matching carrier
-        if not formatted_flights:
-            carrier_map_s2 = defaultdict(list)
-            for it in s2_items:
-                carrier_map_s2[it["top_carrier"]].append(it)
-
-            for i1 in s1_items:
-                candidates = carrier_map_s2.get(i1["top_carrier"], s2_items)
-                if not candidates:
-                    continue
-                i2 = candidates[0]
-                if trace_id and cpo_id:
-                    offer_id = f"{i1['raw_offer_id']},{i2['raw_offer_id']}@@{trace_id}@@{cpo_id}@@{i1['prod_ref']},{i2['prod_ref']}@@{i1['top_carrier']}"
-                elif trace_id:
-                    offer_id = f"{i1['raw_offer_id']},{i2['raw_offer_id']}@@{trace_id}@@@@{i1['prod_ref']},{i2['prod_ref']}@@{i1['top_carrier']}"
-                else:
-                    offer_id = f"{i1['raw_offer_id']},{i2['raw_offer_id']}"
-
-                price_det = i1["price_detail"] if i1["total_price_num"] > 0 else i2["price_detail"]
-                total_price_num = price_det.get("TotalPrice", 0)
-                base_fare = price_det.get("Base", 0)
-                taxes = price_det.get("TotalTaxes", 0)
-                currency = price_det.get("CurrencyCode", {}).get("value", "BDT")
-                total_price_str = f"{currency} {total_price_num:,}"
-
-                is_ndc = i1["is_ndc"] or i2["is_ndc"]
-                top_c = i1["top_carrier"]
-                top_name = i1["top_airline_name"]
-
-                formatted_flights.append({
-                    "id": offer_id,
-                    "tripType": "round-trip",
-                    "airline": {
-                        "code": top_c,
-                        "name": top_name,
-                        "logo": airline_logo(top_c)
-                    },
-                    "departure": i1["leg"]["departure"],
-                    "arrival": i1["leg"]["arrival"],
-                    "duration": i1["leg"]["duration"],
-                    "price": total_price_str,
-                    "numericPrice": total_price_num,
-                    "baseFare": base_fare,
-                    "taxes": taxes,
-                    "currency": currency,
-                    "stops": i1["stops_list"],
-                    "journeyDate": i1["leg"]["departure"].get("date", ""),
-                    "isRefundable": _merge_refundable(i1["details"]["refundable"], i2["details"]["refundable"]),
-                    "baggageSummary": i1["baggage_summary"] or i2["baggage_summary"],
-                    "cabinBaggage": i1["leg"]["cabinBaggage"] or i2["leg"]["cabinBaggage"],
-                    "baggageNote": i1["leg"]["baggageNote"] or i2["leg"]["baggageNote"],
-                    "cabinBaggageNote": i1["leg"]["cabinBaggageNote"] or i2["leg"]["cabinBaggageNote"],
-                    "seatsRemaining": None,
-                    "brand": i1["details"]["brand"],
-                    "fareBasis": i1["leg"]["segments"][0].get("fareBasis"),
-                    "penalties": i1["details"]["penalties"] + i2["details"]["penalties"],
-                    "ticketTimeLimit": i1["details"]["ticket_limit"] or i2["details"]["ticket_limit"],
-                    "validatingCarrier": i1["details"]["validating"] or i2["details"]["validating"],
-                    "apiProvider": "Travelport",
-                    "api_provider": "travelport",
-                    "pcc": None,  # set from the supplier config by tag_flight_with_supplier
-                    "isNdc": is_ndc,
-                    "is_ndc": is_ndc,
-                    "fareType": "NDC" if is_ndc else "GDS",
-                    "fare_type": "NDC" if is_ndc else "GDS",
-                    "tags": ["NDC"] if is_ndc else [],
-                    "contentSource": "NDC" if is_ndc else "GDS",
-                    "legs": [i1["leg"], i2["leg"]]
-                })
-
-    # If single sequence (one-way) or still unformatted, emit as single-leg flights
     if not formatted_flights:
-        for it in parsed_items:
-            top_c = it["top_carrier"]
-            if trace_id and cpo_id:
-                offer_id = f"{it['raw_offer_id']}@@{trace_id}@@{cpo_id}@@{it['prod_ref']}@@{top_c}"
-            elif trace_id:
-                offer_id = f"{it['raw_offer_id']}@@{trace_id}@@@@{it['prod_ref']}@@{top_c}"
-            else:
-                offer_id = it["raw_offer_id"]
-
-            total_price_num = it["total_price_num"]
-            base_fare = it["base_fare"]
-            taxes = it["taxes"]
-            currency = it["currency"]
-            total_price_str = f"{currency} {total_price_num:,}"
-            top_name = it["top_airline_name"]
-
-            formatted_flights.append({
-                "id": offer_id,
-                "tripType": "one-way",
-                "airline": {
-                    "code": top_c,
-                    "name": top_name,
-                    "logo": airline_logo(top_c)
-                },
-                "departure": it["leg"]["departure"],
-                "arrival": it["leg"]["arrival"],
-                "duration": it["leg"]["duration"],
-                "price": total_price_str,
-                "numericPrice": total_price_num,
-                "baseFare": base_fare,
-                "taxes": taxes,
-                "currency": currency,
-                "stops": it["stops_list"],
-                "journeyDate": it["leg"]["departure"].get("date", ""),
-                "isRefundable": it["details"]["refundable"],
-                "baggageSummary": it["baggage_summary"],
-                "cabinBaggage": it["leg"]["cabinBaggage"],
-                "baggageNote": it["leg"]["baggageNote"],
-                "cabinBaggageNote": it["leg"]["cabinBaggageNote"],
-                "seatsRemaining": None,
-                "brand": it["details"]["brand"],
-                "fareBasis": it["leg"]["segments"][0].get("fareBasis"),
-                "penalties": it["details"]["penalties"],
-                "ticketTimeLimit": it["details"]["ticket_limit"],
-                "validatingCarrier": it["details"]["validating"],
-                "apiProvider": "Travelport",
-                "api_provider": "travelport",
-                "pcc": None,  # set from the supplier config by tag_flight_with_supplier
-                "isNdc": it["is_ndc"],
-                "is_ndc": it["is_ndc"],
-                "fareType": "NDC" if it["is_ndc"] else "GDS",
-                "fare_type": "NDC" if it["is_ndc"] else "GDS",
-                "tags": ["NDC"] if it["is_ndc"] else [],
-                "contentSource": "NDC" if it["is_ndc"] else "GDS",
-                "legs": [it["leg"]]
-            })
+        formatted_flights = [_tp_trip([it], trace_id, cpo_id) for it in parsed_items]
 
     filters = _build_filters(formatted_flights)
 

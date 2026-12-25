@@ -2,6 +2,7 @@ import datetime
 import json
 from typing import Dict, Any
 
+from app.utils.flight.fare_rules import penalty_record
 from app.utils.flight.airlines import airline_logo, airline_name
 
 
@@ -121,19 +122,15 @@ def _bfm_baggage(baggage_info: list, allowance_descs: Dict[Any, Dict[str, Any]])
 
 
 def _bfm_penalties(passenger_info: Dict[str, Any]) -> list:
-    """penaltiesInfo → [{type: change|refund, when: before|after, allowed, amount, currency}]."""
+    """penaltiesInfo in the shape of fare_rules.py."""
     out = []
     for p in (passenger_info.get("penaltiesInfo") or {}).get("penalties") or []:
-        kind = str(p.get("type") or "").lower()
-        kind = "change" if kind.startswith("exch") else ("refund" if kind.startswith("ref") else kind)
-        out.append({
-            "type":            kind,
-            "when":            str(p.get("applicability") or "").lower() or None,
-            "allowed":         p.get("changeable") if kind == "change" else p.get("refundable"),
-            "amount":          p.get("amount"),
-            "currency":        p.get("currency"),
-            "conditionsApply": p.get("conditionsApply"),
-        })
+        action = "change" if str(p.get("type") or "").lower().startswith("exch") else "refund"
+        allowed = p.get("changeable") if action == "change" else p.get("refundable")
+        when = str(p.get("applicability") or "").lower()
+        out.append(penalty_record(action, None if p.get("conditionsApply") else allowed,
+                                  [f"{when}_departure"] if when in ("before", "after") else [],
+                                  p.get("amount"), p.get("currency")))
     return out
 
 
