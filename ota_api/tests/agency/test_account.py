@@ -1,0 +1,86 @@
+"""A portal user changes their own name, phone and password; the back office's switch decides on sign-in codes."""
+import asyncio
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+from app.helpers import password_policy
+from app.helpers.agency import account
+from app.utils.password_utils import hash_password, verify_password
+from tests.agency.test_portal import PortalTestCase
+
+USERS = """
+DROP TABLE users;
+CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, username TEXT, phone TEXT, password TEXT, first_login INTEGER,
+  logged_in_web INTEGER, logged_in_mobile INTEGER, total_logged_in INTEGER, updated_at TEXT);
+CREATE TABLE change_password_logs (id INTEGER PRIMARY KEY, username TEXT, password TEXT, changed_by TEXT, created_at TEXT, updated_at TEXT);
+"""
+
+
+class AccountTest(PortalTestCase):
+    def setUp(self):
+        super().setUp()
+        raw = self.engine.raw_connection()
+        raw.executescript(USERS)
+        raw.close()
+        self.insert("users", id=9, name="Karim", username="karim", phone="01700000009", password=hash_password("Old@12345"), first_login=1)
+        self.insert("users", id=10, name="Rahim", username="rahim", phone="01700000010", password="x")
+        self.counters = mock.Mock()
+        self.counters.count_within.return_value = 1
+        self.end_others = mock.Mock()
+        for target, name, value in ((account, "counters", self.counters), (account, "_end_other_sign_ins", self.end_others),
+                                    (account, "validate_password_policy", mock.AsyncMock(return_value=""))):
+            patch = mock.patch.object(target, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def user(self, user_id=9):
+        return self.query("SELECT * FROM users WHERE id = :id", id=user_id)[0]
+
+    def test_name_and_phone_are_saved_for_this_user_only(self):
+        account.update(self.me, "Karim Ahmed", "01711111111")
+        self.assertEqual(("Karim Ahmed", "01711111111"), (self.user()["name"], self.user()["phone"]))
+        self.assertEqual("Rahim", self.user(10)["name"])
+
+    def test_a_phone_of_another_account_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "already uses"):
+            account.update(self.me, "Karim", "01700000010")
+
+    def test_the_password_changes_and_other_sign_ins_end(self):
+        account.change_password(self.me, "Old@12345", "New@12345", "token-1")
+        self.assertTrue(verify_password("New@12345", self.user()["password"]))
+        self.assertEqual(0, self.user()["first_login"])
+        self.end_others.assert_called_once_with("karim", "token-1")
+        self.assertEqual("karim", self.query("SELECT * FROM change_password_logs")[0]["changed_by"])
+
+    def test_nothing_changes_when_it_is_refused(self):
+        before = self.user()["password"]
+        for current, new, tries in (("Wrong@123", "New@12345", 1), ("Old@12345", "Old@12345", 1), ("Old@12345", "New@12345", 6)):
+            self.counters.count_within.return_value = tries
+            with self.assertRaises(ValueError):
+                account.change_password(self.me, current, new, "token-1")
+        self.end_others.side_effect = RuntimeError("redis is down")
+        self.counters.count_within.return_value = 1
+        with self.assertRaises(RuntimeError):
+            account.change_password(self.me, "Old@12345", "New@12345", "token-1")
+        self.assertEqual(before, self.user()["password"])
+
+
+class SignInCodeTest(unittest.TestCase):
+    def settings(self, switched_on, channel):
+        with mock.patch.object(password_policy, "_otp_channel", return_value=channel):
+            return asyncio.run(password_policy.two_factor_policy_settings(SimpleNamespace(is_2fa_enabled=switched_on)))
+
+    def test_the_switch_on_the_user_decides(self):
+        self.assertEqual({"two_factor_auth_enabled": True, "otp_sending_option": "email"}, self.settings(1, None))
+        self.assertEqual("both", self.settings(1, "both")["otp_sending_option"])
+        self.assertFalse(self.settings(0, "email")["two_factor_auth_enabled"])
+
+    def test_the_code_is_still_asked_for_when_the_policy_cannot_be_read(self):
+        with mock.patch.object(password_policy, "get_ota_db_session", side_effect=RuntimeError("no database")), \
+                mock.patch.object(password_policy, "write_log"):
+            self.assertTrue(asyncio.run(password_policy.two_factor_policy_settings(SimpleNamespace(is_2fa_enabled=1)))["two_factor_auth_enabled"])
+
+
+if __name__ == "__main__":
+    unittest.main()

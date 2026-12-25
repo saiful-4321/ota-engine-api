@@ -3,6 +3,8 @@ The agent portal's own endpoints (rules and access: app/helpers/agency). Each us
 agency and its sub agencies, by the token they signed in with.
 
   GET  /agency/profile                      the user, the agency, its rights and wallet
+  PUT  /agency/profile                      change the user's own name and phone
+  PUT  /agency/password                     change the user's own password
   GET  /agency/bookings                     bookings, with search and filters
   GET  /agency/bookings/{id}                one booking, its tickets and requests
   POST /agency/bookings/{id}/requests       ask for an issue, void, refund or reissue
@@ -24,12 +26,22 @@ from typing import List, Literal, Optional
 from fastapi import APIRouter, File, Form, Query, Request, UploadFile
 from pydantic import BaseModel, Field
 
-from app.helpers.agency import bookings, notices, profile, requests, wallet
+from app.helpers.agency import account, bookings, notices, profile, requests, wallet
 from app.helpers.agency.access import BOOK, DEPOSIT, VIEW, WALLET, agency_user, has_permission
 from app.helpers.common import common_response
 from app.helpers.flight.responses import handle_errors
 
 router = APIRouter()
+
+
+class ProfileChange(BaseModel):
+    name: str = Field(min_length=2, max_length=100)
+    phone: str = Field(regex=r"^\+?[0-9]{8,15}$")
+
+
+class PasswordChange(BaseModel):
+    current_password: str = Field(min_length=1, max_length=72)
+    password: str = Field(min_length=8, max_length=72)
 
 
 class TicketRequest(BaseModel):
@@ -44,6 +56,21 @@ def show_profile(http_request: Request):
     caller = agency_user(http_request)
     rights = {"wallet": has_permission(caller, WALLET), "deposit": has_permission(caller, DEPOSIT)}
     return common_response(data={**profile.profile(caller), "rights": rights})
+
+
+@router.put("/profile", summary="Change the user's own name and phone")
+@handle_errors
+def update_profile(http_request: Request, change: ProfileChange):
+    account.update(agency_user(http_request), change.name.strip(), change.phone)
+    return common_response(message="Your details were saved.")
+
+
+@router.put("/password", summary="Change the user's own password")
+@handle_errors
+def change_password(http_request: Request, change: PasswordChange):
+    token = http_request.headers.get("Authorization", "").removeprefix("Bearer ").strip()
+    account.change_password(agency_user(http_request), change.current_password, change.password, token)
+    return common_response(message="Your password was changed.")
 
 
 @router.get("/bookings", summary="The agency's bookings")
