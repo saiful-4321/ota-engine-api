@@ -4,7 +4,7 @@ from typing import Any, Dict
 
 from app.helpers.agency import notices
 from app.helpers.finance.store import Store, finance_transaction
-from app.helpers.finance.wallets import AGENCY_MODEL
+from app.helpers.finance.wallets import for_agency
 from app.helpers.flight.access import Caller
 
 JOBS = ("issue", "void", "refund", "reissue")
@@ -25,10 +25,8 @@ def profile(caller: Caller) -> Dict[str, Any]:
 
 
 def _wallet(store: Store, agency_id: int) -> Dict[str, Any]:
-    row = store.row("SELECT balance, balance_on_hold, credit_limit, currency_code FROM fin_wallets "
-                    "WHERE payable_type = :model AND payable_id = :id AND deleted_at IS NULL",
-                    model=AGENCY_MODEL, id=agency_id)
-    if not row:
-        return {"balance": "0.00", "on_hold": "0.00", "credit_limit": "0.00", "currency": "BDT"}
-    return {"balance": f"{row['balance']:.2f}", "on_hold": f"{row['balance_on_hold']:.2f}",
-            "credit_limit": f"{row['credit_limit']:.2f}", "currency": row["currency_code"]}
+    wallet = for_agency(store, agency_id)
+    if wallet is None:
+        return {"balance": "0.00", "on_hold": "0.00", "credit_limit": "0.00", "available": "0.00", "currency": "BDT"}
+    return {"balance": f"{wallet.balance:.2f}", "on_hold": f"{wallet.on_hold:.2f}", "credit_limit": f"{wallet.credit_limit:.2f}",
+            "available": f"{wallet.available:.2f}", "currency": wallet.currency}

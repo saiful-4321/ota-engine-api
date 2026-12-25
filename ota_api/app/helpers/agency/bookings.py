@@ -9,7 +9,7 @@ the PCC are never in the answer.
 import datetime
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from app.helpers.agency import requests
+from app.helpers.agency import cancellation, requests
 from app.helpers.finance.store import Store, finance_transaction
 from app.helpers.flight.access import Caller
 
@@ -36,7 +36,7 @@ def page(caller: Caller, search: str = "", status: str = "", airline: str = "", 
         where, more = _filters(search.strip(), status, airline.strip().upper(), upcoming, store.now())
         params.update(more)
         total = store.scalar(f"SELECT COUNT(*) {_FROM} WHERE {own}{where}", **params)
-        order = f"({_NEXT_FLIGHT}), b.id" if upcoming else "b.id DESC"
+        order = f"({_NEXT_FLIGHT}), b.id" if upcoming else _MOST_URGENT if status == "on_hold" else "b.id DESC"
         rows = store.rows(f"SELECT {_COLUMNS} {_FROM} WHERE {own}{where} ORDER BY {order} LIMIT :size OFFSET :skip",
                           **params, size=size, skip=(number - 1) * size)
         return {"bookings": _with_parts(store, rows), "total": int(total), "page": number, "per_page": size,
@@ -45,6 +45,7 @@ def page(caller: Caller, search: str = "", status: str = "", airline: str = "", 
 
 
 _FLIGHT_STANDS = "COALESCE(UPPER(s.segment_status), '') NOT IN ('CANCELLED', 'EXCHANGED')"
+_MOST_URGENT = "b.ticketing_time_limit IS NULL, b.ticketing_time_limit, b.id DESC"
 _NEXT_FLIGHT = (f"SELECT MIN(s.departure_datetime) FROM at_booking_segments s WHERE s.booking_id = b.id "
                 f"AND {_FLIGHT_STANDS} AND s.departure_datetime > :now")
 
@@ -84,6 +85,7 @@ def details(caller: Caller, booking_id: int) -> Dict[str, Any]:
         booking = _with_parts(store, [find(store, caller, booking_id)])[0]
         booking["requests"] = requests.of_booking(store, booking_id)
         booking["may_ask"] = requests.may_ask(store, booking)
+        booking["may_cancel"] = cancellation.may_cancel(store, caller, booking)
         return booking
 
 

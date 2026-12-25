@@ -8,7 +8,7 @@ from unittest import mock
 
 from sqlalchemy import text
 
-from app.helpers.agency import access, bookings, notices, profile, requests, wallet
+from app.helpers.agency import access, bookings, cancellation, notices, profile, requests, wallet
 from app.helpers.finance import postings
 from app.helpers.flight.access import Caller
 from tests.finance.finance_db import FinanceTestCase
@@ -123,10 +123,55 @@ class BookingsTest(PortalTestCase):
         self.assertNotIn("101", [f["flight_number"] for f in flights])
         self.assertIn("Biman Bangladesh Airlines", [f["airline_name"] for f in flights])
 
+    def test_the_first_time_limit_comes_first_on_hold(self):
+        none, late, soon = self.hold(), self.hold(), self.hold()
+        for booking, limit in ((late, "2026-12-20 10:00:00"), (soon, "2026-12-17 10:00:00")):
+            self.execute("UPDATE at_bookings SET ticketing_time_limit = :l WHERE id = :id", l=limit, id=booking)
+        self.assertEqual([b["id"] for b in bookings.page(self.me, status="on_hold")["bookings"]], [soon, late, none])
+
     def test_nothing_about_what_we_earn_is_sent(self):
         sent = json.dumps(bookings.details(self.me, self.booked), default=str)
         for secret in ("commission", "markup", "pcc", "supplier", "gds_source", "profit"):
             self.assertNotIn(secret, sent)
+
+
+class CancelTest(PortalTestCase):
+    def setUp(self):
+        super().setUp()
+        self.held = self.hold()
+        self.execute("UPDATE at_bookings SET pnr_code = 'HELD01' WHERE id = :id", id=self.held)
+
+    def cancel(self, booking=None, caller=None, answer="success"):
+        with mock.patch("app.helpers.flight.operations.cancel_pnr", return_value={"status": answer}) as asked:
+            try:
+                return cancellation.cancel(caller or self.me, booking or self.held)
+            finally:
+                self.asked = asked.call_count
+
+    def test_a_booking_on_hold_is_cancelled_at_the_airline(self):
+        self.assertEqual(("HELD01", 1), (self.cancel(), self.asked))
+        with self.assertRaisesRegex(ValueError, "did not cancel"):
+            self.cancel(answer="error")
+
+    def test_a_ticketed_or_foreign_booking_never_reaches_the_airline(self):
+        with self.assertRaisesRegex(ValueError, "without a ticket"):
+            self.cancel(self.booked)
+        self.assertEqual(0, self.asked)
+        with self.assertRaises(PermissionError):
+            self.cancel(caller=self.caller(self.other))
+        self.assertEqual(0, self.asked)
+
+    def test_not_while_our_team_is_issuing(self):
+        self.ask("issue", [], self.held)
+        self.cancel()
+        self.execute("UPDATE at_after_sales_requests SET status = 'in_progress'")
+        with self.assertRaisesRegex(ValueError, "issuing this ticket"):
+            self.cancel()
+
+    def test_the_page_says_who_may_cancel(self):
+        for right in (True, False):
+            with mock.patch.object(cancellation.Directory, "has_permission", return_value=right):
+                self.assertEqual(right, bookings.details(self.me, self.held)["may_cancel"]["allowed"])
 
 
 class RequestsTest(PortalTestCase):

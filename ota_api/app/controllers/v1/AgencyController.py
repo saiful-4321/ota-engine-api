@@ -31,8 +31,8 @@ from typing import List, Literal, Optional
 from fastapi import APIRouter, BackgroundTasks, File, Form, Query, Request, UploadFile
 from pydantic import BaseModel, Field
 
-from app.helpers.agency import account, airports, bookings, notices, profile, requests, team, wallet
-from app.helpers.agency.access import ADD_USER, BOOK, CHANGE_USER, DEPOSIT, USERS, VIEW, WALLET, agency_user, has_permission
+from app.helpers.agency import account, airports, bookings, cancellation, notices, profile, requests, team, wallet
+from app.helpers.agency.access import ADD_USER, BOOK, CANCEL, CHANGE_USER, DEPOSIT, USERS, VIEW, WALLET, agency_user, has_permission
 from app.helpers.common import common_response
 from app.helpers.flight.responses import handle_errors
 
@@ -136,6 +136,13 @@ def list_bookings(http_request: Request, search: str = Query("", max_length=60),
 @handle_errors
 def show_booking(http_request: Request, booking_id: int):
     return common_response(data={"booking": bookings.details(agency_user(http_request, VIEW), booking_id)})
+
+
+@router.post("/bookings/{booking_id}/cancel", summary="Cancel a booking on hold and free its money")
+@handle_errors
+def cancel_booking(http_request: Request, booking_id: int):
+    pnr = cancellation.cancel(agency_user(http_request, CANCEL), booking_id)
+    return common_response(message=f"Booking {pnr} is cancelled and the money held for it is free again.")
 
 
 @router.post("/bookings/{booking_id}/requests", summary="Ask for an issue, void, refund or reissue")

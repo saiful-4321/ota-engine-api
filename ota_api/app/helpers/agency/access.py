@@ -12,7 +12,7 @@ from fastapi import Request
 from app.helpers.common import get_ota_db_session
 from app.helpers.flight.access import Caller, Directory, get_caller
 
-VIEW, BOOK = "flight-view", "flight-book"
+VIEW, BOOK, CANCEL = "booking-view", "flight-book", "flight-cancel"
 WALLET, DEPOSIT = "finance-view", "finance-limit-request"
 USERS, ADD_USER, CHANGE_USER = "user-list", "user-create", "user-update"
 
