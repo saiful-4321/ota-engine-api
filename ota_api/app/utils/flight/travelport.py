@@ -189,7 +189,8 @@ def _tp_offer_details(pbo: Dict[str, Any], products: Dict[str, Any], brands: Dic
                         if str(a.get("classification", "")).lower() == "refund"), None)
     refundable = None
     if refund_rule:
-        refundable = str(refund_rule.get("inclusion", "")).lower() != "notoffered"
+        refund = _tp_inclusion(refund_rule.get("inclusion"))
+        refundable = refund != "no" if refund else None
 
     term = terms.get((pbo.get("TermsAndConditions") or {}).get("termsAndConditionsRef"), {})
     # Collect every bag (first, second checked bag, carry-on) per kind and segment, then summarise.

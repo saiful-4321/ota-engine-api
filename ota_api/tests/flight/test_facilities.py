@@ -2,7 +2,7 @@
 import unittest
 
 from app.utils.flight.sabre import _meal_facility
-from app.utils.flight.travelport import _tp_facilities
+from app.utils.flight.travelport import _tp_facilities, _tp_offer_details
 
 
 def attribute(name, inclusion):
@@ -22,6 +22,16 @@ class TravelportFacilitiesTest(unittest.TestCase):
     def test_nothing_is_invented(self):
         self.assertEqual([], _tp_facilities({}))
         self.assertEqual([], _tp_facilities({"BrandAttribute": [attribute("Meals", None)]}))
+
+    def refundable(self, inclusion):
+        brand = {"BrandAttribute": [attribute("Refund", inclusion)]}
+        return _tp_offer_details({"Brand": {"BrandRef": "b0"}}, {}, {"b0": brand}, {})["refundable"]
+
+    def test_refund_not_offered_is_not_refundable(self):
+        self.assertIs(False, self.refundable("Not Offered"))
+        self.assertIs(False, self.refundable("NotOffered"))
+        self.assertIs(True, self.refundable("Chargeable"))
+        self.assertIsNone(self.refundable(None))
 
 
 class SabreMealTest(unittest.TestCase):
