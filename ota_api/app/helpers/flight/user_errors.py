@@ -34,6 +34,12 @@ KNOWN_SUPPLIER_ERRORS: Dict[tuple, tuple] = {
     ),
 }
 
+# Plain answers of the airline that come under general codes: known by their words.
+KNOWN_SUPPLIER_WORDS = (
+    ("AVAIL/WL CLOSED", "FARE_SOLD_OUT", "This fare is sold out. {state} Please choose another flight or fare."),
+    ("NO OFFERS FOUND", "NO_FLIGHTS", "No flights were found for this trip. Try another date or airport."),
+)
+
 # What the agent should know about the booking after a failed operation.
 _STATE_BY_OPERATION = {
     "issue":    "The booking is still on hold and nothing was charged.",
@@ -120,6 +126,13 @@ _BOOKING_CHECKED_BY_US = ("Our team is checking it with the airline: do not book
 _CHECK_YOURSELF = "Check the booking before trying again."
 
 
+def _known_error(supplier: Optional[str], code: Optional[str], words: str) -> Optional[tuple]:
+    for part, error_code, message in KNOWN_SUPPLIER_WORDS:
+        if part in words.upper():
+            return error_code, message
+    return KNOWN_SUPPLIER_ERRORS.get((supplier, code))
+
+
 def describe(exc: Exception, operation: Optional[str] = None, internal: bool = False) -> Dict[str, Any]:
     raw = str(exc) or exc.__class__.__name__
     supplier = None if internal else _supplier_of(raw)
@@ -130,7 +143,7 @@ def describe(exc: Exception, operation: Optional[str] = None, internal: bool = F
     reference = "-".join(p for p in (prefix, supplier_code, uuid.uuid4().hex[:6].upper()) if p)
 
     state = _STATE_BY_OPERATION.get(operation or "", "Nothing was changed.")
-    known = KNOWN_SUPPLIER_ERRORS.get((supplier, supplier_code)) if supplier and supplier_code else None
+    known = _known_error(supplier, supplier_code, coded.group(3) if coded else "")
     outcome = outcome_of(exc)
     if outcome in _OUTCOME_MESSAGES:
         error_code, template = _OUTCOME_MESSAGES[outcome]
