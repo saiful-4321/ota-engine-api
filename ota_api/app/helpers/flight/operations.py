@@ -363,9 +363,9 @@ def book(request: FlightBookingRequest, query_supplier: Optional[str], caller: C
         write_log(f"[Book] BOOKING NOT RECORDED in DB for supplier {svc.supplier_code}: {formatted}",
                   source="flight.operations.book", type="error")
 
+    pnr = _pnr_of(formatted)
+    snapshot = get_booking_snapshot(pnr) if (record_saved and pnr) else None
     if reservation:
-        pnr = _pnr_of(formatted)
-        snapshot = get_booking_snapshot(pnr) if (record_saved and pnr) else None
         if snapshot:
             money_hooks.safely("Attach booking hold", money.attach, reservation, snapshot["booking_id"], pnr, None)
         else:
@@ -375,6 +375,7 @@ def book(request: FlightBookingRequest, query_supplier: Optional[str], caller: C
         formatted["supplier_code"] = svc.supplier_code
         formatted["price_check"] = price_check
         formatted["record_saved"] = record_saved
+        formatted["booking_id"] = snapshot["booking_id"] if snapshot else None
         formatted["ticketable"] = price_check["verified"]
         if not price_check["verified"]:
             formatted["warning"] = (

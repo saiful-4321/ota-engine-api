@@ -1,0 +1,40 @@
+"""The booking answer names our own booking, so the agent portal can open it."""
+
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+from app.helpers.flight import operations
+
+
+class BookingAnswerTest(unittest.TestCase):
+    def book(self, saved, hold=100):
+        request = SimpleNamespace(flight_segments=[], validating_carrier="BG", passengers=[1], price_info={})
+        stubs = {
+            "require_agency": 5, "resolve_request_service": mock.Mock(supplier_code="S"), "_refuse_unbookable_ndc": None,
+            "check_passengers": None, "refuse_closed_trip": None, "pricing_mode": "off", "_booking_hold": (hold, "BDT"),
+            "format_pnr_response": {"pnr": "ABC123"}, "_refuse_closed_booked_trip": None,
+            "_verified_booking_price": ({"verified": True}, request), "_price_booked_fare": None, "log_booking": saved,
+            "get_booking_snapshot": {"booking_id": 7}, "write_log": None,
+        }
+        with mock.patch.multiple(operations, **{name: mock.Mock(return_value=value) for name, value in stubs.items()}), \
+                mock.patch.object(operations.Context, "from_caller", return_value=None), \
+                mock.patch.object(operations.money, "reserve", return_value="hold-1"), \
+                mock.patch.object(operations.money_hooks, "safely") as self.safely:
+            return operations.book(request, None, SimpleNamespace(user_id="1"))
+
+    def test_a_saved_booking_gives_its_id(self):
+        self.assertEqual(7, self.book(saved=True)["booking_id"])
+        self.assertEqual("Attach booking hold", self.safely.call_args.args[0])
+
+    def test_it_does_so_without_a_hold_too(self):
+        self.assertEqual(7, self.book(saved=True, hold=0)["booking_id"])
+        self.safely.assert_not_called()
+
+    def test_an_unsaved_booking_has_none_and_the_hold_is_released(self):
+        self.assertIsNone(self.book(saved=False)["booking_id"])
+        self.assertEqual("Release booking hold", self.safely.call_args.args[0])
+
+
+if __name__ == "__main__":
+    unittest.main()
