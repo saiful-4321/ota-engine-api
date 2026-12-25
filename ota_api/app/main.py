@@ -90,6 +90,8 @@ for version in versions:
         app.include_router(controllers["PassportController"].router, prefix=f"/api/{version}/passport", tags=[f"Passport {version.upper()}"])
     if "FinanceController" in controllers:
         app.include_router(controllers["FinanceController"].router, prefix=f"/api/{version}/finance", tags=[f"Finance {version.upper()}"])
+    if "AgencyController" in controllers:
+        app.include_router(controllers["AgencyController"].router, prefix=f"/api/{version}/agency", tags=[f"Agency {version.upper()}"])
 
 # Processing job start
 # @app.on_event("startup")

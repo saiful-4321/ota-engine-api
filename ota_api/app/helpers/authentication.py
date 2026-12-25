@@ -8,7 +8,7 @@ Authentication for the /auth endpoints, in two parts:
 """
 
 from jose import JWTError, jwt
-from sqlalchemy import func
+from sqlalchemy import func, text
 from app.helpers.common import *
 from datetime import datetime, timedelta
 from app.utils.password_utils import verify_password, hash_password
@@ -58,6 +58,18 @@ def may_use_role(user: UserModel) -> bool:
     if (user.users_roles or "").strip().lower() != UserRoleEnum.SYSTEM.value:
         return True
     return (user.user_type or "").strip().lower() == SYSTEM_USER_TYPE
+
+
+def is_customer_agency_user(otadb, user: UserModel) -> bool:
+    """
+    The people of a customer agency sign in to the agent portal. Their users_roles is the back office role's name
+    ("Agency Admin"), so it is the agency that counts. House agency staff use the back office, never this login.
+    """
+    if not user.agency_id or (user.users_roles or "").strip().lower() == UserRoleEnum.SYSTEM.value:
+        return False
+    house = otadb.execute(text("SELECT is_house FROM agencies WHERE id = :id AND deleted_at IS NULL"),
+                          {"id": user.agency_id}).scalar()
+    return house is not None and not house
 
 
 def _token_owner(otadb, user_id) -> Optional[UserModel]:
@@ -165,7 +177,7 @@ def authenticate_user(username: str, password: str, user: UserModel | None = Non
             UserRoleEnum.SYSTEM.value,
         }
 
-        if user.users_roles not in allowed_roles:
+        if user.users_roles not in allowed_roles and not is_customer_agency_user(db, user):
             return {
                 "status": 403,
                 "message": f"Access denied: '{user.users_roles}' type user is not allowed."
@@ -912,6 +924,33 @@ def remove_session(otadb: Session, username: str, password: str, device: str) ->
     finally:
         if otadb:
             otadb.close()
+
+
+async def logout(otadb: Session, authorization: Optional[str]) -> dict:
+    """Ends the session of this token. A token that has already ended is a success too."""
+    try:
+        token = (authorization or "").removeprefix("Bearer ").strip()
+        session = otadb.query(UserToken).filter(UserToken.token == token, UserToken.status == UserTokenStatus.VALID).first() \
+            if token else None
+        if not session:
+            return common_response(status.HTTP_200_OK, SUCCESS)
+
+        is_mobile = session.device == UserDevices.MOBILE
+        redis_helper.delete_key(token, db=REDIS_DB if is_mobile else REDIS_AUTH_WEB_DB)
+        user = otadb.query(UserModel).filter(UserModel.id == session.user_id).with_for_update().first()
+        if user:
+            counter = "logged_in_mobile" if is_mobile else "logged_in_web"
+            setattr(user, counter, max((getattr(user, counter) or 0) - 1, 0))
+            user.total_logged_in = (user.logged_in_web or 0) + (user.logged_in_mobile or 0)
+        otadb.delete(session)
+        otadb.commit()
+        return common_response(status.HTTP_200_OK, SUCCESS)
+    except Exception as e:
+        otadb.rollback()
+        write_log(get_error_info(e), "logout")
+        return common_response(status.HTTP_500_INTERNAL_SERVER_ERROR, INTERNAL_SERVER_ERROR)
+    finally:
+        otadb.close()
 
 
 async def refresh_access_token(otadb: Session, refresh_token: Optional[str], device: str, device_id: Optional[str]):

@@ -52,6 +52,11 @@ async def remove_session(
     return authentication.remove_session(otadb, login_data.username, login_data.password, device)
 
 
+@router.post("/logout")
+async def logout(authorization: str = Header(None), otadb: Session = Depends(get_ota_db_session)):
+    return await authentication.logout(otadb, authorization)
+
+
 @router.post("/refresh-token")
 async def refresh_access_token(
     refresh_token: str = Header(None, alias="refresh-token"),

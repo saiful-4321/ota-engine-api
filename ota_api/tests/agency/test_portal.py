@@ -1,0 +1,212 @@
+"""The agent portal's endpoints: whose bookings are shown, and which requests an agency may send."""
+
+import datetime
+import json
+from unittest import mock
+
+from sqlalchemy import text
+
+from app.helpers.agency import access, bookings, profile, requests
+from app.helpers.flight.access import Caller
+from tests.finance.finance_db import FinanceTestCase
+
+MORE = """
+ALTER TABLE at_bookings ADD COLUMN airline_pnr TEXT;
+ALTER TABLE at_bookings ADD COLUMN journey_type TEXT;
+ALTER TABLE at_bookings ADD COLUMN base_fare NUMERIC DEFAULT 0;
+ALTER TABLE at_bookings ADD COLUMN tax_amount NUMERIC DEFAULT 0;
+ALTER TABLE at_bookings ADD COLUMN payment_status TEXT;
+ALTER TABLE at_bookings ADD COLUMN is_refundable INTEGER;
+ALTER TABLE at_bookings ADD COLUMN contact_email TEXT;
+ALTER TABLE at_bookings ADD COLUMN contact_phone TEXT;
+ALTER TABLE at_bookings ADD COLUMN deleted_at TEXT;
+ALTER TABLE at_booking_passengers ADD COLUMN type TEXT;
+ALTER TABLE at_booking_passengers ADD COLUMN is_lead INTEGER;
+ALTER TABLE at_booking_passengers ADD COLUMN title TEXT;
+ALTER TABLE at_booking_passengers ADD COLUMN gender TEXT;
+ALTER TABLE at_booking_passengers ADD COLUMN dob TEXT;
+ALTER TABLE at_booking_passengers ADD COLUMN date_of_birth TEXT;
+ALTER TABLE at_booking_passengers ADD COLUMN nationality TEXT;
+ALTER TABLE at_booking_passengers ADD COLUMN passport_number TEXT;
+ALTER TABLE at_booking_passengers ADD COLUMN passport_expiry TEXT;
+ALTER TABLE at_booking_passengers ADD COLUMN email TEXT;
+ALTER TABLE at_booking_passengers ADD COLUMN phone TEXT;
+ALTER TABLE at_booking_passengers ADD COLUMN frequent_flyer_number TEXT;
+ALTER TABLE at_booking_passengers ADD COLUMN deleted_at TEXT;
+DROP TABLE at_booking_segments;
+CREATE TABLE at_booking_segments (id INTEGER PRIMARY KEY, booking_id INTEGER, airline_code TEXT, flight_number TEXT,
+  operating_carrier TEXT, aircraft_code TEXT, origin TEXT, destination TEXT, departure_datetime TEXT, arrival_datetime TEXT,
+  terminal_departure TEXT, terminal_arrival TEXT, departure_city_name TEXT, arrival_city_name TEXT, cabin_class TEXT,
+  booking_class TEXT, fare_basis TEXT, duration_minutes INTEGER, stop_quantity INTEGER, baggage_allowance TEXT, segment_status TEXT);
+CREATE TABLE airlines (id INTEGER PRIMARY KEY, iata_code TEXT, name TEXT, deleted_at TEXT);
+CREATE TABLE at_after_sales_requests (id INTEGER PRIMARY KEY, uuid TEXT, booking_id INTEGER, agency_id INTEGER, type TEXT,
+  tickets TEXT, note TEXT, status TEXT, quote_amount NUMERIC, answer TEXT, requested_by INTEGER, handled_by INTEGER,
+  handled_at TEXT, resolved_at TEXT, tell_staff INTEGER DEFAULT 0, created_at TEXT, updated_at TEXT);
+"""
+
+
+class PortalTestCase(FinanceTestCase):
+    def setUp(self):
+        super().setUp()
+        raw = self.engine.raw_connection()
+        if not raw.execute("SELECT name FROM sqlite_master WHERE name = 'users'").fetchone():
+            raw.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)")
+        raw.executescript(MORE)
+        raw.close()
+        self.insert("airlines", iata_code="BG", name="Biman Bangladesh Airlines")
+        self.global_travel = self.agency("Global Travel")
+        self.sub_agent = self.agency("Sub agent", parent=self.global_travel)
+        self.other = self.agency("Other")
+        self.booked = self.booking(self.global_travel, tickets=2)
+        self.execute("UPDATE at_bookings SET status = 'TICKETED'")
+        self.execute("UPDATE at_flight_tickets SET status = 'ISSUED', issue_date = '2026-12-16 08:00:00', original_ticket_id = NULL")
+        self.me = self.caller(self.global_travel, self.sub_agent)
+
+    def caller(self, agency, *subs):
+        return Caller(user_id="9", ids=frozenset({"9"}), agency_id=agency, agency_active=True,
+                      agency_ids=frozenset({agency, *subs}))
+
+    def numbers(self):
+        return [f"T{self.booked}-1", f"T{self.booked}-2"]
+
+    def hold(self, agency=None):
+        booking = self.booking(agency or self.global_travel, tickets=0)
+        self.execute("UPDATE at_bookings SET status = 'CONFIRMED' WHERE id = :id", id=booking)
+        return booking
+
+    def ask(self, kind="void", tickets=None, booking=None, note=None):
+        tickets = self.numbers()[:1] if tickets is None else tickets
+        return requests.create(self.me, booking or self.booked, kind, tickets, note)
+
+
+class BookingsTest(PortalTestCase):
+    def test_an_agency_sees_its_own_and_its_sub_agents_bookings_only(self):
+        sub, foreign = self.hold(self.sub_agent), self.hold(self.other)
+        found = bookings.page(self.me)
+        self.assertEqual([b["id"] for b in found["bookings"]], [sub, self.booked])
+        self.assertEqual(found["counts"], {"total": 2, "on_hold": 1, "ticketed": 1, "closed": 0})
+        self.assertEqual([b["id"] for b in bookings.page(self.caller(self.sub_agent))["bookings"]], [sub])
+        with self.assertRaises(PermissionError):
+            bookings.details(self.me, foreign)
+        with self.assertRaises(PermissionError):
+            bookings.details(self.me, 99999)
+
+    def test_search_filters_and_pages(self):
+        hold = self.hold()
+        self.assertEqual([b["id"] for b in bookings.page(self.me, status="on_hold")["bookings"]], [hold])
+        self.assertEqual([b["id"] for b in bookings.page(self.me, search=f"T{self.booked}-2")["bookings"]], [self.booked])
+        self.assertEqual(bookings.page(self.me, search="' OR 1=1 --")["total"], 0)
+        second = bookings.page(self.me, number=2, size=1)
+        self.assertEqual(([b["id"] for b in second["bookings"]], second["total"]), ([self.booked], 2))
+
+    def test_upcoming_means_ticketed_and_not_flown(self):
+        self.hold()
+        flown = self.booking(self.global_travel, departure_days=-2)
+        self.execute("UPDATE at_bookings SET status = 'ticketed' WHERE id = :id", id=flown)
+        self.assertEqual([b["id"] for b in bookings.page(self.me, upcoming=True)["bookings"]], [self.booked])
+
+    def test_flights_the_reissue_replaced_are_left_out(self):
+        self.insert("at_booking_segments", booking_id=self.booked, flight_number="101", airline_code="BG",
+                    segment_status="EXCHANGED", departure_datetime="2027-01-01 10:00:00")
+        self.insert("at_booking_segments", booking_id=self.booked, flight_number="102", airline_code="BG",
+                    segment_status="CONFIRMED", departure_datetime="2027-01-02 10:00:00")
+        flights = bookings.details(self.me, self.booked)["segments"]
+        self.assertNotIn("101", [f["flight_number"] for f in flights])
+        self.assertIn("Biman Bangladesh Airlines", [f["airline_name"] for f in flights])
+
+    def test_nothing_about_what_we_earn_is_sent(self):
+        sent = json.dumps(bookings.details(self.me, self.booked), default=str)
+        for secret in ("commission", "markup", "pcc", "supplier", "gds_source", "profit"):
+            self.assertNotIn(secret, sent)
+
+
+class RequestsTest(PortalTestCase):
+    def test_a_request_reaches_the_staff_queue_and_only_once(self):
+        made = self.ask(note="Passenger fell ill")
+        row = self.row("at_after_sales_requests", made["id"])
+        self.assertEqual((row["status"], row["tell_staff"], row["requested_by"], json.loads(row["tickets"])),
+                         ("pending", 1, 9, self.numbers()[:1]))
+        with self.assertRaisesRegex(ValueError, "already open"):
+            self.ask()
+        self.ask("refund", self.numbers()[1:])      # another kind of request is fine
+        self.assertEqual(requests.page(self.me)["total"], 2)
+
+    def test_another_agencys_booking_or_request_is_out_of_reach(self):
+        made, stranger = self.ask("reissue"), self.caller(self.other)
+        with self.assertRaises(PermissionError):
+            requests.create(stranger, self.booked, "refund", self.numbers(), None)
+        self.execute("UPDATE at_after_sales_requests SET status = 'quoted'")
+        for act in (requests.accept, requests.cancel):
+            with self.assertRaises(PermissionError):
+                act(stranger, made["uuid"])
+        self.assertEqual(requests.page(stranger)["total"], 0)
+
+    def test_a_void_ends_at_the_cut_off_on_the_day_of_issue(self):
+        self.now = datetime.datetime(2026, 12, 16, 21, 0, 0)
+        self.assertEqual(bookings.details(self.me, self.booked)["may_ask"]["void"]["until"], self.now)
+        self.ask()
+        self.now = datetime.datetime(2026, 12, 16, 21, 0, 1)
+        self.execute("DELETE FROM at_after_sales_requests")
+        with self.assertRaisesRegex(ValueError, "refund instead"):
+            self.ask()
+        void = bookings.details(self.me, self.booked)["may_ask"]["void"]
+        self.assertEqual((void["allowed"], void["tickets"]), (False, []))
+        self.assertIn("has passed", void["reason"])
+
+    def test_only_live_tickets_of_the_booking_and_no_reissued_one_for_a_void(self):
+        for wrong in ([], ["T999"], self.numbers() + ["T999"]):
+            with self.assertRaisesRegex(ValueError, "Choose tickets"):
+                self.ask("refund", wrong)
+        self.execute("UPDATE at_flight_tickets SET original_ticket_id = 1 WHERE ticket_number = :t", t=self.numbers()[0])
+        with self.assertRaisesRegex(ValueError, "reissued"):
+            self.ask()
+        self.assertEqual(bookings.details(self.me, self.booked)["may_ask"]["void"]["tickets"], self.numbers()[1:])
+
+    def test_an_issue_needs_a_held_booking_and_an_active_agency(self):
+        with self.assertRaisesRegex(ValueError, "on hold"):
+            self.ask("issue", [])
+        hold = self.hold(self.sub_agent)
+        self.execute("UPDATE agencies SET status = 'Blocked' WHERE id = :id", id=self.global_travel)
+        with self.assertRaisesRegex(ValueError, "not active"):
+            self.ask("issue", [], hold)
+        self.execute("UPDATE agencies SET status = 'Active'")
+        self.assertEqual(self.ask("issue", [], hold)["status"], "pending")
+
+    def test_a_reissue_price_is_accepted_once_and_staff_are_told(self):
+        made = self.ask("reissue")
+        with self.assertRaisesRegex(ValueError, "is pending now"):
+            requests.accept(self.me, made["uuid"])
+        self.execute("UPDATE at_after_sales_requests SET status = 'quoted', quote_amount = 4500, tell_staff = 0")
+        accepted = requests.accept(self.me, made["uuid"])
+        self.assertEqual((accepted["status"], accepted["quote_amount"]), ("accepted", "4500.00"))
+        self.assertEqual(self.row("at_after_sales_requests", made["id"])["tell_staff"], 1)
+        for act in (requests.accept, requests.cancel):
+            with self.assertRaisesRegex(ValueError, "is accepted now"):
+                act(self.me, made["uuid"])
+        logged = self.query("SELECT causer_id, properties FROM activity_log WHERE subject_type = :t ORDER BY id DESC",
+                            t=requests.REQUEST_MODEL)[0]
+        self.assertEqual(logged["causer_id"], 9)
+        self.assertIn("4500", logged["properties"])
+
+    def test_a_cancelled_request_can_be_sent_again(self):
+        self.assertEqual(requests.cancel(self.me, self.ask()["uuid"])["status"], "cancelled")
+        self.assertEqual(self.ask()["status"], "pending")
+        self.assertEqual(requests.page(self.me, "closed")["total"], 1)
+
+
+class AccessTest(PortalTestCase):
+    def as_caller(self, caller, permission=None, granted=True):
+        with mock.patch.object(access, "get_caller", return_value=caller), \
+                mock.patch.object(access, "has_permission", return_value=granted):
+            return access.agency_user(None, permission)
+
+    def test_only_agency_people_with_the_right_get_in(self):
+        self.assertEqual(self.as_caller(self.me, access.BOOK), self.me)
+        nobody = (Caller(user_id="1", ids=frozenset(), is_background=True),
+                  Caller(user_id="1", ids=frozenset(), is_our_staff=True),
+                  Caller(user_id="1", ids=frozenset(), agency_id=1, is_our_staff=True))
+        for caller in nobody:
+            with self.assertRaises(PermissionError):
+                self.as_caller(caller)
+        with self.assertRaisesRegex(PermissionError, "agency's admin"):
+            self.as_caller(self.me, access.BOOK, granted=False)

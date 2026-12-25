@@ -1,0 +1,194 @@
+"""
+app/helpers/agency/requests.py
+
+An agency asks our staff to issue, void, refund or reissue a booking (table at_after_sales_requests). Our staff see
+it in the back office's Ticket Requests and do the job there. The rules are the same as the back office's
+AfterSalesRequestService: change both together.
+
+`tell_staff` = 1 asks the back office scheduler (flights:tell-staff-requests, every minute) to send our staff the notice.
+"""
+
+import datetime
+import json
+from typing import Any, Dict, List, Optional
+
+from app.helpers.finance import audit
+from app.helpers.finance.journal import Context
+from app.helpers.finance.store import Store, finance_transaction, new_uuid
+from app.helpers.flight.access import Caller
+from config import OTA_VOID_CUTOFF
+
+TYPES = ("issue", "void", "refund", "reissue")
+OPEN = ("pending", "in_progress", "quoted", "accepted")
+NEW_SALES = ("issue", "reissue")
+REQUEST_MODEL = "App\\Modules\\Flight\\Models\\AfterSalesRequest"
+
+_COLUMNS = ("r.id, r.uuid, r.booking_id, r.type, r.tickets, r.note, r.status, r.quote_amount, r.answer, r.created_at, "
+            "r.updated_at, r.resolved_at, u.name AS requested_by_name")
+_FROM = "FROM at_after_sales_requests r LEFT JOIN users u ON u.id = r.requested_by"
+
+
+# ── What the agency does ─────────────────────────────────────────────────────
+
+def create(caller: Caller, booking_id: int, kind: str, tickets: List[str], note: Optional[str]) -> Dict[str, Any]:
+    from app.helpers.agency import bookings      # bookings shows requests, so it imports this module
+    tickets = list(dict.fromkeys(tickets))
+    with finance_transaction() as store:
+        booking = bookings.find(store, caller, booking_id, lock=True)       # one request at a time per booking
+        booking["tickets"] = bookings.tickets_of(store, [booking_id])
+        _assert_can_ask(store, booking, kind, tickets)
+        if _is_open(store, booking_id, kind):
+            raise ValueError(f"A {kind} request for this booking is already open.")
+        now = store.now()
+        request_id = store.insert("at_after_sales_requests", {
+            "uuid": new_uuid(), "booking_id": booking_id, "agency_id": booking["agency_id"], "type": kind,
+            "tickets": None if kind == "issue" else json.dumps(tickets), "note": note or None, "status": "pending",
+            "requested_by": int(caller.user_id), "tell_staff": 1, "created_at": now, "updated_at": now})
+        audit.record(store, audit.CREATED, REQUEST_MODEL, request_id, "The agency asked for this in the agent portal",
+                     {"type": kind, "tickets": tickets, "status": "pending"}, Context.from_caller(caller, channel="agent_portal"))
+        return _one(store, "r.id = :id", id=request_id)
+
+
+def accept(caller: Caller, request_uuid: str) -> Dict[str, Any]:
+    """The agency agrees to the price of its reissue."""
+    return _move(caller, request_uuid, ("quoted",), {"status": "accepted", "tell_staff": 1})
+
+
+def cancel(caller: Caller, request_uuid: str) -> Dict[str, Any]:
+    return _move(caller, request_uuid, ("pending", "quoted"), {"status": "cancelled", "tell_staff": 0}, ends=True)
+
+
+def _move(caller: Caller, request_uuid: str, allowed: tuple, values: Dict[str, Any], ends: bool = False) -> Dict[str, Any]:
+    from app.helpers.agency import bookings
+    with finance_transaction() as store:
+        request = store.row(f"SELECT id, booking_id, status, quote_amount FROM at_after_sales_requests "
+                            f"WHERE uuid = :uuid{store.lock()}", uuid=request_uuid)
+        if request is None:
+            raise PermissionError("You do not have access to this request")
+        bookings.find(store, caller, request["booking_id"])
+        if request["status"] not in allowed:
+            raise ValueError(f"This request is {request['status'].replace('_', ' ')} now, so it can't be changed that way.")
+        now = store.now()
+        store.update("at_after_sales_requests", request["id"],
+                     {**values, "updated_at": now, **({"resolved_at": now} if ends else {})})
+        audit.record(store, audit.UPDATED, REQUEST_MODEL, request["id"], f"The agency {values['status']} it in the agent portal",
+                     {"status": {"old": request["status"], "new": values["status"]}, "quote_amount": request["quote_amount"]},
+                     Context.from_caller(caller, channel="agent_portal"))
+        return _one(store, "r.id = :id", id=request["id"])
+
+
+# ── What the agency sees ─────────────────────────────────────────────────────
+
+def page(caller: Caller, show: str = "open", kind: str = "", number: int = 1, size: int = 20) -> Dict[str, Any]:
+    agencies = {f"agency_{i}": agency for i, agency in enumerate(sorted(caller.agency_ids))}
+    states = ", ".join(f"'{s}'" for s in OPEN)
+    where = (f"b.agency_id IN ({', '.join(':' + a for a in agencies)}) "
+             f"AND r.status {'NOT IN' if show == 'closed' else 'IN'} ({states})")
+    params: Dict[str, Any] = dict(agencies)
+    if kind:
+        where, params["kind"] = where + " AND r.type = :kind", kind
+    source = f"{_FROM} JOIN at_bookings b ON b.id = r.booking_id"
+    with finance_transaction() as store:
+        total = store.scalar(f"SELECT COUNT(*) {source} WHERE {where}", **params)
+        rows = store.rows(f"SELECT {_COLUMNS}, b.pnr_code {source} WHERE {where} ORDER BY r.updated_at DESC, r.id DESC "
+                          f"LIMIT :size OFFSET :skip", **params, size=size, skip=(number - 1) * size)
+        return {"requests": [_shown(r) for r in rows], "total": int(total), "page": number, "per_page": size}
+
+
+def of_booking(store: Store, booking_id: int) -> List[Dict[str, Any]]:
+    return [_shown(r) for r in store.rows(f"SELECT {_COLUMNS} {_FROM} WHERE r.booking_id = :id ORDER BY r.id DESC",
+                                          id=booking_id)]
+
+
+def may_ask(store: Store, booking: Dict[str, Any]) -> Dict[str, Any]:
+    """Per kind of request: whether the agency may send one now, why not, and for a void until when."""
+    live = [t["ticket_number"] for t in booking["tickets"] if t["is_live"]]
+    answer = {}
+    for kind in TYPES:
+        tickets = live if kind != "void" else [t["ticket_number"] for t in _voidable(store, booking)] or live
+        reason = None
+        try:
+            _assert_can_ask(store, booking, kind, [] if kind == "issue" else tickets)
+            if _is_open(store, booking["id"], kind):
+                reason = "Already asked: our team is on it."
+        except ValueError as exc:
+            reason = str(exc)
+        answer[kind] = {"allowed": reason is None, "reason": reason}
+    until = void_deadline(booking, [t["ticket_number"] for t in _voidable(store, booking)])
+    answer["void"].update(until=until, tickets=[t["ticket_number"] for t in _voidable(store, booking)])
+    return answer
+
+
+def void_deadline(booking: Dict[str, Any], tickets: List[str]) -> Optional[datetime.datetime]:
+    """The cut-off (Dhaka time) on the day the first of these live tickets was issued."""
+    issued = [_time(t["issued_at"]) for t in booking["tickets"]
+              if t["is_live"] and t["ticket_number"] in tickets and t["issued_at"]]
+    if not issued:
+        return None
+    hour, minute = (int(part) for part in OTA_VOID_CUTOFF.split(":")[:2])
+    return min(issued).replace(hour=hour, minute=minute, second=0, microsecond=0)
+
+
+# ── Rules ────────────────────────────────────────────────────────────────────
+
+def _assert_can_ask(store: Store, booking: Dict[str, Any], kind: str, tickets: List[str]) -> None:
+    from app.helpers.agency.bookings import ON_HOLD
+    if kind not in TYPES:
+        raise ValueError("Unknown request.")
+    if kind in NEW_SALES and not _agency_may_sell(store, booking["agency_id"]):
+        raise ValueError("Your agency is not active, so no new ticket can be issued. Please contact us.")
+    live = {t["ticket_number"]: t for t in booking["tickets"] if t["is_live"]}
+    if kind == "issue":
+        if live or not booking["pnr_code"] or booking["status"] not in ON_HOLD:
+            raise ValueError("Only a booking on hold, with a PNR and no ticket yet, can be issued.")
+        return
+
+    if not tickets or set(tickets) - set(live):
+        raise ValueError("Choose tickets of this booking that are issued.")
+    if kind != "void":
+        return
+    if any(live[number]["is_reissued"] for number in tickets):
+        raise ValueError("A reissued ticket can't be voided. Ask for a refund instead.")
+    deadline = void_deadline(booking, tickets)
+    if deadline and store.now() > deadline:
+        raise ValueError(f"The time to void these tickets has passed ({OTA_VOID_CUTOFF} on the day of issue). "
+                         f"Ask for a refund instead.")
+
+
+def _voidable(store: Store, booking: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Live tickets, not reissued, whose own void time is still open."""
+    open_ones = []
+    for ticket in booking["tickets"]:
+        deadline = void_deadline(booking, [ticket["ticket_number"]])
+        if ticket["is_live"] and not ticket["is_reissued"] and (deadline is None or store.now() <= deadline):
+            open_ones.append(ticket)
+    return open_ones
+
+
+def _agency_may_sell(store: Store, agency_id: Optional[int]) -> bool:
+    """The agency, and its main agency, are active: a new ticket is charged to them."""
+    row = store.row("SELECT a.status, a.parent_agency_id, p.status AS parent_status FROM agencies a "
+                    "LEFT JOIN agencies p ON p.id = a.parent_agency_id WHERE a.id = :id", id=agency_id)
+    active = lambda status: str(status or "").lower() == "active"
+    return bool(row) and active(row["status"]) and (not row["parent_agency_id"] or active(row["parent_status"]))
+
+
+def _is_open(store: Store, booking_id: int, kind: str) -> bool:
+    states = ", ".join(f"'{s}'" for s in OPEN)
+    return bool(store.scalar(f"SELECT COUNT(*) FROM at_after_sales_requests WHERE booking_id = :id AND type = :kind "
+                             f"AND status IN ({states})", id=booking_id, kind=kind))
+
+
+def _one(store: Store, where: str, **params) -> Dict[str, Any]:
+    return _shown(store.row(f"SELECT {_COLUMNS} {_FROM} WHERE {where}", **params))
+
+
+def _shown(row: Dict[str, Any]) -> Dict[str, Any]:
+    tickets = row["tickets"]
+    return {**row, "tickets": json.loads(tickets) if isinstance(tickets, str) else tickets or [],
+            "quote_amount": None if row["quote_amount"] is None else f"{row['quote_amount']:.2f}",
+            "is_open": row["status"] in OPEN}
+
+
+def _time(value: Any) -> datetime.datetime:
+    return value if isinstance(value, datetime.datetime) else datetime.datetime.fromisoformat(str(value))

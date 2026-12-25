@@ -100,6 +100,9 @@ UPLOAD_DIR = "exports"
 ALLOWED_CORS = os.environ.get("ALLOWED_CORS", "*").split(",")
 IS_SELF_SIGNUP_ENABLED=os.environ.get("IS_SELF_SIGNUP_ENABLED", 0)
 
+# Last hour (Dhaka) to void a ticket on its day of issue. The same value as in the back office
+OTA_VOID_CUTOFF = os.environ.get("OTA_VOID_CUTOFF", "21:00")
+
 # Passport OCR microservice (internal — only reachable from the server)
 PASSPORT_OCR_URL = os.environ.get("PASSPORT_OCR_URL", "http://passport_ocr:7800").rstrip("/")
 PASSPORT_OCR_API_KEY = os.environ.get("PASSPORT_OCR_API_KEY", "")

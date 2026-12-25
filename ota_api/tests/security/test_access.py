@@ -21,6 +21,7 @@ from app.main import app
 from app.middleware.APILogMiddleware import APILogMiddleware
 from app.models.otadb.Otp import Otp
 from app.models.otadb.User import User
+from app.models.otadb.UserToken import UserToken
 from app.services import otp as otp_service
 
 PASSWORD = "New-Password-1"
@@ -128,6 +129,53 @@ class LoginTokenTest(AccessTestCase):
         self.assertEqual(authentication.decode_info_token(made), {"username": "user1"})
         with self.assertRaises(ValueError):
             authentication.decode_info_token(self.token())
+
+
+class AgencyLoginTest(AccessTestCase):
+    """The agent portal: a customer agency's people sign in with their back office role names."""
+
+    def setUp(self):
+        super().setUp()
+        UserToken.__table__.create(self.db.get_bind())
+        self.db.execute(text("CREATE TABLE agencies (id INTEGER PRIMARY KEY, is_house, deleted_at)"))
+        self.db.execute(text("INSERT INTO agencies (id, is_house) VALUES (1, 1), (7, 0)"))
+        self.db.commit()
+        check = mock.patch.object(authentication, "verify_password", lambda given, stored: given == stored)
+        check.start()
+        self.addCleanup(check.stop)
+
+    def login(self, password="old"):
+        return authentication.authenticate_user("user1", password)["status"]
+
+    def test_an_agency_user_signs_in_whatever_the_role_is_called(self):
+        self.user(role="Agency Admin")
+        self.assertEqual(self.login(), 200)
+        self.assertEqual(self.login("wrong"), 401)
+
+    def test_our_staff_and_house_agency_staff_do_not(self):
+        self.user(role="Operations Manager", agency_id=None)
+        self.assertEqual(self.login(), 403)
+        self.db.query(User).update({"agency_id": 1})
+        self.db.commit()
+        self.assertEqual(self.login(), 403)
+
+    def test_a_system_role_on_an_agency_user_is_refused(self):
+        self.user(role="system", user_type="Agent")
+        self.assertEqual(self.login(), 403)
+
+    def test_signing_out_ends_the_session_and_frees_its_place(self):
+        self.user()
+        self.db.query(User).update({"logged_in_web": 2, "logged_in_mobile": 0, "total_logged_in": 2})
+        token = self.token()
+        self.db.add(UserToken(username="user1", user_id=1, token=token, device="Desktop", token_type="session"))
+        self.db.commit()
+        with mock.patch.object(self.redis, "delete_key", lambda key, db=None: self.redis.data.pop(key, None)):
+            for _ in range(2):      # the second time it has ended already
+                answer = TestClient(app).post("/api/v1/auth/logout", headers={"Authorization": f"Bearer {token}"}).json()
+                self.assertEqual(answer["status"], 200)
+        self.assertIsNone(self.owner(token))
+        self.db.expire_all()
+        self.assertEqual(self.db.query(User).one().logged_in_web, 1)
 
 
 class ForgottenPasswordTest(AccessTestCase):

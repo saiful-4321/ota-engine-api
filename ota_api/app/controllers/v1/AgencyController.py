@@ -1,0 +1,81 @@
+"""
+The agent portal's own endpoints (rules and access: app/helpers/agency). Each user sees the bookings of their
+agency and its sub agencies, by the token they signed in with.
+
+  GET  /agency/profile                      the user, the agency, its rights and wallet
+  GET  /agency/bookings                     bookings, with search and filters
+  GET  /agency/bookings/{id}                one booking, its tickets and requests
+  POST /agency/bookings/{id}/requests       ask for an issue, void, refund or reissue
+  GET  /agency/requests                     the agency's requests
+  POST /agency/requests/{uuid}/accept       agree to the price of a reissue
+  POST /agency/requests/{uuid}/cancel       take a request back
+"""
+
+from typing import List, Literal, Optional
+
+from fastapi import APIRouter, Query, Request
+from pydantic import BaseModel, Field
+
+from app.helpers.agency import bookings, profile, requests
+from app.helpers.agency.access import BOOK, VIEW, agency_user
+from app.helpers.common import common_response
+from app.helpers.flight.responses import handle_errors
+
+router = APIRouter()
+
+
+class TicketRequest(BaseModel):
+    type: Literal["issue", "void", "refund", "reissue"]
+    tickets: List[str] = Field(default_factory=list, max_length=9)
+    note: Optional[str] = Field(default=None, max_length=500)
+
+
+@router.get("/profile", summary="Who is signed in")
+@handle_errors
+def show_profile(http_request: Request):
+    return common_response(data=profile.profile(agency_user(http_request)))
+
+
+@router.get("/bookings", summary="The agency's bookings")
+@handle_errors
+def list_bookings(http_request: Request, search: str = Query("", max_length=60), status: str = Query("", max_length=30),
+                  airline: str = Query("", max_length=3), upcoming: bool = False, page: int = Query(1, ge=1),
+                  per_page: int = Query(10, ge=1, le=100)):
+    caller = agency_user(http_request, VIEW)
+    return common_response(data=bookings.page(caller, search, status, airline, upcoming, page, per_page))
+
+
+@router.get("/bookings/{booking_id}", summary="One booking")
+@handle_errors
+def show_booking(http_request: Request, booking_id: int):
+    return common_response(data={"booking": bookings.details(agency_user(http_request, VIEW), booking_id)})
+
+
+@router.post("/bookings/{booking_id}/requests", summary="Ask for an issue, void, refund or reissue")
+@handle_errors
+def create_request(http_request: Request, booking_id: int, body: TicketRequest):
+    caller = agency_user(http_request, BOOK)
+    created = requests.create(caller, booking_id, body.type, body.tickets, body.note)
+    return common_response(201, "Request sent. You will get a notice when our team answers.", {"request": created})
+
+
+@router.get("/requests", summary="The agency's requests")
+@handle_errors
+def list_requests(http_request: Request, show: Literal["open", "closed"] = "open",
+                  type: Literal["", "issue", "void", "refund", "reissue"] = "", page: int = Query(1, ge=1),
+                  per_page: int = Query(20, ge=1, le=100)):
+    return common_response(data=requests.page(agency_user(http_request, VIEW), show, type, page, per_page))
+
+
+@router.post("/requests/{request_uuid}/accept", summary="Agree to the price of a reissue")
+@handle_errors
+def accept_request(http_request: Request, request_uuid: str):
+    accepted = requests.accept(agency_user(http_request, BOOK), request_uuid)
+    return common_response(message="Price accepted. Our team will reissue it.", data={"request": accepted})
+
+
+@router.post("/requests/{request_uuid}/cancel", summary="Take a request back")
+@handle_errors
+def cancel_request(http_request: Request, request_uuid: str):
+    return common_response(message="Request cancelled.",
+                           data={"request": requests.cancel(agency_user(http_request, BOOK), request_uuid)})
