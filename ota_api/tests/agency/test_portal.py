@@ -1,12 +1,15 @@
 """The agent portal's endpoints: whose bookings are shown, and which requests an agency may send."""
 
+import base64
 import datetime
 import json
+from decimal import Decimal
 from unittest import mock
 
 from sqlalchemy import text
 
-from app.helpers.agency import access, bookings, notices, profile, requests
+from app.helpers.agency import access, bookings, notices, profile, requests, wallet
+from app.helpers.finance import postings
 from app.helpers.flight.access import Caller
 from tests.finance.finance_db import FinanceTestCase
 
@@ -42,6 +45,9 @@ CREATE TABLE airlines (id INTEGER PRIMARY KEY, iata_code TEXT, name TEXT, delete
 CREATE TABLE at_after_sales_requests (id INTEGER PRIMARY KEY, uuid TEXT, booking_id INTEGER, agency_id INTEGER, type TEXT,
   tickets TEXT, note TEXT, status TEXT, quote_amount NUMERIC, answer TEXT, requested_by INTEGER, handled_by INTEGER,
   handled_at TEXT, resolved_at TEXT, tell_staff INTEGER DEFAULT 0, created_at TEXT, updated_at TEXT);
+CREATE TABLE fin_portal_deposits (id INTEGER PRIMARY KEY, uuid TEXT, agency_id INTEGER, user_id INTEGER, requested_amount NUMERIC,
+  method TEXT, bank_account TEXT, reference TEXT, deposit_date TEXT, depositor TEXT, purpose TEXT, slip_name TEXT, slip TEXT,
+  status TEXT, answer TEXT, limit_request_id INTEGER, created_at TEXT, updated_at TEXT);
 CREATE TABLE notifications (id INTEGER PRIMARY KEY, title TEXT, body TEXT, type TEXT, source_ref_type TEXT, source_ref_id INTEGER,
   publish_at TEXT, expired_at TEXT, deleted_at TEXT);
 CREATE TABLE notification_recipients (id INTEGER PRIMARY KEY, notification_id INTEGER, user_id INTEGER, read_at TEXT);
@@ -251,3 +257,59 @@ class AccessTest(PortalTestCase):
                 self.as_caller(caller)
         with self.assertRaisesRegex(PermissionError, "agency's admin"):
             self.as_caller(self.me, access.BOOK, granted=False)
+
+
+class WalletTest(PortalTestCase):
+    SLIP = b"%PDF-1.4 slip"
+
+    def deposit(self, caller=None, slip=SLIP, **changes):
+        values = {"requested_amount": Decimal("50000"), "method": "cheque", "bank_account": "DBBL 1234", "reference": "CHQ-1",
+                  "deposit_date": datetime.date(2026, 12, 1), "depositor": None, "purpose": None, **changes}
+        return wallet.report_deposit(caller or self.me, values, "slip.pdf", slip)
+
+    def test_the_statement_has_the_balance_after_each_movement(self):
+        agency = self.agency("Paid", deposit=1000)
+        wallet_id = self.wallet(agency)["id"]
+        postings.wallet_movement(wallet_id, 500, "Deposit", "Second deposit", "1100", "second", self.ctx)
+        me = self.caller(agency)
+        found = wallet.statement(me)
+        self.assertEqual([(x["kind"], x["added"], x["balance"]) for x in found["lines"]],
+                         [("Deposit", "500.00", "1500.00"), ("Deposit", "1000.00", "1000.00")])
+        second = wallet.statement(me, number=2, size=1)
+        self.assertEqual((second["lines"][0]["balance"], second["total"]), ("1000.00", 2))
+        self.assertEqual(wallet.statement(me, last=datetime.date(2000, 1, 1))["total"], 0)
+
+    def test_nobody_sees_the_wallet_of_a_sub_agency(self):
+        sub = self.agency("Rich sub agent", parent=self.global_travel, deposit=700)
+        self.assertEqual(wallet.statement(self.caller(self.global_travel, sub))["total"], 0)
+
+    def test_a_deposit_waits_for_the_back_office_with_its_slip(self):
+        self.deposit()
+        row = self.row("fin_portal_deposits", 1)
+        self.assertEqual((row["status"], row["agency_id"], base64.b64decode(row["slip"])), ("waiting", self.global_travel, self.SLIP))
+        with self.assertRaisesRegex(ValueError, "already sent"):
+            self.deposit()
+        shown = wallet.deposits(self.me)["deposits"][0]
+        self.assertEqual((shown["status"], shown["requested_amount"], "slip" in shown), ("waiting", "50000.00", False))
+        self.assertEqual(wallet.deposits(self.caller(self.other))["total"], 0)
+
+    def test_a_wrong_slip_date_or_reference_is_refused(self):
+        for changes, reason in (({"slip": b"<html>"}, "JPG, PNG or PDF"), ({"slip": b"%PDF" + b"0" * wallet.MAX_SLIP_BYTES}, "5 MB"),
+                                ({"deposit_date": datetime.date(2099, 1, 1)}, "future"), ({"reference": "--"}, "reference")):
+            with self.assertRaisesRegex(ValueError, reason):
+                self.deposit(**changes)
+        self.execute("UPDATE fin_wallets SET is_frozen = 1")
+        with self.assertRaisesRegex(ValueError, "contact us"):
+            self.deposit()
+        self.assertEqual(self.count("fin_portal_deposits"), 0)
+
+    def test_a_request_shows_once_and_a_rejected_one_says_why(self):
+        self.deposit()
+        request = self.insert("fin_limit_requests", uuid="r1", number="LR-2026-00001", agency_id=self.global_travel,
+                              wallet_id=self.wallet(self.global_travel)["id"], type="deposit_in_clearing", requested_amount=50000,
+                              status="rejected", created_at="2026-12-02 10:00:00")
+        self.execute("UPDATE fin_portal_deposits SET status = 'taken', limit_request_id = :id", id=request)
+        self.insert("fin_limit_request_events", limit_request_id=request, to_status="rejected", remark="Slip not readable", created_at="2026-12-02")
+        found = wallet.deposits(self.me)
+        self.assertEqual([(d["number"], d["answer"]) for d in found["deposits"]], [("LR-2026-00001", "Slip not readable")])
+

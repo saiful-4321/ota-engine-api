@@ -13,6 +13,7 @@ from app.helpers.common import get_ota_db_session
 from app.helpers.flight.access import Caller, Directory, get_caller
 
 VIEW, BOOK = "flight-view", "flight-book"
+WALLET, DEPOSIT = "finance-view", "finance-limit-request"
 
 
 def agency_user(request: Request, permission: Optional[str] = None) -> Caller:

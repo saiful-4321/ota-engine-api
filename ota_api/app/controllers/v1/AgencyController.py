@@ -9,18 +9,23 @@ agency and its sub agencies, by the token they signed in with.
   GET  /agency/requests                     the agency's requests
   POST /agency/requests/{uuid}/accept       agree to the price of a reissue
   POST /agency/requests/{uuid}/cancel       take a request back
+  GET  /agency/wallet/statement             the wallet's movements
+  GET  /agency/wallet/deposits              the deposits the agency reported
+  POST /agency/wallet/deposits              report a deposit, with its slip
   GET  /agency/notices                      the user's notices
   POST /agency/notices/{id}/read            mark one as read
   POST /agency/notices/read-all             mark all as read
 """
 
+import datetime
+from decimal import Decimal
 from typing import List, Literal, Optional
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, File, Form, Query, Request, UploadFile
 from pydantic import BaseModel, Field
 
-from app.helpers.agency import bookings, notices, profile, requests
-from app.helpers.agency.access import BOOK, VIEW, agency_user
+from app.helpers.agency import bookings, notices, profile, requests, wallet
+from app.helpers.agency.access import BOOK, DEPOSIT, VIEW, WALLET, agency_user, has_permission
 from app.helpers.common import common_response
 from app.helpers.flight.responses import handle_errors
 
@@ -36,7 +41,9 @@ class TicketRequest(BaseModel):
 @router.get("/profile", summary="Who is signed in")
 @handle_errors
 def show_profile(http_request: Request):
-    return common_response(data=profile.profile(agency_user(http_request)))
+    caller = agency_user(http_request)
+    rights = {"wallet": has_permission(caller, WALLET), "deposit": has_permission(caller, DEPOSIT)}
+    return common_response(data={**profile.profile(caller), "rights": rights})
 
 
 @router.get("/bookings", summary="The agency's bookings")
@@ -82,6 +89,33 @@ def accept_request(http_request: Request, request_uuid: str):
 def cancel_request(http_request: Request, request_uuid: str):
     return common_response(message="Request cancelled.",
                            data={"request": requests.cancel(agency_user(http_request, BOOK), request_uuid)})
+
+
+@router.get("/wallet/statement", summary="The wallet's movements")
+@handle_errors
+def wallet_statement(http_request: Request, date_from: Optional[datetime.date] = None, date_to: Optional[datetime.date] = None,
+                     page: int = Query(1, ge=1), per_page: int = Query(20, ge=1, le=500)):
+    return common_response(data=wallet.statement(agency_user(http_request, WALLET), date_from, date_to, page, per_page))
+
+
+@router.get("/wallet/deposits", summary="The deposits the agency reported")
+@handle_errors
+def list_deposits(http_request: Request, page: int = Query(1, ge=1), per_page: int = Query(20, ge=1, le=100)):
+    return common_response(data=wallet.deposits(agency_user(http_request, DEPOSIT), page, per_page))
+
+
+@router.post("/wallet/deposits", summary="Report a deposit")
+@handle_errors
+def report_deposit(http_request: Request, requested_amount: Decimal = Form(..., ge=1, le=999999999, decimal_places=2),
+                   method: Literal["transfer", "cheque", "cash"] = Form(...),
+                   bank_account: str = Form(..., min_length=1, max_length=100), reference: str = Form(..., min_length=1, max_length=100),
+                   deposit_date: datetime.date = Form(...), depositor: Optional[str] = Form(None, max_length=150),
+                   purpose: Optional[str] = Form(None, max_length=255), slip: UploadFile = File(...)):
+    caller = agency_user(http_request, DEPOSIT)
+    deposit = {"requested_amount": requested_amount, "method": method, "bank_account": bank_account.strip(),
+               "reference": reference.strip(), "deposit_date": deposit_date, "depositor": depositor or None, "purpose": purpose or None}
+    saved = wallet.report_deposit(caller, deposit, slip.filename or "slip", slip.file.read(wallet.MAX_SLIP_BYTES + 1))
+    return common_response(201, "Deposit sent for approval. You will get a notice when it is answered.", {"deposit": saved})
 
 
 @router.get("/notices", summary="The user's notices")
