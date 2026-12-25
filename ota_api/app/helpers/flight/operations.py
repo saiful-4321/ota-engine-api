@@ -58,6 +58,7 @@ from app.helpers.pricing.service import (
     pricing_mode, ticket_commission_rates,
 )
 from app.helpers.pricing.flight_fare import booking_pax
+from app.utils.flight import exchange_segments
 from app.utils.flight.errors import (
     BookingBusyError, ExchangeInProgressError, OperationNotSupportedError, PartialExchangeError, PolicyBlockedError,
     PriceChangedError,
@@ -747,6 +748,26 @@ def assert_reissuable(snapshot: Optional[Dict[str, Any]], ticket_number: str, al
     return number
 
 
+def refuse_shared_flights(svc: Any, snapshot: Optional[Dict[str, Any]], number: str,
+                          replaced: Optional[List[Dict[str, Any]]]) -> None:
+    """
+    Sabre reissues one ticket and cancels its old flights for the whole PNR. Another live ticket on those flights
+    would be left without them, so the PNR must be split first. Same rule as the back office's reissue screen.
+    """
+    if getattr(svc, "EXCHANGES_ALL_TRAVELLERS", False):
+        return
+    others = [t for t in snapshot.get("issued_tickets") or [] if t != number]
+    covered = snapshot.get("open_flights") or {}
+    leaving = covered.get(number)
+    if leaving is not None and replaced:
+        leaving = [f for f in leaving if exchange_segments.any_match(replaced, **{k: v for k, v in f.items() if k != "id"})]
+    ids = None if leaving is None else {f["id"] for f in leaving}
+    sharing = [t for t in others if ids is None or t not in covered or ids & {f["id"] for f in covered[t]}]
+    if sharing and ids != set():
+        raise ValueError(f"Ticket(s) {', '.join(sharing)} of this PNR use the same flights. Sabre would cancel those flights "
+                         f"for them too: split the PNR first (one passenger per PNR), then reissue.")
+
+
 def _quoted_tickets(svc: Any, snapshot: Optional[Dict[str, Any]]) -> int:
     """Tickets one quote exchanges: Travelport every traveller on the reservation, Sabre the one ticket."""
     if getattr(svc, "EXCHANGES_ALL_TRAVELLERS", False):
@@ -850,8 +871,9 @@ def record_residuals(*, booking_id: int, agency_id: Optional[int], quote_id: Opt
 
 def quote_exchange(request: ExchangeQuoteRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
     snapshot = _booking(request.pnr, caller, "reissue")
-    assert_reissuable(snapshot, request.original_ticket_number)
+    number = assert_reissuable(snapshot, request.original_ticket_number)
     svc = resolve_request_service(request, query_supplier, snapshot, post_booking=True)
+    refuse_shared_flights(svc, snapshot, number, request.replaced_segments)
     refuse_closed_exchange(snapshot, request.replaced_segments, request.new_flight_segments)
     passenger_types = request.passenger_types or (snapshot or {}).get("passenger_types")
     quote = svc.quote_exchange(request, passenger_types)
@@ -946,6 +968,8 @@ def _exchange_ticket_locked(request: ExchangeTicketRequest, caller: Caller,
         live = {"amount": saved.get("amount"), "currency": saved.get("currency"), "breakdown": saved.get("breakdown"),
                 "residual": saved.get("residual"), "context": {"pqr_number": saved["pqr_number"]}}
     else:
+        if snapshot:
+            refuse_shared_flights(svc, snapshot, original, saved.get("replaced_segments"))
         # 1. Live re-check of the exchange price (Travelport keeps its workbench open for the commit)
         live = svc.quote_exchange(
             ExchangeQuoteRequest(

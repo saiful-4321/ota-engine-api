@@ -223,12 +223,23 @@ def _resolve_issue(row: Dict[str, Any], p: Dict[str, Any], svc: Any) -> Dict[str
                                 pay_later=p.get("pay_later"))
     missing = money.passengers_without_ticket(booking_id)
     if missing:
+        _hold_the_rest(booking_id, row, p, ctx)
         reason = (f"{missing} passenger(s) have no ticket; {', '.join(new)} issued and charged. Issue the rest at the "
                   f"ticketing desk and check again, or void the issued ticket(s).")
         if _too_early(row, svc):
             raise RuntimeError(reason)      # the others may still be on their way
         return {"status": MANUAL, "reason": reason, "tickets": new}
     return {"status": TICKETED, "tickets": new, "record_saved": recorded, "wallet": wallet}
+
+
+def _hold_the_rest(booking_id: int, row: Dict[str, Any], p: Dict[str, Any], ctx: Context) -> None:
+    """The charge released the whole hold: the price of the missing tickets goes back on hold until the case is settled."""
+    from app.helpers.finance import booking as money
+    from app.helpers.finance import hooks as money_hooks
+
+    money_hooks.safely("Hold the price of the missing tickets", money.hold_missing_tickets, booking_id, int(row["agency_id"]),
+                       p["amount"], p["currency"], ctx, (p.get("pay_later") or {}).get("upfront"))
+    money_hooks.safely("Keep issue holds", money.mark_issue_unknown, booking_id)
 
 
 # ── Reissue ──────────────────────────────────────────────────────────────────

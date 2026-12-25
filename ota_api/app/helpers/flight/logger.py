@@ -1512,6 +1512,20 @@ def _policy_segment(segment: Any) -> Dict[str, Any]:
     }
 
 
+def _open_flights(db: Any, live_tickets: List[Any], segments: List[Any]) -> Dict[str, List[Dict[str, Any]]]:
+    """Ticket number → its flights with an open coupon. A ticket without coupon records is left out: it may cover any."""
+    if len(live_tickets) < 2:
+        return {}
+    flights = {s.id: {"id": s.id, "origin": s.origin, "destination": s.destination, "carrier": s.carrier_code,
+                      "flight_number": s.flight_number,
+                      "departure_date": s.departure_at.date().isoformat() if s.departure_at else None} for s in segments}
+    coupons = db.query(AtTicketCoupon).filter(AtTicketCoupon.ticket_id.in_([t.id for t in live_tickets])).all()
+    known = {c.ticket_id for c in coupons}
+    return {t.ticket_number: [flights[c.segment_id] for c in coupons if c.ticket_id == t.id and c.segment_id in flights
+                              and str(c.coupon_status or "").upper() == "OPEN"]
+            for t in live_tickets if t.ticket_number and t.id in known}
+
+
 def get_booking_snapshot(pnr: str) -> Optional[Dict[str, Any]]:
     """
     Returns what post-booking actions need to know about a PNR from our own records:
@@ -1557,6 +1571,8 @@ def get_booking_snapshot(pnr: str) -> Optional[Dict[str, Any]]:
             "ticket_statuses": {t.ticket_number: str(t.status or "").upper() for t in tickets if t.ticket_number},
             # Tickets that came from a reissue (ticket_rules.assert_voidable)
             "reissued_tickets": [t.ticket_number for t in tickets if t.ticket_number and t.original_ticket_id],
+            # The flights each live ticket still covers (operations.refuse_shared_flights)
+            "open_flights": _open_flights(db, [t for t in tickets if str(t.status or "").upper() in live_statuses], segments),
             "unflown_segments": unflown if segments else None,
             "pay_later_unpaid": _pay_later_unpaid(db, booking.id),
             "pricing": _booking_pricing(db, booking.id),

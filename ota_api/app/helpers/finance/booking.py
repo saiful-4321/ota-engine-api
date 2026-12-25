@@ -588,9 +588,6 @@ def settle_issue(booking_id: int, acting_agency_id: int, fare_amount: Any, fare_
 
         shares = passenger_shares.load(s, booking_id, tickets)
         tiers = quote(s, acting_agency_id, fare_amount, fare_currency, len(shares), already_issued=True)
-        for e in _open_hold_entries(s, booking_id=booking_id):
-            _release_entry(s, e, "ticket_issue", "Released into ticket payment", ctx)
-
         supplier_id = _supplier_id(s, b)
         account = suppliers.for_booking(s, b)
         result: Dict[str, Any] = {"status": "charged", "tiers": [],
@@ -605,6 +602,11 @@ def settle_issue(booking_id: int, acting_agency_id: int, fare_amount: Any, fare_
             """The part of `amount` for each of these tickets."""
             parts = split(amount, charges)
             return [parts[i] for i in shares.mine]
+
+        if sum(share(platform.amount), ZERO) <= 0:
+            return {"status": "nothing_to_charge"}      # only a free infant's ticket is left
+        for e in _open_hold_entries(s, booking_id=booking_id):
+            _release_entry(s, e, "ticket_issue", "Released into ticket payment", ctx)
 
         issue_fee = fees.compute(s, fees.ISSUE, platform_agency, sum(share(platform.amount), ZERO), tickets=len(tickets))
 
@@ -638,6 +640,7 @@ def settle_issue(booking_id: int, acting_agency_id: int, fare_amount: Any, fare_
                     lines.extend(_platform_credits(account, supplier_id, t.agency_id, part, earned, ticket))
                 else:
                     lines.append(Line(SUB_AGENT_SALES, credit=part, agency_id=platform_agency, component="fare", **ticket))
+            lines = [line for line in lines if q4(line.debit) or q4(line.credit)]      # a free infant has no money to post
             invoice_total = due + (issue_fee.amount if t.tier == TIER_PLATFORM else ZERO)
             entry = Entry(
                 event_type="ticket_issue", idempotency_key=key if t.tier == TIER_PLATFORM else f"{key}:sub",

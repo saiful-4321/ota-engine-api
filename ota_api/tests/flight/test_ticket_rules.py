@@ -124,6 +124,20 @@ class TicketRulesTest(unittest.TestCase):
             operations.exchange_ticket(ExchangeTicketRequest(pnr="ABC123", original_ticket_number=LIVE, quote_id="Q",
                                                              confirmed_amount=100), STAFF)
 
+    def test_one_of_two_tickets_on_the_same_flights_is_not_reissued(self):
+        out, back = {"id": 1, "origin": "DAC", "destination": "DXB"}, {"id": 2, "origin": "DXB", "destination": "DAC"}
+        self.booking = snapshot({LIVE: "ISSUED", SECOND: "ISSUED"})
+        for flights in ({}, {LIVE: [out, back], SECOND: [back]}):      # no coupon records: any flight may be shared
+            self.booking["open_flights"] = flights
+            self.assertRefused("split the PNR first", self.quote_reissue)
+        self.airline.quote_exchange.assert_not_called()
+
+        self.booking["open_flights"] = {LIVE: [out], SECOND: [back]}
+        operations.refuse_shared_flights(self.airline, self.booking, LIVE, None)
+        self.airline.EXCHANGES_ALL_TRAVELLERS = True
+        self.booking["open_flights"] = {}
+        operations.refuse_shared_flights(self.airline, self.booking, LIVE, None)
+
     # ── Void of a reissued ticket ────────────────────────────────────────
     def test_a_reissued_ticket_is_refunded_but_never_voided(self):
         self.booking = snapshot({LIVE: "EXCHANGED", SECOND: "ISSUED"}, reissued=[SECOND])

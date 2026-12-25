@@ -1,9 +1,11 @@
 """Errors sent to the monitoring panel: what is collected, what is hidden, and what happens when the panel is down."""
 
+import glob
 import json
 import logging
 import os
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -153,6 +155,17 @@ class SenderTest(unittest.TestCase):
             self.assertEqual(2, self.sender.send_waiting())
             self.assertEqual("Bearer T", post.call_args[1]["headers"]["Authorization"])
         self.assertFalse(os.path.exists(self.sender.waiting_file))
+
+    def test_the_file_of_a_stopped_process_is_sent_too(self):
+        for name, age in (("77", 7200), ("78", 0)):         # 78 may still be sending
+            left = f"{self.sender.waiting_file}.{name}"
+            with open(left, "w") as file:
+                file.write(json.dumps({"n": int(name)}) + "\n")
+            os.utime(left, (time.time() - age,) * 2)
+        with mock.patch("app.services.monitoring.sender.requests.post", return_value=mock.Mock(status_code=200)) as post:
+            self.assertEqual(1, self.sender.send_waiting())
+        self.assertIn('"n": 77', post.call_args[1]["data"])
+        self.assertEqual([f"{self.sender.waiting_file}.78"], glob.glob(f"{self.sender.waiting_file}*"))
 
     def test_off_without_an_address(self):
         off = ErrorSender("", "")

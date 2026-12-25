@@ -1,4 +1,5 @@
 import atexit
+import glob
 import json
 import os
 import queue
@@ -14,6 +15,7 @@ Event = Dict[str, Any]
 MAX_BATCH_EVENTS = 50
 MAX_BATCH_BYTES = 700 * 1024       # web servers often refuse more than 1 MB
 PAUSE_SECONDS = 30
+LEFT_BEHIND_SECONDS = 3600
 TIMEOUT = (3, 7)      # connect + answer: 10 seconds at most, and only this thread waits
 
 
@@ -91,6 +93,7 @@ class ErrorSender:
 
     def send_waiting(self) -> int:
         """Errors kept in the file. Renaming it first lets only one server process send them."""
+        self._take_back_from_stopped_processes()
         sending = f"{self.waiting_file}.{os.getpid()}"
         try:
             os.rename(self.waiting_file, sending)
@@ -106,6 +109,20 @@ class ErrorSender:
             sent += len(batch)
         os.remove(sending)
         return sent
+
+    def _take_back_from_stopped_processes(self) -> None:
+        """A process that stopped while sending leaves its file behind. Sending takes seconds, so an old file has no owner."""
+        for left in glob.glob(f"{glob.escape(self.waiting_file)}.*"):
+            try:
+                if time.time() - os.path.getmtime(left) < LEFT_BEHIND_SECONDS:
+                    continue
+                mine = f"{self.waiting_file}.{os.getpid()}.left"
+                os.rename(left, mine)       # only one process gets it
+                with open(mine, encoding="utf-8") as file:
+                    self._keep([event for event in map(self._parse, file) if event])
+                os.remove(mine)
+            except OSError:
+                continue
 
     def _post(self, events: List[Event]) -> bool:
         try:

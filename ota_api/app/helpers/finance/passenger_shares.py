@@ -62,7 +62,7 @@ def load(store: Store, booking_id: int, tickets: Sequence[Dict[str, Any]]) -> Pa
     mine = [ids.index(holder) for holder in holders]
     pricing = _metadata(store, booking_id, "booking").get("pricing") or {}
     fares = _type_fares(_metadata(store, booking_id, "ticketing").get("passenger_fares") or {}, types)
-    fares = fares or _ticket_totals(store, booking_id, ids)
+    fares = fares or _ticket_totals(store, booking_id, ids, types)
     return PassengerShares(fares or [None] * len(ids), mine, _type_earnings(pricing, types))
 
 
@@ -79,12 +79,13 @@ def _type_fares(fares: Dict[str, Dict[str, Any]], types: List[str]) -> List[Deci
     return [D(fares[t]["base"]) + D(fares[t]["tax"]) for t in types]
 
 
-def _ticket_totals(store: Store, booking_id: int, passenger_ids: List[int]) -> List[Any]:
-    """The totals staff entered on offline tickets; [] unless every passenger has one."""
+def _ticket_totals(store: Store, booking_id: int, passenger_ids: List[int], types: List[str]) -> List[Any]:
+    """The totals staff entered on offline tickets; [] unless every passenger has one. An infant without one is free."""
     totals = {int(t["passenger_id"]): t["total_amount"] for t in store.rows(
         "SELECT passenger_id, total_amount FROM at_flight_tickets WHERE booking_id = :b AND total_amount > 0 "
         "AND passenger_id IS NOT NULL ORDER BY id", b=booking_id)}
-    return [totals[i] for i in passenger_ids] if set(passenger_ids) <= set(totals) else []
+    unknown = [i for i, kind in zip(passenger_ids, types) if i not in totals and kind != "infant"]
+    return [] if unknown or not totals else [totals.get(i, ZERO) for i in passenger_ids]
 
 
 def _type_earnings(pricing: Dict[str, Any], types: List[str]) -> Dict[str, List[Decimal]]:

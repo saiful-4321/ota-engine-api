@@ -106,6 +106,12 @@ class PartialIssueTest(FinanceTestCase):
         self.assertEqual(self.resolve([self.first, self.second])["status"], outcomes.TICKETED)
         self.assertWallet(self.agency_id, 200000 - PRICE)
 
+    def test_a_part_found_after_a_timeout_keeps_the_rest_on_hold(self):
+        self.set_status(self.first, "PENDING")
+        for _ in range(2):      # a second look changes nothing
+            self.assertEqual(self.resolve([self.first])["status"], outcomes.MANUAL)
+            self.assertWallet(self.agency_id, money(200000 - 40000.5), on_hold=money(40000.5))
+
     def test_the_other_ticket_gets_time_to_appear(self):
         self.settle()
         self.hold_the_rest()

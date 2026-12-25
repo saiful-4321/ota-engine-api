@@ -3,6 +3,7 @@
 import json
 
 from app.helpers.finance import booking
+from app.helpers.finance.money import split
 
 from tests.finance.finance_db import FinanceTestCase, money
 
@@ -103,6 +104,18 @@ class AdultAndInfantTest(FinanceTestCase):
         self.settle()
         self.void(self.infant)
         self.assertWallet(self.agency_id, 100000 - NET / 2)
+
+    def test_an_infant_entered_at_zero_is_free(self):
+        self.family(fares=None, breakdown=None, ticket_totals=(44000, 0))
+        self.settle()
+        self.assertWallet(self.agency_id, 100000 - NET)
+        self.assertEqual(self.settle()["status"], "nothing_to_charge")      # nothing is charged twice
+        self.void(self.adult)
+        self.assertWallet(self.agency_id, 100000)
+
+    def test_rounding_never_lands_on_a_free_infant(self):
+        self.assertEqual([str(part) for part in split(80000, [1, 1, 1, 0])],
+                         ["26666.6667", "26666.6667", "26666.6666", "0.0000"])
 
     def test_offline_tickets_keep_the_totals_staff_entered(self):
         self.family(fares=None, ticket_totals=(40000, 4000))

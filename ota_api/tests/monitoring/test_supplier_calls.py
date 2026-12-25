@@ -101,6 +101,16 @@ class SupplierCallTest(unittest.TestCase):
         for shown in ("1.1", "wheelchair", "147"):
             self.assertIn(shown, text)
 
+    def test_nothing_secret_is_left_in_any_shape(self):
+        s = "SECRETVALUE1"
+        for body in ({"tokens": [s]}, {"credentials": {"value": s}}, {"PaymentCard": {"CardNumber": {"PlainText": s}}},
+                     {"passengerName": s}, {"travelerName": s}, {"remarks": [{"text": f"PAX {s}"}]},
+                     {"services": [{"code": "DOCS", "freeText": s}]}, {"other": [{"serviceMessage": f"CTCM {s}"}]},
+                     f"<a:Password>{s}</a:Password><GivenName x='1'>{s}</GivenName>", f"Authorization: Basic {s}"):
+            self.assertNotIn(s, mask_supplier_body(body if isinstance(body, str) else json.dumps(body)), body)
+        kept = "<Airline>BG</Airline><FlightNumber>147</FlightNumber>"
+        self.assertEqual(kept, mask_supplier_body(kept))
+
     def test_only_a_huge_answer_is_cut(self):
         small, huge = pack("x" * 5_000_000), pack(os.urandom(1_000_000).hex())
         self.assertEqual((5_000_000, False), (small["bytes"], small["cut"]))
