@@ -9,7 +9,7 @@ Each returns True when saved, and never raises — a failed record is logged, th
 import datetime
 import uuid
 from decimal import Decimal
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from app.helpers.common import get_ota_db_session, write_log
 from app.helpers.flight.logger import _find_booking, cancel_flights
@@ -243,6 +243,36 @@ def awaiting_ticket(booked_since: datetime.datetime) -> List[Dict[str, Any]]:
         return [{"booking_id": b.id, "pnr": b.primary_pnr, "supplier_code": b.gds_source, "supplier_id": b.supplier_id,
                  "ticketing_time_limit": b.ticketing_time_limit, "booked_at": b.booking_date, "pcc": b.pcc}
                 for b in rows.order_by(AtBooking.id.desc()).limit(500).all()]
+    finally:
+        db.close()
+
+
+def recently_ticketed(changed_since: datetime.datetime, changed_before: datetime.datetime) -> List[Dict[str, Any]]:
+    """
+    Bookings with a ticket issued or changed in this time (local), newest first, with all their tickets.
+    Offline entries are left out: we did not issue them through a supplier.
+    """
+    db = next(get_ota_db_session())
+    try:
+        tickets = db.query(AtFlightTicket).filter(AtFlightTicket.booking_id == AtBooking.id, AtFlightTicket.deleted_at.is_(None))
+        changed = tickets.filter(AtFlightTicket.updated_at >= changed_since).exists()
+        just_changed = tickets.filter(AtFlightTicket.updated_at > changed_before).exists()
+        rows = db.query(AtBooking).filter(AtBooking.deleted_at.is_(None), AtBooking.primary_pnr.isnot(None),
+                                          AtBooking.gds_source.isnot(None), AtBooking.gds_source != "OFFLINE", changed, ~just_changed)
+        return [{"booking_id": b.id, "pnr": b.primary_pnr, "supplier_code": b.gds_source, "supplier_id": b.supplier_id, "pcc": b.pcc,
+                 "tickets": {t.ticket_number: t.status for t in b.tickets if t.ticket_number and not t.deleted_at}}
+                for b in rows.order_by(AtBooking.id.desc()).limit(2000).all()]
+    finally:
+        db.close()
+
+
+def known_tickets(numbers: List[str]) -> Set[str]:
+    """Which of these ticket numbers (13 digits) are in our records, on any booking."""
+    db = next(get_ota_db_session())
+    try:
+        written = [form for n in numbers for form in (n, f"{n[:3]}-{n[3:]}")]       # old records may have a dash
+        rows = db.query(AtFlightTicket.ticket_number).filter(AtFlightTicket.ticket_number.in_(written)).all()
+        return {number.replace("-", "") for (number,) in rows}
     finally:
         db.close()
 

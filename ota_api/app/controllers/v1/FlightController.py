@@ -307,6 +307,21 @@ def refresh_time_limits(http_request: Request, limit: int = Query(10, ge=1, le=5
     return {"status": "success", **time_limits.refresh(limit)}
 
 
+@router.post("/jobs/ticket-check", summary="Compare our tickets with the airline's",
+             description=(
+                 "Background job (back office scheduler, `flight:job ticket-check`): reads recently ticketed PNRs from "
+                 "the supplier and returns every ticket that differs from our records. It changes nothing. Only system "
+                 "jobs and engine staff may run it."
+             ))
+@handle_errors
+def check_tickets(http_request: Request, limit: int = Query(20, ge=1, le=50)):
+    from app.helpers.flight import ticket_check
+    from app.helpers.flight.access import can_run_jobs
+    if not can_run_jobs(get_caller(http_request)):
+        raise PermissionError("Only a system job or engine staff can run flight jobs")
+    return {"status": "success", **ticket_check.compare(limit)}
+
+
 def _outcome_desk(http_request: Request):
     """
     Pending-outcome follow-up (back office Flight → Pending outcomes): the back office system account (the
