@@ -48,7 +48,7 @@ CREATE TABLE at_after_sales_requests (id INTEGER PRIMARY KEY, uuid TEXT, booking
 CREATE TABLE fin_portal_deposits (id INTEGER PRIMARY KEY, uuid TEXT, agency_id INTEGER, user_id INTEGER, requested_amount NUMERIC,
   method TEXT, bank_account TEXT, reference TEXT, deposit_date TEXT, depositor TEXT, purpose TEXT, slip_name TEXT, slip TEXT,
   status TEXT, answer TEXT, limit_request_id INTEGER, created_at TEXT, updated_at TEXT);
-CREATE TABLE notifications (id INTEGER PRIMARY KEY, title TEXT, body TEXT, type TEXT, source_ref_type TEXT, source_ref_id INTEGER,
+CREATE TABLE notifications (id INTEGER PRIMARY KEY, title TEXT, body TEXT, type TEXT, source TEXT, source_ref_type TEXT, source_ref_id INTEGER,
   publish_at TEXT, expired_at TEXT, deleted_at TEXT);
 CREATE TABLE notification_recipients (id INTEGER PRIMARY KEY, notification_id INTEGER, user_id INTEGER, read_at TEXT);
 """
@@ -217,6 +217,12 @@ class NoticesTest(PortalTestCase):
         self.assertEqual([("Loan due", None), ("Reissue price", self.booked), ("Flight time changed", self.booked)],
                          [(n["title"], n["booking_id"]) for n in shown["notices"]])
         self.assertEqual((3, 3), (shown["total"], shown["unread"]))
+
+    def test_a_finance_notice_is_about_the_wallet(self):
+        self.notice("Booked")
+        self.notice("Deposit refused", model=None, source="finance", sent="2026-12-02 10:00:00")
+        self.assertEqual([("Deposit refused", True), ("Booked", False)],
+                         [(n["title"], n["about_wallet"]) for n in notices.page(self.me)["notices"]])
 
     def test_only_the_users_own_current_notices_are_shown(self):
         self.notice(user=10)

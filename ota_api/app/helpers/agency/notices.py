@@ -2,7 +2,7 @@
 app/helpers/agency/notices.py
 
 The notices the back office sent to this user (its in-app channel writes them). Each person has their own inbox.
-A notice opens a booking, never the address stored on it: that one is for emails.
+A notice opens a booking or the wallet, never the address stored on it: that one is for emails.
 """
 
 from typing import Any, Dict
@@ -11,6 +11,7 @@ from app.helpers.finance.store import Store, finance_transaction
 from app.helpers.flight.access import Caller
 
 BOOKING_MODEL = "App\\Modules\\Flight\\Models\\AtBooking"
+FINANCE = "finance"
 REQUEST_MODEL = "App\\Modules\\Flight\\Models\\AfterSalesRequest"
 
 _INBOX = ("FROM notification_recipients i JOIN notifications n ON n.id = i.notification_id "
@@ -25,9 +26,12 @@ def page(caller: Caller, unread_only: bool = False, number: int = 1, size: int =
         params = _params(store, caller)
         rows = store.rows(
             "SELECT i.id, i.read_at, n.title, n.body, n.type, n.publish_at AS sent_at, "
-            "CASE WHEN n.source_ref_type = :booking_model THEN n.source_ref_id ELSE r.booking_id END AS booking_id "
+            "CASE WHEN n.source_ref_type = :booking_model THEN n.source_ref_id ELSE r.booking_id END AS booking_id, "
+            "n.source = :finance AS about_wallet "
             f"{inbox} ORDER BY n.publish_at DESC, i.id DESC LIMIT :size OFFSET :skip",
-            **params, booking_model=BOOKING_MODEL, size=size, skip=(number - 1) * size)
+            **params, booking_model=BOOKING_MODEL, finance=FINANCE, size=size, skip=(number - 1) * size)
+        for row in rows:
+            row["about_wallet"] = bool(row["about_wallet"])
         return {"notices": rows, "total": int(store.scalar(f"SELECT COUNT(*) {inbox}", **params)),
                 "unread": unread(store, caller), "page": number, "per_page": size}
 
