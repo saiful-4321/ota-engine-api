@@ -5,6 +5,7 @@ Passenger checks made before a booking reaches the airline, so the airline never
                Who turns 2 during the trip flies as a child: a lap infant needs a seat from that day
   passport     a trip that leaves Bangladesh needs a passport, valid 6 months after the first flight and
                until the last one
+  once         the same person or passport can't be in a booking twice: airlines cancel duplicate names
 """
 
 import datetime
@@ -26,11 +27,23 @@ def check_passengers(passengers: List[Any], segments: List[Dict[str, Any]],
     """Raises ValueError, naming the passenger, for the first passenger who can't fly as booked."""
     first_day, last_day = _travel_days(segments)
     abroad = _leaves_home(segments, country_of)
+    _check_nobody_is_twice(passengers)
     for pax in passengers:
         name = f"{pax.first_name} {pax.last_name}"
         _check_age(name, pax, first_day, last_day)
         if abroad:
             _check_passport(name, pax, first_day, last_day)
+
+
+def _check_nobody_is_twice(passengers: List[Any]) -> None:
+    seen = set()
+    for pax in passengers:
+        name = f"{pax.first_name} {pax.last_name}"
+        person = (" ".join(name.upper().split()), str(pax.date_of_birth)[:10])
+        passport = (pax.document_number or "").strip().upper()
+        if person in seen or (passport and passport in seen):
+            raise ValueError(f"{name} is in this booking twice. Every passenger needs their own name and passport.")
+        seen.update({person, passport})
 
 
 def age_on(birth: datetime.date, day: datetime.date) -> int:

@@ -60,6 +60,12 @@ class AgeTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "an infant"):
             self.check([parent, pax("CNN", "2025-06-01", "A2", "2030-01-01")], JEDDAH_RETURN)
 
+    def test_the_same_person_or_passport_is_not_booked_twice(self):
+        for twin in (pax("ADT", "1990-01-01"), pax("CHD", "2018-05-01", "a1", "2030-01-01")):
+            with self.assertRaisesRegex(ValueError, "twice"):
+                self.check([pax("ADT", "1990-01-01", "A1", "2030-01-01"), twin])
+        self.check([pax("ADT", "1960-01-01"), pax("ADT", "1990-01-01")])      # a father and son with one name
+
     def test_a_year_of_two_digits_is_refused(self):
         with self.assertRaisesRegex(ValueError, "4 digits"):
             pax("ADT", "0090-01-01")
