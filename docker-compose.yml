@@ -51,6 +51,7 @@ services:
   passport_ocr:
     container_name: passport_ocr
     build: ./passport_ocr_service
+    image: 192.168.155.22:5000/passport_ocr:1.0.1
     # Internal only: reachable by ota_api on the Docker network, never from the internet.
     # The 127.0.0.1 binding allows local testing on this machine only; remove it in production.
     expose:

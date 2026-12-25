@@ -4,7 +4,8 @@ services:
   # OTA Services
   ota_api:
     restart: always
-    image: 192.168.155.22:5000/ota_api:1.0.0
+    # The same number as in ../docker-compose.yml, which builds and pushes it
+    image: 192.168.155.22:5000/ota_api:1.0.1
     logging:
       driver: syslog
     command: [ "gunicorn", "--workers=5", "--worker-class=uvicorn.workers.UvicornWorker", "--worker-connections=1000", "--timeout=60", "-b", "0.0.0.0:7700", "app.main:app" ]
@@ -20,3 +21,18 @@ services:
       # - ./log:/app/log
       # - /home/qadmin/ota_api/protected/static/uploads/limit_files:/app/app/protected/static/uploads/limit_files
 
+  # Reads passport photos for ota_api. No port: only ota_api reaches it, at http://passport_ocr:7800
+  passport_ocr:
+    restart: always
+    image: 192.168.155.22:5000/passport_ocr:1.0.1
+    logging:
+      driver: syslog
+    environment:
+      - API_KEY=${PASSPORT_OCR_API_KEY:?Set PASSPORT_OCR_API_KEY in .env}
+      - MAX_UPLOAD_MB=10
+      - OCR_TIMEOUT_S=20
+      - WORKERS=2
+      - DOCS_ENABLED=false
+    read_only: true
+    tmpfs:
+      - /tmp
