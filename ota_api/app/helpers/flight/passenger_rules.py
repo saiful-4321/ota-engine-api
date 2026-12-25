@@ -1,7 +1,8 @@
 """
 Passenger checks made before a booking reaches the airline, so the airline never sends us an ADM for them:
 
-  age          an adult is 12 or older and a child 2 to 11 on the first flight; an infant is under 2 on the last
+  age          an adult is 12 or older and a child 2 to 11 on the first flight; an infant is under 2 on the last.
+               Who turns 2 during the trip flies as a child: a lap infant needs a seat from that day
   passport     a trip that leaves Bangladesh needs a passport, valid 6 months after the first flight and
                until the last one
 """
@@ -45,6 +46,8 @@ def _check_age(name: str, pax: Any, first_day: datetime.date, last_day: datetime
         return
     low, high = AGE_LIMITS[pax.passenger_type]
     age = age_on(birth, first_day)
+    if pax.passenger_type != "ADT" and age_on(birth, last_day) == CHILD_AGE:
+        return
     if age < low or (high is not None and age >= high):
         right = "an adult" if age >= ADULT_AGE else "a child" if age >= CHILD_AGE else "an infant"
         raise ValueError(f"{name} is {age} on {first_day}, so must be booked as {right}, "

@@ -54,6 +54,16 @@ class AgeTest(unittest.TestCase):
             self.check([pax("ADT", "1990-01-01", "A1", "2030-01-01"), pax("INF", "2025-04-01", "A2", "2030-01-01")],
                        JEDDAH_RETURN)
 
+    def test_who_turns_2_during_the_trip_flies_as_a_child(self):
+        parent = pax("ADT", "1990-01-01", "A1", "2030-01-01")
+        self.check([parent, pax("CNN", "2025-04-01", "A2", "2030-01-01")], JEDDAH_RETURN)
+        with self.assertRaisesRegex(ValueError, "an infant"):
+            self.check([parent, pax("CNN", "2025-06-01", "A2", "2030-01-01")], JEDDAH_RETURN)
+
+    def test_a_year_of_two_digits_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "4 digits"):
+            pax("ADT", "0090-01-01")
+
 
 class PassportTest(unittest.TestCase):
     def check(self, passenger, segments=JEDDAH_RETURN):

@@ -227,8 +227,11 @@ class AtBookingPassenger(BaseModel):
 
     @validator("date_of_birth")
     def _check_dob(cls, v):
-        if _parse_date(v, "date_of_birth") >= datetime.date.today():
+        birth = _parse_date(v, "date_of_birth")
+        if birth >= datetime.date.today():
             raise ValueError("'date_of_birth' must be in the past")
+        if birth.year < 1900:
+            raise ValueError("'date_of_birth' needs a year with 4 digits, like 1990")
         return str(v)[:10]
 
     @root_validator(skip_on_failure=True)
