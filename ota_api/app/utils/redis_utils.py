@@ -52,6 +52,18 @@ class RedisHelper:
             client.set(key, json_data)
             client.expire(key, int(ttl_minutes * 60))
 
+    def set_if_absent(self, key, value, ttl_seconds, db=None):
+        """Atomic SET NX EX — a simple lock. True when the key was set (nobody held it)."""
+        with self._with_db_context(db) as client:
+            return bool(client.set(key, json.dumps(value), nx=True, ex=int(ttl_seconds)))
+
+    def count_within(self, key, seconds) -> int:
+        """Counts one more use of `key` and returns the total; it starts again `seconds` after the first one."""
+        pipe = self.redis_client.pipeline()
+        pipe.set(key, 0, ex=int(seconds), nx=True)
+        pipe.incr(key)
+        return int(pipe.execute()[1])
+
     def get_data(self, key, db=None):
         with self._with_db_context(db) as client:
             stored_data = client.get(key)

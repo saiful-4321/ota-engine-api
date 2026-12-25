@@ -5,27 +5,40 @@ from . import *
 from pydantic import ValidationError
 from fastapi.responses import HTMLResponse
 from fastapi.responses import JSONResponse
-from fastapi import FastAPI, Request, status
+from fastapi import Depends, FastAPI, Request, status
 from slowapi.errors import RateLimitExceeded
 from fastapi.exceptions import RequestValidationError
+from app.helpers.flight.access import require_staff
 from app.middleware.AuthMiddleware import AuthMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from app.middleware.LogRequestMiddleware import log_request_middleware
 from app.middleware.APILogMiddleware import APILogMiddleware
 from fastapi.middleware.cors import CORSMiddleware
+from app.services.monitoring import MonitoringMiddleware, RootLogHandler
+from app.services.monitoring.sender import sender as error_sender
 from config import ALLOWED_CORS, APP_NAME, APP_ENV
 import logging
+# from app.models import otadb  # Ensure all models are registered
 
-if APP_ENV == "PROD":
-    app = FastAPI(title=APP_NAME, docs_url=None, redoc_url=None)
-elif APP_ENV == "STG":
-    app = FastAPI(title=APP_NAME, docs_url='/swg-docs', redoc_url='/swg-redocs')
-else:
-    app = FastAPI(title=APP_NAME)
+def docs_pages(env: str) -> dict:
+    """
+    The API docs are for our own machines only: open on LOCAL, DEV and UAT, moved on STG, and
+    switched off everywhere else, so a live server named "Prod" or "production" shows none of them.
+    """
+    env = str(env or "").strip().upper()
+    if env in ("LOCAL", "DEV", "UAT"):
+        return {}
+    if env == "STG":
+        return {"docs_url": "/swg-docs", "redoc_url": "/swg-redocs"}
+    return {"docs_url": None, "redoc_url": None, "openapi_url": None}
 
 
-# Define the paths to skip authentication, if route have "auth" auto spiped in middleware
-auth_skip_paths = ["/", "/docs", "/redoc", "/openapi.json", "/swg-docs", "/swg-redocs", "/system/health"]
+app = FastAPI(title=APP_NAME, **docs_pages(APP_ENV))
+
+
+# Paths that need no token (exact match). The /api/<version>/auth router is open too —
+# see AuthMiddleware.OPEN_ROUTERS.
+auth_skip_paths = ["/", "/docs", "/redoc", "/openapi.json", "/swg-docs", "/swg-redocs", "/api/v1/system/health"]
 apilog_skip_paths = ["/", "/docs", "/redoc", "/openapi.json", "/swg-docs", "/swg-redocs"]
 
 app.add_middleware(APILogMiddleware, skip_paths=apilog_skip_paths)
@@ -41,29 +54,44 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Added last = outermost: it sees every request and every error (see app/services/monitoring)
+app.add_middleware(MonitoringMiddleware)
+logging.getLogger().addHandler(RootLogHandler())
+app.add_event_handler("startup", error_sender.start)
+
+# Reports, exports and settings of the whole company: engine staff only, never an agency user
+staff_only = [Depends(require_staff)]
+
 versions = ["v1"]
 for version in versions:
     controllers = get_controllers(version)
     if "AuthController" in controllers:
         app.include_router(controllers["AuthController"].router, prefix=f"/api/{version}/auth", tags=[f"Auth {version.upper()}"])
     if "DashboardController" in controllers:
-        app.include_router(controllers["DashboardController"].router, prefix=f"/api/{version}/dashboard", tags=[f"User {version.upper()}"])
+        app.include_router(controllers["DashboardController"].router, prefix=f"/api/{version}/dashboard", dependencies=staff_only, tags=[f"User {version.upper()}"])
     if "UserController" in controllers:
-        app.include_router(controllers["UserController"].router, prefix=f"/api/{version}/users", tags=[f"User {version.upper()}"])
+        app.include_router(controllers["UserController"].router, prefix=f"/api/{version}/users", dependencies=staff_only, tags=[f"User {version.upper()}"])
     if "IpWhitelistController" in controllers:
-        app.include_router(controllers["IpWhitelistController"].router, prefix=f"/api/{version}/ip", tags=[f"IP Manager {version.upper()}"])
+        app.include_router(controllers["IpWhitelistController"].router, prefix=f"/api/{version}/ip", dependencies=staff_only, tags=[f"IP Manager {version.upper()}"])
     if "PermissionController" in controllers:
-        app.include_router(controllers["PermissionController"].router, prefix=f"/api/{version}/permission", tags=[f"Permission Manager {version.upper()}"])
+        app.include_router(controllers["PermissionController"].router, prefix=f"/api/{version}/permission", dependencies=staff_only, tags=[f"Permission Manager {version.upper()}"])
     if "SystemController" in controllers:
         app.include_router(controllers["SystemController"].router, prefix=f"/api/{version}/system", tags=[f"System {version.upper()}"])
-    if "PublicController" in controllers:
-        app.include_router(controllers["PublicController"].router, prefix=f"/api/{version}/public", tags=[f"Public {version.upper()}"])
     if "ReportController" in controllers:
-        app.include_router(controllers["ReportController"].router, prefix=f"/api/{version}/reports", tags=[f"Reports {version.upper()}"])
+        app.include_router(controllers["ReportController"].router, prefix=f"/api/{version}/reports", dependencies=staff_only, tags=[f"Reports {version.upper()}"])
     if "ExportController" in controllers:
-        app.include_router(controllers["ExportController"].router, prefix=f"/api/{version}/export", tags=[f"Export {version.upper()}"])
+        app.include_router(controllers["ExportController"].router, prefix=f"/api/{version}/export", dependencies=staff_only, tags=[f"Export {version.upper()}"])
     if "IDMController" in controllers:
-        app.include_router(controllers["IDMController"].router, prefix=f"/api/{version}/idm", tags=[f"Import {version.upper()}"])    
+        app.include_router(controllers["IDMController"].router, prefix=f"/api/{version}/idm", dependencies=staff_only, tags=[f"Import {version.upper()}"])    
+    
+    if "FlightController" in controllers:
+        app.include_router(controllers["FlightController"].router, prefix=f"/api/{version}/flights", tags=[f"Flights {version.upper()}"]) 
+    if "PassportController" in controllers:
+        app.include_router(controllers["PassportController"].router, prefix=f"/api/{version}/passport", tags=[f"Passport {version.upper()}"])
+    if "FinanceController" in controllers:
+        app.include_router(controllers["FinanceController"].router, prefix=f"/api/{version}/finance", tags=[f"Finance {version.upper()}"])
+    if "AgencyController" in controllers:
+        app.include_router(controllers["AgencyController"].router, prefix=f"/api/{version}/agency", tags=[f"Agency {version.upper()}"])
 
 # Processing job start
 # @app.on_event("startup")

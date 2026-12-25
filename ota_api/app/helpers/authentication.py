@@ -1,13 +1,24 @@
-from jose import JWTError, jwt, ExpiredSignatureError
-from sqlalchemy import func
+"""
+app/helpers/authentication.py
+
+Authentication for the /auth endpoints, in two parts:
+  1. Primitives — token creation/validation, login limits, FCM and session-token clean-up.
+  2. Endpoint workflows — login (with optional 2FA), session clean-up, token refresh and the
+     forgot-password OTP flow. Each returns the response body; AuthController only forwards it.
+"""
+
+from jose import JWTError, jwt
+from sqlalchemy import func, text
 from app.helpers.common import *
 from datetime import datetime, timedelta
-from werkzeug.security import check_password_hash
+from app.utils.password_utils import verify_password, hash_password
+from app.utils.formatting import format_date
+from app.utils.request_utils import get_client_ip
 from fastapi import Depends, Request
 from fastapi.security import OAuth2PasswordBearer
 from app.models.otadb.User import User as UserModel, UserRoleEnum
 from app.models.otadb.PasswordPolicySettings import PasswordPolicySettings
-from config import JWT_SECRET_KEY, JWT_ALGORITHM, ACCESS_TOKEN_EXPIRE_MINUTES, REFRESH_TOKEN_EXPIRE_MINUTES, BASIC_AUTH_TOKEN, REDIS_DB, REDIS_AUTH_WEB_DB
+from config import JWT_SECRET_KEY, JWT_ALGORITHM, ACCESS_TOKEN_EXPIRE_MINUTES, REFRESH_TOKEN_EXPIRE_MINUTES, REDIS_DB, REDIS_AUTH_WEB_DB
 from app.helpers.constants import *
 from app.services.login_activity import login_activity
 from app.utils.mqtt_utils import mqtt_service
@@ -18,8 +29,56 @@ from redis import RedisError
 import random
 import string
 import time
+import json
+from typing import Optional
+
+from fastapi import BackgroundTasks, status
+from sqlalchemy.orm import Session
+
+from app.helpers.password_policy import (
+    password_policy_settings, two_factor_policy_settings, validate_2fa_contact_info, validate_password_policy,
+)
+from app.models.otadb.AppVersion import AppVersion
+from app.models.otadb.ChangePasswordLogs import ChangePasswordLogs
+from app.models.otadb.Otp import OtpStatus
+from app.models.schemas import ForgotPasswordRequest, ResetForgetPasswordRequest, Verify2FAOtpRequest, VerifyOtpRequest
+from app.services.mail import MailFunctions
+from app.services.otp import OTPFunctions
+from app.utils.masking import mask_email, mask_phone
+from app.utils.sms_utils import send_sms
+from config import IS_EMAIL_ENABLED, IS_SMS_ENABLED, OTP_EXPIRES_TIME
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/login")
+
+SYSTEM_USER_TYPE = "system"   # users.user_type of the accounts made in the back office's Engine Connections
+
+
+def may_use_role(user: UserModel) -> bool:
+    """The system role moves money for others, so it needs a real system account, not only the role's name."""
+    if (user.users_roles or "").strip().lower() != UserRoleEnum.SYSTEM.value:
+        return True
+    return (user.user_type or "").strip().lower() == SYSTEM_USER_TYPE
+
+
+def is_customer_agency_user(otadb, user: UserModel) -> bool:
+    """
+    The people of a customer agency sign in to the agent portal. Their users_roles is the back office role's name
+    ("Agency Admin"), so it is the agency that counts. House agency staff use the back office, never this login.
+    """
+    if not user.agency_id or (user.users_roles or "").strip().lower() == UserRoleEnum.SYSTEM.value:
+        return False
+    house = otadb.execute(text("SELECT is_house FROM agencies WHERE id = :id AND deleted_at IS NULL"),
+                          {"id": user.agency_id}).scalar()
+    return house is not None and not house
+
+
+def _token_owner(otadb, user_id) -> Optional[UserModel]:
+    """The account behind a token, as it is now: a switched off or changed account loses its old token."""
+    user = otadb.query(UserModel).filter(UserModel.id == user_id, UserModel.deleted_at.is_(None)).first()
+    if not user or user.account_status != "active" or not may_use_role(user):
+        return None
+    return user
+
 
 # async def token_validation(token: str = Depends(oauth2_scheme)):
 async def token_validation(token, refresh_token: bool = False):
@@ -34,12 +93,16 @@ async def token_validation(token, refresh_token: bool = False):
         if not payload or type(payload) is not dict or payload.get("username") is None:
             return None
 
+        owner = _token_owner(otadb, payload.get("id"))
+        if not owner:
+            return None
+
         token_data = {
-            "id": payload.get("id"),
-            "user_id": payload.get("user_id"),
-            "username": payload.get("username"),
-            "users_roles": payload.get("users_roles"),
-            "acc_type": payload.get("acc_type"),
+            "id": owner.id,
+            "user_id": owner.user_id,
+            "username": owner.username,
+            "users_roles": owner.users_roles,
+            "acc_type": owner.acc_type,
             "device_os": payload.get("device_os", "ANR"),
             "device": payload.get("device"),
             "device_id": payload.get("device_id")
@@ -69,6 +132,7 @@ async def token_validation(token, refresh_token: bool = False):
             
         except RedisError as redis_ex:
             write_log(f"Redis error: {get_error_info(redis_ex)}", "token_validation()")
+            return None  # the session cannot be checked, so the token is not accepted
         
         try:
             if token_data["device"].lower() == UserDevices.MOBILE.value.lower():
@@ -87,54 +151,6 @@ async def token_validation(token, refresh_token: bool = False):
         if otadb is not None:
             otadb.close()
 
-async def validate_basic_token(token: str):
-    try:
-        if not token:
-            return False
-        if token != BASIC_AUTH_TOKEN:
-            return False
-        return True
-    except Exception as e:
-        write_log(get_error_info(e), "validate_sync_token")
-
-async def validate_sync_token(token: str = Depends(oauth2_scheme)):
-    otadb = None
-    try:
-        otadb = next(get_ota_db_session())
-        payload = jwt.decode(token, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM])
-        username: str = payload.get("username")
-        if username is None:
-            return None
-        
-        user_info = otadb.query(
-            UserModel.id, UserModel.user_id, UserModel.username, UserModel.email, UserModel.account_status, UserModel.acc_type, UserModel.users_roles,
-        ).filter(
-            func.lower(UserModel.username) == username.lower()
-        ).order_by(UserModel.id.asc()).first()
-
-        if not user_info:
-            return False
-        
-        user_dict = dict(user_info)
-        user_roles = user_dict.get('users_roles')
-        token_data = {
-            "username": username, 
-            "id": user_dict.get('id'), 
-            "user_id": user_dict.get('user_id'), 
-            "users_roles": user_roles, 
-            "acc_type": user_dict.get('acc_type'), 
-            "account_status": user_dict.get('account_status'),
-        }
-        
-        return token_data
-    except JWTError as jwt_error:
-        return None
-    except Exception as e:
-        write_log(get_error_info(e), "validate_sync_token()")
-    finally:
-        if otadb is not None:
-            otadb.close()
-    
 def authenticate_user(username: str, password: str, user: UserModel | None = None):
     db = None
     try:
@@ -154,17 +170,23 @@ def authenticate_user(username: str, password: str, user: UserModel | None = Non
         allowed_roles = {
             UserRoleEnum.CLIENT.value,
             UserRoleEnum.ASSOCIATE.value,
-            UserRoleEnum.BROKERADMIN.value,
-            UserRoleEnum.ADMINISTRATOR.value
+            UserRoleEnum.ADMIN.value,
+            UserRoleEnum.ADMINISTRATOR.value,
+            UserRoleEnum.IT.value,
+            UserRoleEnum.EXEC.value,
+            UserRoleEnum.SYSTEM.value,
         }
 
-        if user.users_roles not in allowed_roles:
+        if user.users_roles not in allowed_roles and not is_customer_agency_user(db, user):
             return {
                 "status": 403,
                 "message": f"Access denied: '{user.users_roles}' type user is not allowed."
             }
 
-        if not check_password_hash(user.password, password):
+        if not may_use_role(user):
+            return {"status": 403, "message": "Access denied: this is not a system account."}
+
+        if not verify_password(password, user.password):
             return {"status": 401, "message": INCORRECT_PASSWORD}
 
         return {"status": 200, "message": SUCCESS, "user": user}
@@ -175,22 +197,6 @@ def authenticate_user(username: str, password: str, user: UserModel | None = Non
         if db is not None:
             db.close()
 
-def authenticate_gen_user(username: str, password: str):
-    db = None
-    try:
-        db = next(get_ota_db_session())
-        user = db.query(UserModel).filter(func.lower(UserModel.username) == username.lower()).filter(UserModel.account_status == "active").order_by(UserModel.id.asc()).first()
-        if not user:
-            return False
-        if not check_password_hash(user.password, password):
-            return False
-        return user
-    except Exception as e:
-        write_log(get_error_info(e), f"function: authenticate_gen_user, user: {username}")
-        return False
-    finally:
-        if db is not None:
-            db.close()
 
 async def create_access_token(data: dict, expires_delta: timedelta | None = None):
     to_encode = data.copy()
@@ -295,17 +301,17 @@ def handle_login_limit(user: UserModel, request: Request = Depends(), activity=N
         if device_type == UserDevices.MOBILE.value.lower():
             user.logged_in_mobile = (user.logged_in_mobile or 0) + 1
         else:
-            user.logged_in = (user.logged_in or 0) + 1
-        user.total_logged_in = user.logged_in + user.logged_in_mobile
+            user.logged_in_web = (user.logged_in_web or 0) + 1
+        user.total_logged_in = user.logged_in_web + user.logged_in_mobile
 
         if (user.total_max_login or 0) <= 0:
             return {'status': False, 'code': 403, 'message': YOU_ARE_NOT_ALLOWED_TO_LOGIN_ANY_DEVICE}
         if activity['device'].lower() == UserDevices.MOBILE.value.lower() and (user.max_login_mobile or 0) <= 0:
             return {'status': False, 'code': 403, 'message': YOU_ARE_NOT_ALLOWED_TO_LOGIN_ANY_MOBILE_DEVICE}
-        if activity['device'].lower() == UserDevices.DESKTOP.value.lower() and (user.max_login or 0) <= 0:
+        if activity['device'].lower() == UserDevices.DESKTOP.value.lower() and (user.max_login_web or 0) <= 0:
             return {'status': False, 'code': 403, 'message': YOU_ARE_NOT_ALLOWED_TO_LOGIN_ANY_DESKTOP_DEVICE}
 
-        exceeded_web = user.logged_in > user.max_login
+        exceeded_web = user.logged_in_web > user.max_login_web
         exceeded_mobile = user.logged_in_mobile > user.max_login_mobile
         exceeded_total = user.total_logged_in > user.total_max_login
 
@@ -316,13 +322,13 @@ def handle_login_limit(user: UserModel, request: Request = Depends(), activity=N
                     user,
                     remarks=MAX_ALLOWED_LOGIN_EXTENDED_FOR_MOBILE if activity['device'].lower() == UserDevices.MOBILE.value.lower() else MAX_ALLOWED_LOGIN_EXTENDED,
                     activity=activity,
-                    conn_number=user.logged_in_mobile if activity['device'].lower() == UserDevices.MOBILE.value.lower() else user.logged_in
+                    conn_number=user.logged_in_mobile if activity['device'].lower() == UserDevices.MOBILE.value.lower() else user.logged_in_web
                 )
                 if device_type == UserDevices.MOBILE.value.lower():
                     user.logged_in_mobile = (user.logged_in_mobile or 0) - 1
                 else:
-                    user.logged_in = (user.logged_in or 0) - 1
-                user.total_logged_in = user.logged_in + user.logged_in_mobile
+                    user.logged_in_web = (user.logged_in_web or 0) - 1
+                user.total_logged_in = user.logged_in_web + user.logged_in_mobile
                 otadb.commit()
                 return {'status': False, 'code': 409, 'message': ACTIVE_SESSION_EXISTS}
             else:
@@ -330,7 +336,7 @@ def handle_login_limit(user: UserModel, request: Request = Depends(), activity=N
                     user,
                     remarks=MAX_ALLOWED_LOGIN_EXTENDED_FOR_MOBILE if activity['device'].lower() == UserDevices.MOBILE.value.lower() else MAX_ALLOWED_LOGIN_EXTENDED,
                     activity=activity,
-                    conn_number=user.logged_in_mobile if activity['device'].lower() == UserDevices.MOBILE.value.lower() else user.logged_in
+                    conn_number=user.logged_in_mobile if activity['device'].lower() == UserDevices.MOBILE.value.lower() else user.logged_in_web
                 )
                 if exceeded_total:
                     result = remove_tokens(
@@ -341,10 +347,10 @@ def handle_login_limit(user: UserModel, request: Request = Depends(), activity=N
                         return {'status': False, 'code': result['code'], 'message': result['message']}
                     if device_type == UserDevices.MOBILE.value.lower():
                         user.logged_in_mobile = (user.logged_in_mobile or 0) - 1
-                        user.logged_in = 0
+                        user.logged_in_web = 0
                     else:
                         user.logged_in_mobile = 0
-                        user.logged_in = (user.logged_in or 0) - 1
+                        user.logged_in_web = (user.logged_in_web or 0) - 1
                     user.total_logged_in = 1 
                 elif exceeded_mobile:
                     result = remove_tokens(
@@ -355,7 +361,7 @@ def handle_login_limit(user: UserModel, request: Request = Depends(), activity=N
                         return {'status': False, 'code': result['code'], 'message': result['message']}
                     
                     user.logged_in_mobile = (user.logged_in_mobile or 0) - 1 
-                    user.total_logged_in = user.logged_in_mobile + user.logged_in
+                    user.total_logged_in = user.logged_in_mobile + user.logged_in_web
                     
                 elif exceeded_web:
                     result = remove_tokens(
@@ -365,15 +371,15 @@ def handle_login_limit(user: UserModel, request: Request = Depends(), activity=N
                     if not result['status']:
                         return {'status': False, 'code': result['code'], 'message': result['message']}
                     
-                    user.logged_in = (user.logged_in or 0) - 1
-                    user.total_logged_in = user.logged_in_mobile + user.logged_in
+                    user.logged_in_web = (user.logged_in_web or 0) - 1
+                    user.total_logged_in = user.logged_in_mobile + user.logged_in_web
 
         otadb.commit()
         login_activity(
             user,
             remarks="Login",
             activity=activity,
-            conn_number=user.logged_in_mobile if activity['device'].lower() == 'mobile' else user.logged_in
+            conn_number=user.logged_in_mobile if activity['device'].lower() == 'mobile' else user.logged_in_web
         )
         return {'status': True, 'code': 200, 'message': SUCCESS}
     except Exception as e:
@@ -419,71 +425,6 @@ async def generate_random_password():
         if otadb is not None:
             otadb.close()
 
-async def logout(token: str, isLogoutByEvent=0) -> bool:
-    otadb = None
-    try:
-        otadb = next(get_ota_db_session())
-        payload = None
-
-        try:
-            payload = jwt.decode(token, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM], options={"verify_exp": False})
-        except ExpiredSignatureError:
-            write_log("Token has already expired. Proceeding with logout.", "logout", type="info")
-        except Exception as jwt_ex:
-            write_log(f"JWT error@logout: {get_error_info(jwt_ex)}", "logout", "info")
-            return False
-        
-        if not payload:
-            return False
-
-        username = payload.get("username")
-        device = payload.get("device").lower()
-
-        if not username:
-            return False
-        
-        # Delete token from Redis
-        if isLogoutByEvent:
-            return True
-            
-        try:
-            user_token_record = otadb.query(UserToken).filter(UserToken.token == token).filter(UserToken.status == UserTokenStatus.VALID).first()
-            if user_token_record:
-                try:
-                    if device == UserDevices.MOBILE.value.lower():
-                        redis_helper.delete_key(token, db=REDIS_DB)
-                    else:
-                        redis_helper.delete_key(token, db=REDIS_AUTH_WEB_DB)
-                except RedisError as redis_ex:
-                    write_log(f"Redis error@logout: {get_error_info(redis_ex)}", "logout")
-                    return False
-                otadb.delete(user_token_record)
-                otadb.commit()
-                user = otadb.query(UserModel).filter(UserModel.username == username).first()
-                if user:
-                    if device == UserDevices.MOBILE.value.lower():
-                        user.logged_in_mobile = max(user.logged_in_mobile - 1, 0)
-                    else:
-                        user.logged_in = max(user.logged_in - 1, 0)
-
-                    user.total_logged_in = max(user.total_logged_in - 1, 0)
-                    otadb.commit()
-                    login_activity(user, remarks="Logout", device_type=UserDevices.MOBILE.value if device == UserDevices.MOBILE.value.lower() else UserDevices.DESKTOP.value, conn_number=user.logged_in_mobile if device == UserDevices.MOBILE.value.lower() else user.logged_in)
-                    return True
-
-            return False
-        except Exception as e:
-            write_log(f"DB error@logout: {get_error_info(e)}", "logout")
-        return False
-
-    except Exception as e:
-        if otadb:
-            otadb.rollback()
-        write_log(get_error_info(e), "logout")
-        return False
-    finally:
-        if otadb:
-            otadb.close()
 
 def register_fcm_token(username: str, fcm_token: str):
     otadb = None
@@ -715,3 +656,430 @@ def remove_tokens_except_current(username: str, device: str, token: str, device_
     finally:
         if otadb:
             otadb.close()
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Endpoint workflows (AuthController)
+# ═══════════════════════════════════════════════════════════════════════════
+
+OTP_SUBJECT = "One-Time Password (OTP)"
+INVALID_INFO_TOKEN = "Invalid information token."
+TWO_FACTOR_PURPOSE = "two-factor"
+_PASSWORD_RESET_OTP_BODY = f"""
+            Please use the following OTP to proceed with resetting your password.<br><br>
+            This OTP is valid for the next <b>{OTP_EXPIRES_TIME}</b> minutes.<br><br>
+            If you did not request a password reset, please ignore this message or contact our support team.
+        """
+_TWO_FACTOR_OTP_BODY = f"""
+                        Please use the following OTP to proceed with two factor authentication.<br><br>
+                        This OTP is valid for the next <b>{OTP_EXPIRES_TIME}</b> minutes.<br><br>"""
+
+
+# ── Lookups ──────────────────────────────────────────────────────────────────
+
+def _find_resettable_user(otadb: Session, username: str):
+    """Only agency users reset here. Our staff use the back office, and system accounts its Engine Connections."""
+    user = _find_user(otadb, username, oldest_first=True)
+    is_system = user and (user.users_roles or "").strip().lower() == UserRoleEnum.SYSTEM.value
+    return user if user and user.agency_id and not is_system else None
+
+
+def _find_user(otadb: Session, username: str, active_only: bool = True, oldest_first: bool = False):
+    query = otadb.query(UserModel).filter(func.lower(UserModel.username) == username.lower())
+    if active_only:
+        query = query.filter(UserModel.account_status == "active")
+    if oldest_first:
+        query = query.order_by(UserModel.id.asc())
+    return query.first()
+
+
+# ── 2FA information token ────────────────────────────────────────────────────
+# The login context is carried between /login and /verify-2fa-otp in a signed token: it says the password was right.
+
+def encode_info_token(activity: dict) -> str:
+    expires = datetime.now(BD_TIMEZONE) + timedelta(minutes=OTP_EXPIRES_TIME)
+    claims = {"purpose": TWO_FACTOR_PURPOSE, "activity": activity, "exp": expires}
+    return jwt.encode(claims, JWT_SECRET_KEY, algorithm=JWT_ALGORITHM)
+
+
+def decode_info_token(info_token: str) -> dict:
+    claims = jwt.decode(info_token, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM])
+    if claims.get("purpose") != TWO_FACTOR_PURPOSE:
+        raise ValueError("Not a two factor token")
+    return claims["activity"]
+
+
+# ── OTP delivery ─────────────────────────────────────────────────────────────
+
+def _send_otp_email(background_tasks: BackgroundTasks, user, otp, body: str) -> None:
+    button = {"text": "OTP: " + str(otp), "link": "#"}
+    mail_functions = MailFunctions(recipient_email=user.email, subject=OTP_SUBJECT, body=body, userInfo=user, button=button)
+    background_tasks.add_task(mail_functions.send_email)
+
+
+def _two_factor_channel_error(otp_sending_option: str, user) -> Optional[str]:
+    """Why the OTP cannot be delivered on the user's chosen channel, or None."""
+    if not IS_EMAIL_ENABLED and not IS_SMS_ENABLED:
+        return NO_EMAIL_SMS_SERVICE
+    if otp_sending_option == 'email' and not IS_EMAIL_ENABLED:
+        return TWO_FA_EMAIL_SERVICE_NOT_ENABLED if user.email else TWO_FA_EMAIL_SERVICE_NOT_ENABLED_FOUND
+    if otp_sending_option == 'mobile' and not IS_SMS_ENABLED:
+        return TWO_FA_SMS_SERVICE_NOT_ENABLED if user.phone else TWO_FA_SMS_SERVICE_NOT_ENABLED_FOUND
+    has_error, message = validate_2fa_contact_info(otp_sending_option, user, IS_EMAIL_ENABLED, IS_SMS_ENABLED)
+    return message if has_error else None
+
+
+def _send_two_factor_otp(background_tasks: BackgroundTasks, user, otp, otp_sending_option: str) -> list:
+    """Sends the 2FA OTP; returns the masked channels it went to."""
+    sent_channels = []
+    if otp_sending_option in ('both', 'email') and IS_EMAIL_ENABLED and user.email:
+        sent_channels.append(mask_email(user.email))
+        _send_otp_email(background_tasks, user, otp, _TWO_FACTOR_OTP_BODY)
+    if otp_sending_option in ('both', 'mobile') and IS_SMS_ENABLED and user.phone:
+        sent_channels.append(mask_phone(user.phone))
+        send_sms({
+            "phone": user.phone,
+            "message": f"Please use the following otp for two factor authentication.\n OTP: {otp}",
+        })
+    return sent_channels
+
+
+# ── Login ────────────────────────────────────────────────────────────────────
+
+def build_login_activity(request: Request, device: str, device_id: Optional[str], os: Optional[str],
+                         browser: Optional[str], location: Optional[str]) -> dict:
+    return {
+        "device": device,
+        "os": os,
+        "browser": browser,
+        "location": location,
+        "ip": request.client.host,
+        "device_id": device_id,
+        "limit_notification": True,
+    }
+
+
+async def _complete_login(user, request: Request, activity: dict, fcm_token: Optional[str],
+                          background_tasks: BackgroundTasks) -> dict:
+    """Issues the tokens once the user is authenticated (and 2FA passed), within the login limits."""
+    if fcm_token:
+        background_tasks.add_task(register_fcm_token, username=user.username, fcm_token=fcm_token)
+    login_limit = handle_login_limit(user=user, request=request, activity=activity)
+    if login_limit['status'] != True:
+        return common_response(login_limit['code'], login_limit['message'])
+    response = await get_user_token(user=user, additionalInfo=activity)
+    response.update(await password_policy_settings(user))
+    return common_response(status.HTTP_200_OK, SUCCESS, response)
+
+
+def _two_factor_challenge(user, activity: dict, fcm_token: Optional[str], two_factor_response: dict,
+                          background_tasks: BackgroundTasks, otadb: Session) -> dict:
+    """Sends the 2FA OTP and answers 206 with the info_token needed by /verify-2fa-otp."""
+    two_factor_response.pop('two_factor_auth_enabled')
+    otp_sending_option = two_factor_response.pop('otp_sending_option')
+    activity['username'] = user.username
+    activity['fcm_token'] = fcm_token
+    two_factor_response['info_token'] = encode_info_token(activity)
+
+    channel_error = _two_factor_channel_error(otp_sending_option, user)
+    if channel_error:
+        return common_response(status.HTTP_400_BAD_REQUEST, channel_error, two_factor_response)
+
+    otp_result = OTPFunctions(otadb).create_otp(user)
+    if otp_result['status'] not in (201, 409):
+        return common_response(status.HTTP_500_INTERNAL_SERVER_ERROR, otp_result['message'], two_factor_response)
+
+    sent_channels = _send_two_factor_otp(background_tasks, user, otp_result['otp'], otp_sending_option)
+    if not sent_channels:
+        message = "Two factor authentication is enabled, but no valid delivery channel is available."
+        return common_response(status.HTTP_400_BAD_REQUEST, message, two_factor_response)
+    message = "An OTP was sent to your " + " and ".join(sent_channels) + "."
+    return common_response(status.HTTP_206_PARTIAL_CONTENT, message, two_factor_response)
+
+
+async def login(request: Request, background_tasks: BackgroundTasks, otadb: Session, username: str,
+                password: str, activity: dict, fcm_token: Optional[str]) -> dict:
+    try:
+        user_auth = authenticate_user(username, password, user=None)
+        if user_auth['status'] != 200:
+            return common_response(user_auth['status'], user_auth['message'])
+        user = user_auth['user']
+
+        two_factor_response = await two_factor_policy_settings(user)
+        if two_factor_response['two_factor_auth_enabled'] and user.is_2fa_enabled:
+            return _two_factor_challenge(user, activity, fcm_token, two_factor_response, background_tasks, otadb)
+        return await _complete_login(user, request, activity, fcm_token, background_tasks)
+    except Exception as e:
+        write_log(get_error_info(e), "login")
+        return common_response(status.HTTP_500_INTERNAL_SERVER_ERROR, INTERNAL_SERVER_ERROR)
+
+
+async def verify_two_factor_otp(request: Request, input: Verify2FAOtpRequest, background_tasks: BackgroundTasks,
+                                otadb: Session) -> dict:
+    try:
+        if not input.info_token:
+            return common_response(status.HTTP_401_UNAUTHORIZED, INVALID_INFO_TOKEN)
+        try:
+            activity = decode_info_token(input.info_token)
+        except Exception as e:
+            write_log(get_error_info(e), "verify-2fa-otp")
+            return common_response(status.HTTP_401_UNAUTHORIZED, INVALID_INFO_TOKEN)
+
+        activity['limit_notification'] = False
+        username_from_token = activity.pop("username", None)
+
+        user = _find_user(otadb, username_from_token)
+        if not user:
+            return common_response(status.HTTP_404_NOT_FOUND, USER_NOT_FOUND)
+
+        valid_otp = OTPFunctions(otadb).check_otp(input.otp, user.id)
+        if not valid_otp:
+            return common_response(status.HTTP_422_UNPROCESSABLE_ENTITY, INVALID_OTP)
+        OTPFunctions(otadb).use_up(valid_otp)
+
+        fcm_token = activity.pop("fcm_token", None)
+        return await _complete_login(user, request, activity, fcm_token, background_tasks)
+    except Exception as e:
+        write_log(get_error_info(e), "verify-2fa-otp")
+        return common_response(status.HTTP_500_INTERNAL_SERVER_ERROR, INTERNAL_SERVER_ERROR)
+    finally:
+        otadb.close()
+
+
+def get_app_version(otadb: Session) -> dict:
+    try:
+        appversion = otadb.query(AppVersion).order_by(AppVersion.id.desc()).first()
+        return common_response(status.HTTP_200_OK, SUCCESS, appversion)
+    except Exception as e:
+        write_log(get_error_info(e), "app-version")
+        return common_response(status.HTTP_500_INTERNAL_SERVER_ERROR, INTERNAL_SERVER_ERROR)
+
+
+# ── Sessions & tokens ────────────────────────────────────────────────────────
+
+def _clear_exceeded_sessions(db_user, device: str):
+    """
+    Counts this login attempt and, if it would exceed a limit, removes the affected sessions.
+    Returns (message, error_response).
+    """
+    is_mobile = device.lower() == UserDevices.MOBILE.value.lower()
+    if is_mobile:
+        db_user.logged_in_mobile += 1
+    else:
+        db_user.logged_in_web += 1
+    db_user.total_logged_in = db_user.logged_in_web + db_user.logged_in_mobile
+
+    if db_user.total_logged_in > db_user.total_max_login:
+        result = remove_tokens(username=db_user.username, device='all')
+        if not result['status']:
+            return None, common_response(result['code'], result['message'])
+        db_user.logged_in_web = 0
+        db_user.logged_in_mobile = 0
+        db_user.total_logged_in = 0
+        return 'All sessions removed', None
+
+    if db_user.logged_in_web > db_user.max_login_web:
+        result = remove_tokens(username=db_user.username, device=UserDevices.DESKTOP)
+        if not result['status']:
+            return None, common_response(result['code'], result['message'])
+        db_user.logged_in_web = 0
+        db_user.total_logged_in = max(db_user.logged_in_mobile, 0)
+        return f'All {device} sessions removed', None
+
+    if db_user.logged_in_mobile > db_user.max_login_mobile:
+        result = remove_tokens(username=db_user.username, device=UserDevices.MOBILE)
+        if not result['status']:
+            return None, common_response(result['code'], result['message'])
+        db_user.logged_in_mobile = 0
+        db_user.total_logged_in = max(db_user.logged_in_web, 0)
+        return f'All {device} session removed', None
+
+    # No limit exceeded: undo the count
+    if is_mobile:
+        db_user.logged_in_mobile -= 1
+    else:
+        db_user.logged_in_web -= 1
+    db_user.total_logged_in = db_user.logged_in_web + db_user.logged_in_mobile
+    return f"Max session not exceeded for {device}. No session was removed.", None
+
+
+def remove_session(otadb: Session, username: str, password: str, device: str) -> dict:
+    try:
+        db_user = otadb.query(UserModel).filter(UserModel.username == username).first()
+        if not db_user:
+            return common_response(status.HTTP_404_NOT_FOUND, "User not found")
+
+        user_auth = authenticate_user(username, password, user=db_user)
+        if user_auth['status'] != 200:
+            return common_response(user_auth['status'], user_auth['message'])
+
+        message, error = _clear_exceeded_sessions(db_user, device)
+        if error:
+            return error
+        otadb.commit()
+        return common_response(status.HTTP_200_OK, message)
+    except Exception as e:
+        otadb.rollback()
+        write_log(get_error_info(e), "remove-session")
+        return common_response(status.HTTP_500_INTERNAL_SERVER_ERROR, INTERNAL_SERVER_ERROR)
+    finally:
+        if otadb:
+            otadb.close()
+
+
+async def logout(otadb: Session, authorization: Optional[str]) -> dict:
+    """Ends the session of this token. A token that has already ended is a success too."""
+    try:
+        token = (authorization or "").removeprefix("Bearer ").strip()
+        session = otadb.query(UserToken).filter(UserToken.token == token, UserToken.status == UserTokenStatus.VALID).first() \
+            if token else None
+        if not session:
+            return common_response(status.HTTP_200_OK, SUCCESS)
+
+        is_mobile = session.device == UserDevices.MOBILE
+        redis_helper.delete_key(token, db=REDIS_DB if is_mobile else REDIS_AUTH_WEB_DB)
+        user = otadb.query(UserModel).filter(UserModel.id == session.user_id).with_for_update().first()
+        if user:
+            counter = "logged_in_mobile" if is_mobile else "logged_in_web"
+            setattr(user, counter, max((getattr(user, counter) or 0) - 1, 0))
+            user.total_logged_in = (user.logged_in_web or 0) + (user.logged_in_mobile or 0)
+        otadb.delete(session)
+        otadb.commit()
+        return common_response(status.HTTP_200_OK, SUCCESS)
+    except Exception as e:
+        otadb.rollback()
+        write_log(get_error_info(e), "logout")
+        return common_response(status.HTTP_500_INTERNAL_SERVER_ERROR, INTERNAL_SERVER_ERROR)
+    finally:
+        otadb.close()
+
+
+async def refresh_access_token(otadb: Session, refresh_token: Optional[str], device: str, device_id: Optional[str]):
+    try:
+        if refresh_token is None:
+            return common_response(status.HTTP_401_UNAUTHORIZED, INVALID_REFRESH_TOKEN)
+        if refresh_token.lower().startswith("bearer "):
+            refresh_token = refresh_token[7:].strip()
+
+        payload = await token_validation(token=refresh_token, refresh_token=True)
+        if payload is None:
+            return common_response(status.HTTP_401_UNAUTHORIZED, INVALID_REFRESH_TOKEN)
+        user = _find_user(otadb, payload['username'], oldest_first=True)
+        if not user:
+            return common_response(status.HTTP_401_UNAUTHORIZED, INCORRECT_USERNAME_OR_PASS)
+
+        return await get_user_token(user, additionalInfo={"device": device, "device_id": device_id}, token_only=True)
+    except Exception as e:
+        write_log(get_error_info(e), "refresh-token")
+        return common_response(status.HTTP_500_INTERNAL_SERVER_ERROR, INTERNAL_SERVER_ERROR, e)
+    finally:
+        otadb.close()
+
+
+# ── Forgot password ──────────────────────────────────────────────────────────
+
+def forgot_password(request: ForgotPasswordRequest, background_tasks: BackgroundTasks, otadb: Session) -> dict:
+    try:
+        user = _find_resettable_user(otadb, request.username)
+        if not user:
+            return common_response(status.HTTP_404_NOT_FOUND, USER_NOT_FOUND)
+        if not user.email:
+            return common_response(status.HTTP_422_UNPROCESSABLE_ENTITY, WE_COULD_NOT_FOUND_YOUR_EMAIL)
+
+        otp_result = OTPFunctions(otadb).create_otp(user)
+        if otp_result['status'] not in (201, 409):
+            return common_response(otp_result['status'], otp_result['message'])
+
+        _send_otp_email(background_tasks, user, otp_result['otp'], _PASSWORD_RESET_OTP_BODY)
+        if user.phone and int(IS_SMS_ENABLED):
+            send_sms({
+                "phone": user.phone,
+                "message": f"Please use the following otp to reset your password. This OTP is valid for the next {OTP_EXPIRES_TIME} minutes.\n OTP: {otp_result['otp']}",
+            })
+        return common_response(status.HTTP_200_OK, OTP_SEND_TO_EMAIL_PHONE)
+    except Exception as e:
+        write_log(get_error_info(e), "forgot-password")
+        return common_response(status.HTTP_500_INTERNAL_SERVER_ERROR, INTERNAL_SERVER_ERROR)
+    finally:
+        otadb.close()
+
+
+def resend_otp(request: ForgotPasswordRequest, background_tasks: BackgroundTasks, otadb: Session) -> dict:
+    try:
+        user = _find_resettable_user(otadb, request.username)
+        if not user:
+            return common_response(status.HTTP_404_NOT_FOUND, USER_NOT_FOUND)
+        if not user.email:
+            return common_response(status.HTTP_422_UNPROCESSABLE_ENTITY, WE_COULD_NOT_FOUND_YOUR_EMAIL)
+
+        otp_functions = OTPFunctions(otadb)
+        if not otp_functions.can_regenerate_otp(user.id):
+            return common_response(status.HTTP_422_UNPROCESSABLE_ENTITY, CANNOT_GENERATE_OTP)
+        otp_result = otp_functions.create_otp(user)
+        if otp_result['status'] not in (201, 409):
+            return common_response(otp_result['status'], otp_result['message'])
+
+        _send_otp_email(background_tasks, user, otp_result['otp'], _PASSWORD_RESET_OTP_BODY)
+        if user.phone and int(IS_SMS_ENABLED):
+            send_sms({
+                "phone": user.phone,
+                "message": f"Please use the following otp to reset your password.\n otp: {otp_result['otp']}",
+            })
+        return common_response(status.HTTP_200_OK, OTP_SEND_TO_EMAIL_PHONE)
+    except Exception as e:
+        write_log(get_error_info(e), "resend-otp")
+        return common_response(status.HTTP_500_INTERNAL_SERVER_ERROR, INTERNAL_SERVER_ERROR)
+    finally:
+        otadb.close()
+
+
+def verify_otp(request: VerifyOtpRequest, otadb: Session) -> dict:
+    try:
+        user = _find_resettable_user(otadb, request.username)
+        if not user:
+            return common_response(status.HTTP_404_NOT_FOUND, USER_NOT_FOUND)
+
+        valid_otp = OTPFunctions(otadb).check_otp(request.otp, user.id)
+        if not valid_otp:
+            return common_response(status.HTTP_422_UNPROCESSABLE_ENTITY, INVALID_OTP)
+
+        valid_otp.status = int(OtpStatus.Verified)
+        otadb.commit()
+        return common_response(status.HTTP_200_OK, OTP_VERIFIED)
+    except Exception as e:
+        write_log(get_error_info(e), "verify-otp")
+        return common_response(status.HTTP_500_INTERNAL_SERVER_ERROR, INTERNAL_SERVER_ERROR)
+    finally:
+        otadb.close()
+
+
+async def reset_forgot_password(request: ResetForgetPasswordRequest, otadb: Session) -> dict:
+    try:
+        user = _find_resettable_user(otadb, request.username)
+        if not user:
+            return common_response(status.HTTP_404_NOT_FOUND, USER_NOT_FOUND)
+        if request.password != request.confirm_password:
+            return common_response(status.HTTP_422_UNPROCESSABLE_ENTITY, CONFIRM_PASSWORD_NOT_METCHED)
+        policy_errors = await validate_password_policy(request.password)
+        if policy_errors:
+            return common_response(status.HTTP_422_UNPROCESSABLE_ENTITY, policy_errors)
+        verified_otp = OTPFunctions(otadb).check_otp(request.otp, user.id, OtpStatus.Verified)
+        if not verified_otp:
+            return common_response(status.HTTP_422_UNPROCESSABLE_ENTITY, SESSION_EXPIRED)
+        OTPFunctions(otadb).use_up(verified_otp)
+
+        user.password = hash_password(request.password)
+        otadb.add(ChangePasswordLogs(username=user.username, password=user.password, changed_by=user.username))
+        remove_tokens(username=user.username, device='all')
+
+        user.first_login = False
+        user.logged_in_web = 0
+        user.logged_in_mobile = 0
+        user.total_logged_in = 0
+
+        otadb.commit()
+        return common_response(status.HTTP_200_OK, PASSWORD_UPDATED)
+    except Exception as e:
+        write_log(get_error_info(e), "reset-forgot-password")
+        return common_response(status.HTTP_500_INTERNAL_SERVER_ERROR, INTERNAL_SERVER_ERROR)
+    finally:
+        otadb.close()

@@ -1,0 +1,3096 @@
+{
+ "about": "Run by FlightPolicyCasesTest (back office) and tests/flight_policy (engine). Keep both copies the same.",
+ "airports": {
+  "DAC": "BD",
+  "CGP": "BD",
+  "ZYL": "BD",
+  "CXB": "BD",
+  "JED": "SA",
+  "RUH": "SA",
+  "DXB": "AE",
+  "DEL": "IN",
+  "CCU": "IN",
+  "LHR": "GB",
+  "IST": "TR",
+  "TLV": "IL",
+  "IKA": "IR",
+  "KWI": "KW",
+  "DOH": "QA"
+ },
+ "sheet": [
+  {
+   "id": 1,
+   "name": "Saudia and Kuwait: only from Bangladesh",
+   "firewall_action": "block",
+   "priority": 100,
+   "conditions": [
+    {
+     "type": "airline",
+     "operator": "is_in",
+     "value": [
+      "SV",
+      "KU"
+     ]
+    },
+    {
+     "type": "trip_group",
+     "operator": "is_in",
+     "value": [
+      "to_bd",
+      "soto"
+     ]
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "name": "No SOTO on EK, H9, TK, QR",
+   "firewall_action": "block",
+   "priority": 100,
+   "conditions": [
+    {
+     "type": "airline",
+     "operator": "is_in",
+     "value": [
+      "EK",
+      "H9",
+      "TK",
+      "QR"
+     ]
+    },
+    {
+     "type": "trip_group",
+     "operator": "is_in",
+     "value": [
+      "soto"
+     ]
+    }
+   ]
+  },
+  {
+   "id": 3,
+   "name": "Israel",
+   "firewall_action": "never",
+   "priority": 100,
+   "conditions": [
+    {
+     "type": "country",
+     "operator": "is_in",
+     "value": [
+      "IL"
+     ]
+    }
+   ]
+  },
+  {
+   "id": 4,
+   "name": "Sanctioned airlines",
+   "firewall_action": "never",
+   "priority": 100,
+   "conditions": [
+    {
+     "type": "any_airline",
+     "operator": "is_in",
+     "value": [
+      "SU",
+      "IR"
+     ]
+    }
+   ]
+  }
+ ],
+ "cases": [
+  {
+   "name": "Sheet, From DAC: SV DAC-JED",
+   "policies": "sheet",
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "JED",
+      "marketing_carrier": "SV"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": true,
+    "policy": null,
+    "trip": {
+     "group": "from_bd"
+    }
+   }
+  },
+  {
+   "name": "Sheet, From DAC: SV DAC-JED / JED-DAC",
+   "policies": "sheet",
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "JED",
+      "marketing_carrier": "SV",
+      "leg": 0
+     },
+     {
+      "origin_airport": "JED",
+      "destination_airport": "DAC",
+      "marketing_carrier": "SV",
+      "leg": 1
+     }
+    ]
+   },
+   "expect": {
+    "allowed": true,
+    "policy": null,
+    "trip": {
+     "group": "from_bd"
+    }
+   }
+  },
+  {
+   "name": "Sheet, From DAC: SV DAC-JED / JED-DXB",
+   "policies": "sheet",
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "JED",
+      "marketing_carrier": "SV",
+      "leg": 0
+     },
+     {
+      "origin_airport": "JED",
+      "destination_airport": "DXB",
+      "marketing_carrier": "SV",
+      "leg": 1
+     }
+    ]
+   },
+   "expect": {
+    "allowed": true,
+    "policy": null,
+    "trip": {
+     "group": "from_bd"
+    }
+   }
+  },
+  {
+   "name": "Sheet, To DAC: SV JED-DAC",
+   "policies": "sheet",
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "JED",
+      "destination_airport": "DAC",
+      "marketing_carrier": "SV"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Saudia and Kuwait: only from Bangladesh",
+    "trip": {
+     "group": "to_bd"
+    }
+   }
+  },
+  {
+   "name": "Sheet, To DAC: SV JED-DAC / DAC-JED",
+   "policies": "sheet",
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "JED",
+      "destination_airport": "DAC",
+      "marketing_carrier": "SV",
+      "leg": 0
+     },
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "JED",
+      "marketing_carrier": "SV",
+      "leg": 1
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Saudia and Kuwait: only from Bangladesh",
+    "trip": {
+     "group": "to_bd"
+    }
+   }
+  },
+  {
+   "name": "Sheet, To DAC: SV JED-DAC / DAC-DXB",
+   "policies": "sheet",
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "JED",
+      "destination_airport": "DAC",
+      "marketing_carrier": "SV",
+      "leg": 0
+     },
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "DXB",
+      "marketing_carrier": "SV",
+      "leg": 1
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Saudia and Kuwait: only from Bangladesh",
+    "trip": {
+     "group": "to_bd"
+    }
+   }
+  },
+  {
+   "name": "Sheet, SOTO: SV JED-RUH",
+   "policies": "sheet",
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "JED",
+      "destination_airport": "RUH",
+      "marketing_carrier": "SV"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Saudia and Kuwait: only from Bangladesh",
+    "trip": {
+     "group": "soto"
+    }
+   }
+  },
+  {
+   "name": "Sheet, SOTO: SV DXB-RUH / RUH-DXB",
+   "policies": "sheet",
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DXB",
+      "destination_airport": "RUH",
+      "marketing_carrier": "SV",
+      "leg": 0
+     },
+     {
+      "origin_airport": "RUH",
+      "destination_airport": "DXB",
+      "marketing_carrier": "SV",
+      "leg": 1
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Saudia and Kuwait: only from Bangladesh",
+    "trip": {
+     "group": "soto"
+    }
+   }
+  },
+  {
+   "name": "Sheet, SOTO: SV DXB-RUH / RUH-DEL",
+   "policies": "sheet",
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DXB",
+      "destination_airport": "RUH",
+      "marketing_carrier": "SV",
+      "leg": 0
+     },
+     {
+      "origin_airport": "RUH",
+      "destination_airport": "DEL",
+      "marketing_carrier": "SV",
+      "leg": 1
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Saudia and Kuwait: only from Bangladesh",
+    "trip": {
+     "group": "soto"
+    }
+   }
+  },
+  {
+   "name": "SV from Chattogram and Sylhet counts as from Bangladesh",
+   "policies": "sheet",
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "CGP",
+      "destination_airport": "JED",
+      "marketing_carrier": "SV",
+      "leg": 0
+     },
+     {
+      "origin_airport": "JED",
+      "destination_airport": "ZYL",
+      "marketing_carrier": "SV",
+      "leg": 1
+     }
+    ]
+   },
+   "expect": {
+    "allowed": true,
+    "policy": null,
+    "trip": {
+     "group": "from_bd",
+     "destinations": {
+      "airport": [
+       "JED"
+      ],
+      "country": [
+       "SA"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "name": "KU to Dhaka is blocked",
+   "policies": "sheet",
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "KWI",
+      "destination_airport": "DAC",
+      "marketing_carrier": "KU"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Saudia and Kuwait: only from Bangladesh"
+   }
+  },
+  {
+   "name": "EK to Dhaka is open",
+   "policies": "sheet",
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DXB",
+      "destination_airport": "DAC",
+      "marketing_carrier": "EK"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": true,
+    "policy": null
+   }
+  },
+  {
+   "name": "EK from Dhaka through Dubai is open",
+   "policies": "sheet",
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "DXB",
+      "marketing_carrier": "EK"
+     },
+     {
+      "origin_airport": "DXB",
+      "destination_airport": "LHR",
+      "marketing_carrier": "EK"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": true,
+    "policy": null,
+    "trip": {
+     "transits": {
+      "airport": [
+       "DXB"
+      ],
+      "country": [
+       "AE"
+      ]
+     },
+     "destinations": {
+      "airport": [
+       "LHR"
+      ],
+      "country": [
+       "GB"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "name": "EK that does not touch Bangladesh is SOTO",
+   "policies": "sheet",
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DXB",
+      "destination_airport": "RUH",
+      "marketing_carrier": "EK",
+      "leg": 0
+     },
+     {
+      "origin_airport": "RUH",
+      "destination_airport": "DXB",
+      "marketing_carrier": "EK",
+      "leg": 1
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "No SOTO on EK, H9, TK, QR"
+   }
+  },
+  {
+   "name": "QR Doha to London is SOTO",
+   "policies": "sheet",
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DOH",
+      "destination_airport": "LHR",
+      "marketing_carrier": "QR"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "No SOTO on EK, H9, TK, QR"
+   }
+  },
+  {
+   "name": "An airline that no policy names is open",
+   "policies": "sheet",
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DXB",
+      "destination_airport": "LHR",
+      "marketing_carrier": "BA"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": true,
+    "policy": null
+   }
+  },
+  {
+   "name": "SV changing plane in Dhaka touches Bangladesh",
+   "policies": "sheet",
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "JED",
+      "destination_airport": "DAC",
+      "marketing_carrier": "SV"
+     },
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "CCU",
+      "marketing_carrier": "SV"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Saudia and Kuwait: only from Bangladesh",
+    "trip": {
+     "group": "to_bd"
+    }
+   }
+  },
+  {
+   "name": "A return without leg numbers is split by its times",
+   "policies": "sheet",
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "DXB",
+      "marketing_carrier": "EK",
+      "departure_at": "2026-12-20 01:00",
+      "arrival_at": "2026-12-20 05:00"
+     },
+     {
+      "origin_airport": "DXB",
+      "destination_airport": "LHR",
+      "marketing_carrier": "EK",
+      "departure_at": "2026-12-20 08:00",
+      "arrival_at": "2026-12-20 13:00"
+     },
+     {
+      "origin_airport": "LHR",
+      "destination_airport": "DXB",
+      "marketing_carrier": "EK",
+      "departure_at": "2026-12-28 14:00",
+      "arrival_at": "2026-12-29 00:30"
+     },
+     {
+      "origin_airport": "DXB",
+      "destination_airport": "DAC",
+      "marketing_carrier": "EK",
+      "departure_at": "2026-12-29 02:00",
+      "arrival_at": "2026-12-29 09:00"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": true,
+    "policy": null,
+    "trip": {
+     "journey_type": "roundtrip",
+     "stops": 1,
+     "destinations": {
+      "airport": [
+       "LHR"
+      ],
+      "country": [
+       "GB"
+      ]
+     },
+     "transits": {
+      "airport": [
+       "DXB"
+      ],
+      "country": [
+       "AE"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "name": "A return without leg numbers or times is split in the middle",
+   "policies": [
+    {
+     "id": 1,
+     "name": "To Dubai by transit",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "transit_airport",
+       "operator": "is_in",
+       "value": [
+        "DXB"
+       ]
+      }
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "DXB",
+      "marketing_carrier": "EK"
+     },
+     {
+      "origin_airport": "DXB",
+      "destination_airport": "DAC",
+      "marketing_carrier": "EK"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": true,
+    "policy": null,
+    "trip": {
+     "journey_type": "roundtrip",
+     "destinations": {
+      "airport": [
+       "DXB"
+      ],
+      "country": [
+       "AE"
+      ]
+     },
+     "transits": {
+      "airport": [],
+      "country": []
+     },
+     "stops": 0
+    }
+   }
+  },
+  {
+   "name": "A same-day return turns around at the longest wait",
+   "policies": "sheet",
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "CXB",
+      "marketing_carrier": "BG",
+      "departure_at": "2026-12-20 08:00",
+      "arrival_at": "2026-12-20 09:00"
+     },
+     {
+      "origin_airport": "CXB",
+      "destination_airport": "DAC",
+      "marketing_carrier": "BG",
+      "departure_at": "2026-12-20 18:00",
+      "arrival_at": "2026-12-20 19:00"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": true,
+    "policy": null,
+    "trip": {
+     "journey_type": "roundtrip",
+     "destinations": {
+      "airport": [
+       "CXB"
+      ],
+      "country": [
+       "BD"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "name": "A stay of a day or more is a destination, not a transit",
+   "policies": "sheet",
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "DXB",
+      "marketing_carrier": "EK",
+      "departure_at": "2026-12-20 01:00",
+      "arrival_at": "2026-12-20 05:00"
+     },
+     {
+      "origin_airport": "DXB",
+      "destination_airport": "LHR",
+      "marketing_carrier": "EK",
+      "departure_at": "2026-12-22 08:00",
+      "arrival_at": "2026-12-22 13:00"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": true,
+    "policy": null,
+    "trip": {
+     "journey_type": "multicity",
+     "destinations": {
+      "airport": [
+       "DXB",
+       "LHR"
+      ],
+      "country": [
+       "AE",
+       "GB"
+      ]
+     },
+     "transits": {
+      "airport": [],
+      "country": []
+     }
+    }
+   }
+  },
+  {
+   "name": "From and to places without flights",
+   "policies": "sheet",
+   "trip": {
+    "origin_airport": "DAC",
+    "destination_airport": "JED",
+    "airline": "SV",
+    "journey_type": "round_trip"
+   },
+   "expect": {
+    "allowed": true,
+    "policy": null,
+    "trip": {
+     "group": "from_bd",
+     "journey_type": "roundtrip"
+    }
+   }
+  },
+  {
+   "name": "Two from/to pairs",
+   "policies": "sheet",
+   "trip": {
+    "origin_airport": [
+     "JED",
+     "DAC"
+    ],
+    "destination_airport": [
+     "DAC",
+     "JED"
+    ],
+    "airline": "SV"
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Saudia and Kuwait: only from Bangladesh",
+    "trip": {
+     "journey_type": "roundtrip"
+    }
+   }
+  },
+  {
+   "name": "An unknown airport gives no trip group",
+   "policies": "sheet",
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "QQQ",
+      "destination_airport": "JED",
+      "marketing_carrier": "SV"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": true,
+    "policy": null,
+    "trip": {
+     "group": null
+    }
+   }
+  },
+  {
+   "name": "Israel as destination",
+   "policies": "sheet",
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "IST",
+      "marketing_carrier": "TK"
+     },
+     {
+      "origin_airport": "IST",
+      "destination_airport": "TLV",
+      "marketing_carrier": "TK"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Israel"
+   }
+  },
+  {
+   "name": "Israel as start",
+   "policies": "sheet",
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "TLV",
+      "destination_airport": "IST",
+      "marketing_carrier": "TK"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Israel"
+   }
+  },
+  {
+   "name": "Israel as transit",
+   "policies": "sheet",
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "TLV",
+      "marketing_carrier": "LY"
+     },
+     {
+      "origin_airport": "TLV",
+      "destination_airport": "LHR",
+      "marketing_carrier": "LY"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Israel"
+   }
+  },
+  {
+   "name": "Israel as a stop without plane change",
+   "policies": "sheet",
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "LHR",
+      "marketing_carrier": "XX",
+      "stops": [
+       "TLV"
+      ]
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Israel"
+   }
+  },
+  {
+   "name": "IR flying for EK is still IR",
+   "policies": "sheet",
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "IKA",
+      "marketing_carrier": "EK",
+      "operating_carrier": "IR"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Sanctioned airlines"
+   }
+  },
+  {
+   "name": "SU as ticketing airline",
+   "policies": "sheet",
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "DXB",
+      "marketing_carrier": "EK"
+     }
+    ],
+    "plating_carrier": "SU"
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Sanctioned airlines"
+   }
+  },
+  {
+   "name": "No Open policy beats Always block",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Saudia and Kuwait: only from Bangladesh",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "airline",
+       "operator": "is_in",
+       "value": [
+        "SV",
+        "KU"
+       ]
+      },
+      {
+       "type": "trip_group",
+       "operator": "is_in",
+       "value": [
+        "to_bd",
+        "soto"
+       ]
+      }
+     ]
+    },
+    {
+     "id": 2,
+     "name": "No SOTO on EK, H9, TK, QR",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "airline",
+       "operator": "is_in",
+       "value": [
+        "EK",
+        "H9",
+        "TK",
+        "QR"
+       ]
+      },
+      {
+       "type": "trip_group",
+       "operator": "is_in",
+       "value": [
+        "soto"
+       ]
+      }
+     ]
+    },
+    {
+     "id": 3,
+     "name": "Israel",
+     "firewall_action": "never",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "country",
+       "operator": "is_in",
+       "value": [
+        "IL"
+       ]
+      }
+     ]
+    },
+    {
+     "id": 4,
+     "name": "Sanctioned airlines",
+     "firewall_action": "never",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "any_airline",
+       "operator": "is_in",
+       "value": [
+        "SU",
+        "IR"
+       ]
+      }
+     ]
+    },
+    {
+     "id": 9,
+     "name": "Everything open",
+     "firewall_action": "open",
+     "priority": 999,
+     "conditions": [
+      {
+       "type": "country",
+       "operator": "is_in",
+       "value": [
+        "IL",
+        "BD",
+        "SA"
+       ]
+      }
+     ],
+     "agency_ids": [
+      7
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "TLV",
+      "marketing_carrier": "LY"
+     }
+    ]
+   },
+   "agency_id": 7,
+   "expect": {
+    "allowed": false,
+    "policy": "Israel"
+   }
+  },
+  {
+   "name": "An Open policy with a higher priority beats Block",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Saudia and Kuwait: only from Bangladesh",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "airline",
+       "operator": "is_in",
+       "value": [
+        "SV",
+        "KU"
+       ]
+      },
+      {
+       "type": "trip_group",
+       "operator": "is_in",
+       "value": [
+        "to_bd",
+        "soto"
+       ]
+      }
+     ]
+    },
+    {
+     "id": 2,
+     "name": "No SOTO on EK, H9, TK, QR",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "airline",
+       "operator": "is_in",
+       "value": [
+        "EK",
+        "H9",
+        "TK",
+        "QR"
+       ]
+      },
+      {
+       "type": "trip_group",
+       "operator": "is_in",
+       "value": [
+        "soto"
+       ]
+      }
+     ]
+    },
+    {
+     "id": 3,
+     "name": "Israel",
+     "firewall_action": "never",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "country",
+       "operator": "is_in",
+       "value": [
+        "IL"
+       ]
+      }
+     ]
+    },
+    {
+     "id": 4,
+     "name": "Sanctioned airlines",
+     "firewall_action": "never",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "any_airline",
+       "operator": "is_in",
+       "value": [
+        "SU",
+        "IR"
+       ]
+      }
+     ]
+    },
+    {
+     "id": 9,
+     "name": "Everything open",
+     "firewall_action": "open",
+     "priority": 999,
+     "conditions": [
+      {
+       "type": "country",
+       "operator": "is_in",
+       "value": [
+        "IL",
+        "BD",
+        "SA"
+       ]
+      }
+     ],
+     "agency_ids": [
+      7
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "JED",
+      "destination_airport": "DAC",
+      "marketing_carrier": "SV"
+     }
+    ]
+   },
+   "agency_id": 7,
+   "expect": {
+    "allowed": true,
+    "policy": "Everything open"
+   }
+  },
+  {
+   "name": "The exception is for one agency only",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Saudia and Kuwait: only from Bangladesh",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "airline",
+       "operator": "is_in",
+       "value": [
+        "SV",
+        "KU"
+       ]
+      },
+      {
+       "type": "trip_group",
+       "operator": "is_in",
+       "value": [
+        "to_bd",
+        "soto"
+       ]
+      }
+     ]
+    },
+    {
+     "id": 2,
+     "name": "No SOTO on EK, H9, TK, QR",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "airline",
+       "operator": "is_in",
+       "value": [
+        "EK",
+        "H9",
+        "TK",
+        "QR"
+       ]
+      },
+      {
+       "type": "trip_group",
+       "operator": "is_in",
+       "value": [
+        "soto"
+       ]
+      }
+     ]
+    },
+    {
+     "id": 3,
+     "name": "Israel",
+     "firewall_action": "never",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "country",
+       "operator": "is_in",
+       "value": [
+        "IL"
+       ]
+      }
+     ]
+    },
+    {
+     "id": 4,
+     "name": "Sanctioned airlines",
+     "firewall_action": "never",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "any_airline",
+       "operator": "is_in",
+       "value": [
+        "SU",
+        "IR"
+       ]
+      }
+     ]
+    },
+    {
+     "id": 9,
+     "name": "Everything open",
+     "firewall_action": "open",
+     "priority": 999,
+     "conditions": [
+      {
+       "type": "country",
+       "operator": "is_in",
+       "value": [
+        "IL",
+        "BD",
+        "SA"
+       ]
+      }
+     ],
+     "agency_ids": [
+      7
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "JED",
+      "destination_airport": "DAC",
+      "marketing_carrier": "SV"
+     }
+    ]
+   },
+   "agency_id": 8,
+   "expect": {
+    "allowed": false,
+    "policy": "Saudia and Kuwait: only from Bangladesh"
+   }
+  },
+  {
+   "name": "An Open policy with a lower priority does not beat Block",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Saudia and Kuwait: only from Bangladesh",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "airline",
+       "operator": "is_in",
+       "value": [
+        "SV",
+        "KU"
+       ]
+      },
+      {
+       "type": "trip_group",
+       "operator": "is_in",
+       "value": [
+        "to_bd",
+        "soto"
+       ]
+      }
+     ]
+    },
+    {
+     "id": 2,
+     "name": "No SOTO on EK, H9, TK, QR",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "airline",
+       "operator": "is_in",
+       "value": [
+        "EK",
+        "H9",
+        "TK",
+        "QR"
+       ]
+      },
+      {
+       "type": "trip_group",
+       "operator": "is_in",
+       "value": [
+        "soto"
+       ]
+      }
+     ]
+    },
+    {
+     "id": 3,
+     "name": "Israel",
+     "firewall_action": "never",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "country",
+       "operator": "is_in",
+       "value": [
+        "IL"
+       ]
+      }
+     ]
+    },
+    {
+     "id": 4,
+     "name": "Sanctioned airlines",
+     "firewall_action": "never",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "any_airline",
+       "operator": "is_in",
+       "value": [
+        "SU",
+        "IR"
+       ]
+      }
+     ]
+    },
+    {
+     "id": 9,
+     "name": "Everything open",
+     "firewall_action": "open",
+     "priority": 50,
+     "conditions": [
+      {
+       "type": "country",
+       "operator": "is_in",
+       "value": [
+        "IL",
+        "BD",
+        "SA"
+       ]
+      }
+     ],
+     "agency_ids": null
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "JED",
+      "destination_airport": "DAC",
+      "marketing_carrier": "SV"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Saudia and Kuwait: only from Bangladesh"
+   }
+  },
+  {
+   "name": "Same priority: Block wins over Open",
+   "policies": [
+    {
+     "id": 2,
+     "name": "Open",
+     "firewall_action": "open",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "airline",
+       "operator": "is_in",
+       "value": [
+        "SV"
+       ]
+      }
+     ]
+    },
+    {
+     "id": 1,
+     "name": "Block",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "airline",
+       "operator": "is_in",
+       "value": [
+        "SV"
+       ]
+      }
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "JED",
+      "marketing_carrier": "SV"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Block"
+   }
+  },
+  {
+   "name": "Same priority: Suggest wins over Open",
+   "policies": [
+    {
+     "id": 2,
+     "name": "Open",
+     "firewall_action": "open",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "airline",
+       "operator": "is_in",
+       "value": [
+        "SV"
+       ]
+      }
+     ]
+    },
+    {
+     "id": 3,
+     "name": "Suggest",
+     "firewall_action": "substitute",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "airline",
+       "operator": "is_in",
+       "value": [
+        "SV"
+       ]
+      }
+     ],
+     "substitute_airlines": [
+      "BG",
+      "EK"
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "JED",
+      "marketing_carrier": "SV"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Suggest"
+   }
+  },
+  {
+   "name": "Same priority and action: the newest wins",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Block",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "airline",
+       "operator": "is_in",
+       "value": [
+        "SV"
+       ]
+      }
+     ]
+    },
+    {
+     "id": 5,
+     "name": "Newer",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "airline",
+       "operator": "is_in",
+       "value": [
+        "SV"
+       ]
+      }
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "JED",
+      "marketing_carrier": "SV"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Newer"
+   }
+  },
+  {
+   "name": "A policy without conditions is ignored",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Empty",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": []
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "JED",
+      "marketing_carrier": "SV"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": true,
+    "policy": null
+   }
+  },
+  {
+   "name": "A policy with an empty condition is ignored",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Half",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "airline",
+       "operator": "is_in",
+       "value": [
+        "SV"
+       ]
+      },
+      {
+       "type": "origin_country",
+       "operator": "is_in",
+       "value": []
+      }
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "JED",
+      "marketing_carrier": "SV"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": true,
+    "policy": null
+   }
+  },
+  {
+   "name": "A policy with an unknown condition is ignored",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Odd",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "airline",
+       "operator": "is_in",
+       "value": [
+        "SV"
+       ]
+      },
+      {
+       "type": "moon",
+       "operator": "is_in",
+       "value": [
+        "full"
+       ]
+      }
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "JED",
+      "marketing_carrier": "SV"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": true,
+    "policy": null
+   }
+  },
+  {
+   "name": "A switched off policy is ignored",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Block",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "airline",
+       "operator": "is_in",
+       "value": [
+        "SV"
+       ]
+      }
+     ],
+     "is_active": false
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "JED",
+      "marketing_carrier": "SV"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": true,
+    "policy": null
+   }
+  },
+  {
+   "name": "A policy that ended is ignored",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Block",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "airline",
+       "operator": "is_in",
+       "value": [
+        "SV"
+       ]
+      }
+     ],
+     "valid_to": "2020-01-01"
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "JED",
+      "marketing_carrier": "SV"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": true,
+    "policy": null
+   }
+  },
+  {
+   "name": "A policy that has not started is ignored",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Block",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "airline",
+       "operator": "is_in",
+       "value": [
+        "SV"
+       ]
+      }
+     ],
+     "valid_from": "2099-01-01"
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "JED",
+      "marketing_carrier": "SV"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": true,
+    "policy": null
+   }
+  },
+  {
+   "name": "A supplier policy applies to its supplier",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Block",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "airline",
+       "operator": "is_in",
+       "value": [
+        "SV"
+       ]
+      }
+     ],
+     "context_type": "supplier",
+     "supplier_ids": [
+      4
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "JED",
+      "marketing_carrier": "SV"
+     }
+    ]
+   },
+   "supplier_id": 4,
+   "expect": {
+    "allowed": false,
+    "policy": "Block"
+   }
+  },
+  {
+   "name": "A supplier policy leaves other suppliers alone",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Block",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "airline",
+       "operator": "is_in",
+       "value": [
+        "SV"
+       ]
+      }
+     ],
+     "context_type": "supplier",
+     "supplier_ids": [
+      4
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "JED",
+      "marketing_carrier": "SV"
+     }
+    ]
+   },
+   "supplier_id": 5,
+   "expect": {
+    "allowed": true,
+    "policy": null
+   }
+  },
+  {
+   "name": "A supplier policy without a supplier is ignored",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Block",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "airline",
+       "operator": "is_in",
+       "value": [
+        "SV"
+       ]
+      }
+     ],
+     "context_type": "supplier",
+     "supplier_ids": null
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "JED",
+      "marketing_carrier": "SV"
+     }
+    ]
+   },
+   "supplier_id": 5,
+   "expect": {
+    "allowed": true,
+    "policy": null
+   }
+  },
+  {
+   "name": "A policy with only a trip type",
+   "policies": [
+    {
+     "id": 1,
+     "name": "No multi-city",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [],
+     "journey_types": [
+      "MultiCity"
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "JED",
+      "marketing_carrier": "SV",
+      "leg": 0
+     },
+     {
+      "origin_airport": "JED",
+      "destination_airport": "DXB",
+      "marketing_carrier": "SV",
+      "leg": 1
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "No multi-city"
+   }
+  },
+  {
+   "name": "... and not for a return",
+   "policies": [
+    {
+     "id": 1,
+     "name": "No multi-city",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [],
+     "journey_types": [
+      "MultiCity"
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "JED",
+      "marketing_carrier": "SV",
+      "leg": 0
+     },
+     {
+      "origin_airport": "JED",
+      "destination_airport": "DAC",
+      "marketing_carrier": "SV",
+      "leg": 1
+     }
+    ]
+   },
+   "expect": {
+    "allowed": true,
+    "policy": null
+   }
+  },
+  {
+   "name": "To AE is not a transit in Dubai",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Rule",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "destination_country",
+       "operator": "is_in",
+       "value": [
+        "AE"
+       ]
+      }
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "DXB",
+      "marketing_carrier": "EK"
+     },
+     {
+      "origin_airport": "DXB",
+      "destination_airport": "LHR",
+      "marketing_carrier": "EK"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": true,
+    "policy": null
+   }
+  },
+  {
+   "name": "To AE is a return to Dubai",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Rule",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "destination_country",
+       "operator": "is_in",
+       "value": [
+        "AE"
+       ]
+      }
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "DXB",
+      "marketing_carrier": "EK",
+      "leg": 0
+     },
+     {
+      "origin_airport": "DXB",
+      "destination_airport": "DAC",
+      "marketing_carrier": "EK",
+      "leg": 1
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Rule"
+   }
+  },
+  {
+   "name": "To BD is not the flight back home",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Rule",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "destination_country",
+       "operator": "is_in",
+       "value": [
+        "BD"
+       ]
+      }
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "DXB",
+      "marketing_carrier": "EK",
+      "leg": 0
+     },
+     {
+      "origin_airport": "DXB",
+      "destination_airport": "DAC",
+      "marketing_carrier": "EK",
+      "leg": 1
+     }
+    ]
+   },
+   "expect": {
+    "allowed": true,
+    "policy": null
+   }
+  },
+  {
+   "name": "Not from BD: a trip that starts in Jeddah and comes back",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Rule",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "origin_country",
+       "operator": "is_not_in",
+       "value": [
+        "BD"
+       ]
+      }
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "JED",
+      "destination_airport": "DAC",
+      "marketing_carrier": "SV",
+      "leg": 0
+     },
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "JED",
+      "marketing_carrier": "SV",
+      "leg": 1
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Rule"
+   }
+  },
+  {
+   "name": "Not from BD: a trip that starts in Dhaka",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Rule",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "origin_country",
+       "operator": "is_not_in",
+       "value": [
+        "BD"
+       ]
+      }
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "JED",
+      "marketing_carrier": "SV",
+      "leg": 0
+     },
+     {
+      "origin_airport": "JED",
+      "destination_airport": "DAC",
+      "marketing_carrier": "SV",
+      "leg": 1
+     }
+    ]
+   },
+   "expect": {
+    "allowed": true,
+    "policy": null
+   }
+  },
+  {
+   "name": "Transit in India",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Rule",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "transit_country",
+       "operator": "is_in",
+       "value": [
+        "IN"
+       ]
+      }
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "DEL",
+      "marketing_carrier": "AI"
+     },
+     {
+      "origin_airport": "DEL",
+      "destination_airport": "LHR",
+      "marketing_carrier": "AI"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Rule"
+   }
+  },
+  {
+   "name": "Airport anywhere",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Rule",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "airport",
+       "operator": "is_in",
+       "value": [
+        "DEL"
+       ]
+      }
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "DEL",
+      "marketing_carrier": "AI"
+     },
+     {
+      "origin_airport": "DEL",
+      "destination_airport": "LHR",
+      "marketing_carrier": "AI"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Rule"
+   }
+  },
+  {
+   "name": "Between two countries, back direction",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Rule",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "between_countries",
+       "operator": "is_in",
+       "value": [
+        "BD-AE"
+       ]
+      }
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DXB",
+      "destination_airport": "DAC",
+      "marketing_carrier": "EK"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Rule"
+   }
+  },
+  {
+   "name": "Between reads the whole leg, not each flight",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Rule",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "between_countries",
+       "operator": "is_in",
+       "value": [
+        "BD-AE"
+       ]
+      }
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "DXB",
+      "marketing_carrier": "EK"
+     },
+     {
+      "origin_airport": "DXB",
+      "destination_airport": "LHR",
+      "marketing_carrier": "EK"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": true,
+    "policy": null
+   }
+  },
+  {
+   "name": "Between two airports given as two codes",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Rule",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "between_airports",
+       "operator": "is_in",
+       "value": [
+        "DAC",
+        "JED"
+       ]
+      }
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "JED",
+      "destination_airport": "DAC",
+      "marketing_carrier": "SV"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Rule"
+   }
+  },
+  {
+   "name": "Between one airport is either end",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Rule",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "between_airports",
+       "operator": "is_in",
+       "value": [
+        "DAC"
+       ]
+      }
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "JED",
+      "destination_airport": "DAC",
+      "marketing_carrier": "SV"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Rule"
+   }
+  },
+  {
+   "name": "Between one airport needs that airport",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Rule",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "between_airports",
+       "operator": "is_in",
+       "value": [
+        "DAC"
+       ]
+      }
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "JED",
+      "destination_airport": "RUH",
+      "marketing_carrier": "SV"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": true,
+    "policy": null
+   }
+  },
+  {
+   "name": "Sold by",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Rule",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "airline",
+       "operator": "is_in",
+       "value": [
+        "BG"
+       ]
+      }
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "IST",
+      "marketing_carrier": "TK",
+      "operating_carrier": "BG"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": true,
+    "policy": null
+   }
+  },
+  {
+   "name": "Flown by",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Rule",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "operating_airline",
+       "operator": "is_in",
+       "value": [
+        "BG"
+       ]
+      }
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "IST",
+      "marketing_carrier": "TK",
+      "operating_carrier": "BG"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Rule"
+   }
+  },
+  {
+   "name": "Flown by the seller when no other airline is given",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Rule",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "operating_airline",
+       "operator": "is_in",
+       "value": [
+        "SV"
+       ]
+      }
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "JED",
+      "marketing_carrier": "SV"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Rule"
+   }
+  },
+  {
+   "name": "Ticketed by the seller when no other airline is given",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Rule",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "plating_carrier",
+       "operator": "is_not_in",
+       "value": [
+        "SV"
+       ]
+      }
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "JED",
+      "marketing_carrier": "SV"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": true,
+    "policy": null
+   }
+  },
+  {
+   "name": "Code share worked out from the flights",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Rule",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "codeshare",
+       "operator": "is_in",
+       "value": [
+        "Yes"
+       ]
+      }
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "IST",
+      "marketing_carrier": "TK",
+      "operating_carrier": "BG"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Rule"
+   }
+  },
+  {
+   "name": "Not a code share",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Rule",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "codeshare",
+       "operator": "is_in",
+       "value": [
+        "Yes"
+       ]
+      }
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "JED",
+      "marketing_carrier": "SV"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": true,
+    "policy": null
+   }
+  },
+  {
+   "name": "Flight number with the airline",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Rule",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "flight_number",
+       "operator": "is_in",
+       "value": [
+        "SV 803"
+       ]
+      }
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "JED",
+      "marketing_carrier": "SV",
+      "flight_number": "0803"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Rule"
+   }
+  },
+  {
+   "name": "Flight number alone",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Rule",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "flight_number",
+       "operator": "is_in",
+       "value": [
+        "803"
+       ]
+      }
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "JED",
+      "marketing_carrier": "SV",
+      "flight_number": 803
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Rule"
+   }
+  },
+  {
+   "name": "Flight number sent with the airline",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Rule",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "flight_number",
+       "operator": "is_in",
+       "value": [
+        "803"
+       ]
+      }
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "JED",
+      "marketing_carrier": "SV",
+      "flight_number": "SV-0803"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Rule"
+   }
+  },
+  {
+   "name": "Same number of another airline",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Rule",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "flight_number",
+       "operator": "is_in",
+       "value": [
+        "SV803"
+       ]
+      }
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "DXB",
+      "marketing_carrier": "EK",
+      "flight_number": "803"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": true,
+    "policy": null
+   }
+  },
+  {
+   "name": "Cabin letter C is business",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Rule",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "cabin_class",
+       "operator": "is_in",
+       "value": [
+        "Business"
+       ]
+      }
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "JED",
+      "marketing_carrier": "SV",
+      "cabin_class": "C"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Rule"
+   }
+  },
+  {
+   "name": "Cabin letter S is premium economy",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Rule",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "cabin_class",
+       "operator": "is_in",
+       "value": [
+        "premium_economy"
+       ]
+      }
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "JED",
+      "marketing_carrier": "SV",
+      "cabin_class": "S"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Rule"
+   }
+  },
+  {
+   "name": "Cabin letter Y is not business",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Rule",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "cabin_class",
+       "operator": "is_in",
+       "value": [
+        "Business"
+       ]
+      }
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "JED",
+      "marketing_carrier": "SV",
+      "cabin_class": "Y"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": true,
+    "policy": null
+   }
+  },
+  {
+   "name": "Booking class",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Rule",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "rbd",
+       "operator": "is_in",
+       "value": [
+        "w",
+        "V"
+       ]
+      }
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "JED",
+      "marketing_carrier": "SV",
+      "rbd": "W"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Rule"
+   }
+  },
+  {
+   "name": "Stops are counted on each leg",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Rule",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "stops",
+       "operator": ">=",
+       "value": [
+        "2"
+       ]
+      }
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "DXB",
+      "marketing_carrier": "EK",
+      "leg": 0
+     },
+     {
+      "origin_airport": "DXB",
+      "destination_airport": "LHR",
+      "marketing_carrier": "EK",
+      "leg": 0
+     },
+     {
+      "origin_airport": "LHR",
+      "destination_airport": "DXB",
+      "marketing_carrier": "EK",
+      "leg": 1
+     },
+     {
+      "origin_airport": "DXB",
+      "destination_airport": "DAC",
+      "marketing_carrier": "EK",
+      "leg": 1
+     }
+    ]
+   },
+   "expect": {
+    "allowed": true,
+    "policy": null
+   }
+  },
+  {
+   "name": "One stop on a leg",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Rule",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "stops",
+       "operator": "=",
+       "value": [
+        "1"
+       ]
+      }
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "DXB",
+      "marketing_carrier": "EK",
+      "leg": 0
+     },
+     {
+      "origin_airport": "DXB",
+      "destination_airport": "LHR",
+      "marketing_carrier": "EK",
+      "leg": 0
+     },
+     {
+      "origin_airport": "LHR",
+      "destination_airport": "DXB",
+      "marketing_carrier": "EK",
+      "leg": 1
+     },
+     {
+      "origin_airport": "DXB",
+      "destination_airport": "DAC",
+      "marketing_carrier": "EK",
+      "leg": 1
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Rule"
+   }
+  },
+  {
+   "name": "Any one condition is enough",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Rule",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "airline",
+       "operator": "is_in",
+       "value": [
+        "EK"
+       ]
+      },
+      {
+       "type": "destination_country",
+       "operator": "is_in",
+       "value": [
+        "SA"
+       ]
+      }
+     ],
+     "logical_operator": "OR"
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "JED",
+      "marketing_carrier": "SV"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Rule"
+   }
+  },
+  {
+   "name": "All conditions are needed",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Rule",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "airline",
+       "operator": "is_in",
+       "value": [
+        "EK"
+       ]
+      },
+      {
+       "type": "destination_country",
+       "operator": "is_in",
+       "value": [
+        "SA"
+       ]
+      }
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "JED",
+      "marketing_carrier": "SV"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": true,
+    "policy": null
+   }
+  },
+  {
+   "name": "The same condition twice: in one list and not in another",
+   "policies": [
+    {
+     "id": 1,
+     "name": "Rule",
+     "firewall_action": "block",
+     "priority": 100,
+     "conditions": [
+      {
+       "type": "airline",
+       "operator": "is_in",
+       "value": [
+        "SV",
+        "EK"
+       ]
+      },
+      {
+       "type": "airline",
+       "operator": "is_not_in",
+       "value": [
+        "BG"
+       ]
+      }
+     ]
+    }
+   ],
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "JED",
+      "marketing_carrier": "SV"
+     }
+    ]
+   },
+   "expect": {
+    "allowed": false,
+    "policy": "Rule"
+   }
+  },
+  {
+   "name": "Open jaw DAC-DXB then DOH-DAC is multi-city",
+   "policies": "sheet",
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "DXB",
+      "marketing_carrier": "EK",
+      "leg": 0
+     },
+     {
+      "origin_airport": "DOH",
+      "destination_airport": "DAC",
+      "marketing_carrier": "QR",
+      "leg": 1
+     }
+    ]
+   },
+   "expect": {
+    "allowed": true,
+    "policy": null,
+    "trip": {
+     "journey_type": "multicity"
+    }
+   }
+  },
+  {
+   "name": "A return to the same city is still a round trip",
+   "policies": "sheet",
+   "trip": {
+    "segments": [
+     {
+      "origin_airport": "DAC",
+      "destination_airport": "DXB",
+      "marketing_carrier": "EK",
+      "leg": 0
+     },
+     {
+      "origin_airport": "DXB",
+      "destination_airport": "DAC",
+      "marketing_carrier": "EK",
+      "leg": 1
+     }
+    ]
+   },
+   "expect": {
+    "allowed": true,
+    "policy": null,
+    "trip": {
+     "journey_type": "roundtrip"
+    }
+   }
+  }
+ ]
+}

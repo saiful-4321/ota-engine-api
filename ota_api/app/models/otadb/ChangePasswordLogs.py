@@ -10,6 +10,7 @@ class ChangePasswordLogs(OtaDbBase):
     password = Column(String(255), nullable=False)
     changed_by = Column(String(255), nullable=False)
     changed_at = Column(
+        "created_at",
         DateTime(timezone=True),
         server_default=text("now()")
     )

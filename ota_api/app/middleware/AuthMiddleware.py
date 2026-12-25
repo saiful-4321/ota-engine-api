@@ -2,14 +2,16 @@ from fastapi import HTTPException, status, Request, Response
 from fastapi.security import OAuth2PasswordBearer
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
-from app.helpers.authentication import token_validation, validate_sync_token
-from app.helpers.common import common_response, DictionaryToInstance
+from app.helpers.authentication import token_validation
+from app.helpers.common import common_response
+from app.utils.data_utils import DictionaryToInstance
 from app.models.otadb.IPWhitelist import IPWhitelist
 from app.helpers.common import get_ota_db_session
 from sqlalchemy.sql import func
 from sqlalchemy import select
 import logging
-from typing import List, Optional, Any
+import re
+from typing import Iterable, List, Optional, Any
 from contextlib import contextmanager
 
 logging.basicConfig(level=logging.INFO)
@@ -18,12 +20,20 @@ logger = logging.getLogger(__name__)
 UNAUTHENTICATED = "Unauthenticated"
 INVALID_TOKEN = "Invalid token"
 
+# The only router that needs no token: /api/<version>/auth/* (login, OTP, refresh).
+# Matched on the path prefix only, so other routes stay protected whatever their path contains.
+OPEN_ROUTERS = re.compile(r"^/api/v\d+/auth(/|$)")
+
+
+def is_open_path(path: str, skip_paths: Iterable[str]) -> bool:
+    return path in skip_paths or bool(OPEN_ROUTERS.match(path))
+
+
 class AuthMiddleware(BaseHTTPMiddleware):
     def __init__(self, app, skip_paths: Optional[List[str]] = None):
         super().__init__(app)
         self.oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/login")
-        self.skip_paths = skip_paths or ["/auth/login"]
-        self.skip_keywords = ("auth", "public", "system")
+        self.skip_paths = frozenset(skip_paths or [])
 
     @contextmanager
     def _get_db_session(self):
@@ -40,8 +50,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         """
         request_path = request.url.path
 
-        # Skip authentication for specific paths or keywords
-        if any(keyword in request_path for keyword in self.skip_keywords) or request_path in self.skip_paths:
+        if is_open_path(request_path, self.skip_paths):
             return await call_next(request)
             
         user = await self._get_authenticated_user(request)
@@ -77,8 +86,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 content=common_response(status.HTTP_401_UNAUTHORIZED, UNAUTHENTICATED)
             )
 
-        token_type = request.headers.get("tokentype")
-        user = await validate_sync_token(token) if token_type == "sync-token" else await token_validation(token)
+        user = await token_validation(token)
 
         if not user:
             return JSONResponse(

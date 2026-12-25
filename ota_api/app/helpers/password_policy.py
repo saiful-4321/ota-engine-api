@@ -76,37 +76,26 @@ async def password_policy_settings(current_user):
             otadb.close()
 
 async def two_factor_policy_settings(current_user):
+    """
+    Whether this user signs in with a code: the "Two-Factor Auth" switch on the user in the back office.
+    The policy, when there is one, names the channel; otherwise the code goes by email.
+    """
+    return {"two_factor_auth_enabled": bool(current_user.is_2fa_enabled), "otp_sending_option": _otp_channel() or "email"}
+
+
+def _otp_channel():
     otadb = None
     try:
         otadb = next(get_ota_db_session())
-        policy = otadb.query(PasswordPolicySettings).first()
-        response = {
-            "two_factor_auth_enabled": False,
-            "otp_sending_option": None
-        }
-
-        if not policy:
-            return response
-        
-        if (
-            policy.two_factor_auth_enabled
-            and policy.two_factor_roles
-            and current_user.users_roles
-        ):
-            if current_user.users_roles.lower() in policy.two_factor_roles:
-                response["two_factor_auth_enabled"] = True
-                response["otp_sending_option"] = policy.otp_sending_option
-        return response
-    except Exception as e:
+        return otadb.query(PasswordPolicySettings.otp_sending_option).limit(1).scalar()
+    except Exception as e:      # the code is still asked for
         write_log(get_error_info(e), "two_factor_policy_settings")
-        return {
-            "two_factor_auth_enabled": False,
-            "otp_sending_option": None,
-        }
+        return None
     finally:
         if otadb is not None:
             otadb.close()
-   
+
+
 async def validate_password_policy(password: str):
     otadb = None
     try:

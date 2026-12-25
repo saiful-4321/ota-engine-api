@@ -11,5 +11,5 @@ class CallbackApiLog(OtaDbBase):
     request_body = Column(JSON, nullable=True)
     response_status = Column(Integer, nullable=True)
     response_message = Column(Text, nullable=True)
-    timestamp = Column(DateTime(timezone=True), server_default=func.now())
+    timestamp = Column("created_at", DateTime(timezone=True), server_default=func.now())
     additional_info = Column(JSON, nullable=True)  # holds trx info etc.

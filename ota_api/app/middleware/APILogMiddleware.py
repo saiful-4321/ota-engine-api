@@ -10,6 +10,16 @@ from datetime import datetime
 from app.helpers.common import save_log, get_error_info
 from app.helpers.constants import BD_TIMEZONE
 
+# Never saved, wherever they appear: headers, query, request or answer
+SENSITIVE_KEYS = frozenset({
+    "user", "password", "confirm_password", "pass", "secret", "api_key", "phone", "credential", "login", "auth", "otp",
+    "token", "access_token", "refresh_token", "refresh-token", "info_token", "authorization", "cookie", "set-cookie",
+    "x-api-key",
+})
+ANSWER_SECRETS = re.compile(
+    r'"(password|otp|token|access_token|refresh_token|info_token)"\s*:\s*(?:"[^"]*"|\d+)', re.IGNORECASE)
+
+
 class APILogMiddleware(BaseHTTPMiddleware):
     def __init__(self, app, skip_paths: Optional[set] = None):
         super().__init__(app)
@@ -19,13 +29,14 @@ class APILogMiddleware(BaseHTTPMiddleware):
         if request.method == "OPTIONS" or request.url.path in self.skip_paths:
             return await call_next(request)
 
+        username = None
         start_time = time.time()
         timestamp = datetime.now(BD_TIMEZONE)
         method = request.method
         url = str(request.url)
         client_ip = request.client.host if request.client else "Unknown"
-        headers = dict(request.headers)
-        query_params = dict(request.query_params)
+        headers = self.mask_sensitive_data(dict(request.headers))
+        query_params = self.mask_sensitive_data(dict(request.query_params))
         user_agent = headers.get("user-agent", "Unknown")
         content_type = headers.get("content-type", "").lower() 
         request_body, raw_body = await self.get_request_body(request, content_type)
@@ -73,7 +84,7 @@ class APILogMiddleware(BaseHTTPMiddleware):
                 "response_status": response_status,
                 "response_size": len(response_body),
                 "response_body": (
-                    response_body.decode("utf-8", errors="ignore")
+                    self.mask_answer(response_body.decode("utf-8", errors="ignore"))
                     if response.headers.get("content-type", "").startswith("text") or
                     "application/json" in response.headers.get("content-type", "")
                     else "<binary>"
@@ -101,7 +112,7 @@ class APILogMiddleware(BaseHTTPMiddleware):
                 "response_body": "Internal Server Error",
                 "process_time": time.time() - start_time,
                 "error_message": str(e),
-                "error_details": error_info,
+                "error_details": json.dumps(error_info, default=str),
                 "username": username,
             }
             asyncio.create_task(self.async_save_log(log_data))
@@ -165,31 +176,27 @@ class APILogMiddleware(BaseHTTPMiddleware):
                 "raw_body_length": len(body_bytes)
             }
 
+    @staticmethod
+    def mask_answer(body: str) -> str:
+        return ANSWER_SECRETS.sub(r'"\1": "****"', body)
+
     def mask_sensitive_raw_body(self, raw_body: str) -> str:
-        sensitive_keys = {
-            "user", "password", "pass", "secret", "api_key", "token",
-            "phone", "credential", "login", "auth"
-        }
         if not raw_body:
             return "No raw request body"
         masked_body = raw_body
-        for key in sensitive_keys:
+        for key in SENSITIVE_KEYS:
             pattern = rf'(?is)Content-Disposition:\s*form-data;\s*name\s*=\s*"?\s*{key}\s*"?;?\s*\r\n\r\n(.*?)(?=\r\n--|$)'
             masked_body = re.sub(pattern, f'Content-Disposition: form-data; name="{key}"\r\n\r\n****', masked_body)
             pattern_url = rf'(?i){key}=[^&]+'
             masked_body = re.sub(pattern_url, f'{key}=****', masked_body)
-            json_pattern = rf'(?i)"{key}"\s*:\s*"([^"]*?)"'
+            json_pattern = rf'(?i)"{key}"\s*:\s*(?:"[^"]*"|\d+)'
             masked_body = re.sub(json_pattern, f'"{key}": "****"', masked_body)
         return masked_body
 
     def mask_sensitive_data(self, data: any) -> any:
-        sensitive_keys = {
-            "user", "password", "pass", "secret", "api_key", "token",
-            "phone", "credential", "login", "auth"
-        }
         if isinstance(data, dict):
             return {
-                k: "****" if k.lower() in sensitive_keys else self.mask_sensitive_data(v)
+                k: "****" if k.lower() in SENSITIVE_KEYS else self.mask_sensitive_data(v)
                 for k, v in data.items()
             }
         elif isinstance(data, list):
