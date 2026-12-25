@@ -21,6 +21,7 @@ agency and its sub agencies, by the token they signed in with.
   GET  /agency/notices                      the user's notices
   POST /agency/notices/{id}/read            mark one as read
   POST /agency/notices/read-all             mark all as read
+  GET  /agency/airports                     airports whose code, city or name matches a text
 """
 
 import datetime
@@ -30,7 +31,7 @@ from typing import List, Literal, Optional
 from fastapi import APIRouter, BackgroundTasks, File, Form, Query, Request, UploadFile
 from pydantic import BaseModel, Field
 
-from app.helpers.agency import account, bookings, notices, profile, requests, team, wallet
+from app.helpers.agency import account, airports, bookings, notices, profile, requests, team, wallet
 from app.helpers.agency.access import ADD_USER, BOOK, CHANGE_USER, DEPOSIT, USERS, VIEW, WALLET, agency_user, has_permission
 from app.helpers.common import common_response
 from app.helpers.flight.responses import handle_errors
@@ -213,3 +214,10 @@ def read_all_notices(http_request: Request):
 def read_notice(http_request: Request, notice_id: int):
     notices.read(agency_user(http_request), notice_id)
     return common_response(message="Marked as read.")
+
+
+@router.get("/airports", summary="Find An Airport")
+@handle_errors
+def find_airports(http_request: Request, q: str = Query("", max_length=60)):
+    agency_user(http_request)
+    return common_response(200, "Airports", airports.find(q))

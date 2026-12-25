@@ -220,18 +220,37 @@ def _fan_out(request: FlightSearchRequest, supplier: str) -> Dict[str, Any]:
     }
 
 
+def _keep_asked_flights(formatted: Dict[str, Any], request: FlightSearchRequest) -> None:
+    """Suppliers do not always follow the asked number of stops and airlines, so both are checked again here."""
+    most_stops = 0 if request.direct_flights_only else request.max_stops
+    airlines = request.included_airlines
+    _keep(formatted, [flight for flight in formatted["flights"]
+                      if (most_stops is None or _stops(flight) <= most_stops)
+                      and (not airlines or flight["airline"]["code"] in airlines)])
+
+
+def _stops(flight: Dict[str, Any]) -> int:
+    """The stops of the journey with the most stops."""
+    return max((max(len(leg.get("segments") or []) - 1, len(leg.get("stops") or [])) for leg in flight.get("legs") or []), default=0)
+
+
 def _hide_closed_flights(formatted: Dict[str, Any], agency_id: Optional[int]) -> None:
     """Takes out the flights our sales policies close for this agency."""
-    found = formatted["flights"]
-    flights = sellable_flights(found, agency_id)
-    hidden = len(found) - len(flights)
-    if not hidden:
-        return
-    formatted["flights"] = flights
-    formatted["filters"] = build_search_filters(flights)
-    formatted["metadata"].update({"total_results": len(flights), "hidden_by_policy": hidden})
-    if not flights:
-        formatted.update({"status": "no_results", "message": "No flights found across any supplier."})
+    hidden = _keep(formatted, sellable_flights(formatted["flights"], agency_id))
+    if hidden:
+        formatted["metadata"]["hidden_by_policy"] = hidden
+
+
+def _keep(formatted: Dict[str, Any], flights: List[Dict[str, Any]]) -> int:
+    """Leaves only these flights in the answer. Returns how many were taken out."""
+    hidden = len(formatted["flights"]) - len(flights)
+    if hidden:
+        formatted["flights"] = flights
+        formatted["filters"] = build_search_filters(flights)
+        formatted["metadata"]["total_results"] = len(flights)
+        if not flights:
+            formatted.update({"status": "no_results", "message": "No flights found across any supplier."})
+    return hidden
 
 
 def _price_results(flights: List[Dict[str, Any]], request: FlightSearchRequest, caller: Caller) -> None:
@@ -267,6 +286,7 @@ def run_flight_search(
 
     try:
         formatted = _fan_out(request, supplier)
+        _keep_asked_flights(formatted, request)
         _hide_closed_flights(formatted, caller.agency_id)
         meta = formatted["metadata"]
         meta["search_id"] = search_id
