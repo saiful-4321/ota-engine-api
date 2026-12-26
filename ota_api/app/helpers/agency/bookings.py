@@ -56,7 +56,7 @@ _NEXT_FLIGHT = (f"SELECT MIN(s.departure_datetime) FROM at_booking_segments s WH
 
 
 def _own(caller: Caller) -> Tuple[str, Dict[str, Any]]:
-    names, params = _in("agency", sorted(caller.agency_ids))
+    names, params = in_list("agency", sorted(caller.agency_ids))
     return f"b.deleted_at IS NULL AND b.agency_id IN ({names})", params
 
 
@@ -69,7 +69,7 @@ def _filters(search: str, status: str, airline: str, upcoming: bool, now: dateti
                 " OR EXISTS (SELECT 1 FROM at_flight_tickets t WHERE t.booking_id = b.id AND t.ticket_number LIKE :find))")
         params["find"] = f"%{search}%"
     if status:
-        names, values = _in("status", GROUPS.get(status, (status,)))
+        names, values = in_list("status", GROUPS.get(status, (status,)))
         sql += f" AND {_STATUS} IN ({names})"
         params.update(values)
     if airline:
@@ -77,7 +77,7 @@ def _filters(search: str, status: str, airline: str, upcoming: bool, now: dateti
                 "WHERE s.booking_id = b.id AND s.airline_code = :airline))")
         params["airline"] = airline
     if upcoming:
-        names, values = _in("flying", GROUPS["ticketed"])
+        names, values = in_list("flying", GROUPS["ticketed"])
         sql += f" AND {_STATUS} IN ({names}) AND ({_NEXT_FLIGHT}) IS NOT NULL"
         params.update(values, now=now)
     return sql, params
@@ -140,7 +140,7 @@ def _add_flight_changes(store: Store, booking: Dict[str, Any]) -> None:
 
 
 def tickets_of(store: Store, booking_ids: Iterable[int]) -> List[Dict[str, Any]]:
-    names, params = _in("booking", booking_ids)
+    names, params = in_list("booking", booking_ids)
     rows = store.rows(f"SELECT booking_id, passenger_id, ticket_number, LOWER(status) AS status, issue_date, "
                       f"original_ticket_id FROM at_flight_tickets WHERE booking_id IN ({names}) "
                       f"AND ticket_number IS NOT NULL ORDER BY id", **params)
@@ -155,7 +155,7 @@ def _with_parts(store: Store, bookings: List[Dict[str, Any]]) -> List[Dict[str, 
     if not bookings:
         return []
     ids = [b["id"] for b in bookings]
-    names, params = _in("booking", ids)
+    names, params = in_list("booking", ids)
     segments = _flights(store, ids, _FLIGHT_STANDS)
     closed = [b["id"] for b in bookings if b["status"] in GROUPS["closed"]]
     without = set(closed) - {s["booking_id"] for s in segments}
@@ -177,7 +177,7 @@ def _with_parts(store: Store, bookings: List[Dict[str, Any]]) -> List[Dict[str, 
 
 
 def _flights(store: Store, booking_ids: Iterable[int], which: str) -> List[Dict[str, Any]]:
-    names, params = _in("booking", booking_ids)
+    names, params = in_list("booking", booking_ids)
     return store.rows(
         "SELECT s.id, s.booking_id, s.airline_code, s.flight_number, s.operating_carrier, s.aircraft_code, s.origin, s.destination, "
         "s.departure_datetime AS departure_at, s.arrival_datetime AS arrival_at, s.terminal_departure, s.terminal_arrival, "
@@ -191,11 +191,11 @@ def _airline_names(store: Store, segments: List[Dict[str, Any]]) -> Dict[str, st
     codes = sorted({s["airline_code"] for s in segments if s["airline_code"]})
     if not codes:
         return {}
-    names, params = _in("code", codes)
+    names, params = in_list("code", codes)
     return {r["iata_code"]: r["name"] for r in
             store.rows(f"SELECT iata_code, name FROM airlines WHERE iata_code IN ({names}) AND deleted_at IS NULL", **params)}
 
 
-def _in(name: str, values: Iterable[Any]) -> Tuple[str, Dict[str, Any]]:
+def in_list(name: str, values: Iterable[Any]) -> Tuple[str, Dict[str, Any]]:
     params = {f"{name}_{i}": value for i, value in enumerate(values)}
     return ", ".join(f":{key}" for key in params) or "NULL", params

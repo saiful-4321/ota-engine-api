@@ -2,6 +2,7 @@
 from unittest import mock
 
 from app.helpers.agency import team
+from app.helpers.finance.store import Store
 from app.helpers.flight.access import USER_MODEL_TYPE
 from app.controllers.v1.AgencyController import NewColleague
 from tests.agency.test_portal import PortalTestCase
@@ -59,6 +60,19 @@ class TeamTest(PortalTestCase):
         self.assertEqual({9: False, 10: True, 11: False}, {m["id"]: m["can_change"] for m in shown["members"]})
         self.assertEqual(["Agency Admin", "Agency Staff"], [r["name"] for r in shown["roles"]])
         self.assertNotIn("password", shown["members"][0])
+        self.assertEqual({9: ["Agency Admin"], 10: ["Agency Staff"], 11: ["Agency Owner"]},
+                         {m["id"]: [r["name"] for r in m["roles"]] for m in shown["members"]})
+
+    def test_more_people_do_not_mean_more_queries(self):
+        few = self.reads()
+        for user_id in range(20, 30):
+            self.person(user_id, self.global_travel, STAFF)
+        self.assertEqual(few, self.reads())
+
+    def reads(self):
+        with mock.patch.object(Store, "rows", autospec=True, side_effect=Store.rows) as rows:
+            team.members(self.me)
+        return rows.call_count
 
     def test_a_new_user_can_sign_in_after_setting_a_password(self):
         added = team.add(self.me, self.new())

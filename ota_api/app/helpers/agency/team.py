@@ -16,6 +16,7 @@ import html
 import secrets
 from typing import Any, Dict, List, Set
 
+from app.helpers.agency.bookings import in_list
 from app.helpers.finance import audit
 from app.helpers.finance.journal import Context
 from app.helpers.finance.store import Store, finance_transaction, new_uuid
@@ -40,37 +41,53 @@ def members(caller: Caller) -> Dict[str, Any]:
         mine = _rights(store, int(caller.user_id))
         rows = store.rows("SELECT id, name, username, email, phone, account_status, last_login FROM users "
                           "WHERE agency_id = :agency AND deleted_at IS NULL ORDER BY name, id", agency=caller.agency_id)
-        return {"members": [_shown(store, caller, row, mine) for row in rows], "roles": _roles(store, mine)}
+        ids = [int(row["id"]) for row in rows]
+        roles, rights = _roles_of(store, ids), _rights_of(store, ids)
+        return {"members": [_shown(caller, row, roles[int(row["id"])], rights[int(row["id"])] <= mine) for row in rows],
+                "roles": _roles(store, mine)}
 
 
-def _shown(store: Store, caller: Caller, row: Dict[str, Any], mine: Set[int]) -> Dict[str, Any]:
+def _shown(caller: Caller, row: Dict[str, Any], roles: List[Dict[str, Any]], within_mine: bool) -> Dict[str, Any]:
     is_me = int(row["id"]) == int(caller.user_id)
     status = str(row.pop("account_status") or ACTIVE).lower()
-    return {**row, "status": ACTIVE if status == ACTIVE else "inactive", "roles": _roles_of(store, int(row["id"])), "is_me": is_me,
-            "can_change": not is_me and status in (ACTIVE, OFF) and _rights(store, int(row["id"])) <= mine}
+    return {**row, "status": ACTIVE if status == ACTIVE else "inactive", "roles": roles, "is_me": is_me,
+            "can_change": not is_me and status in (ACTIVE, OFF) and within_mine}
 
 
-def _roles_of(store: Store, user_id: int) -> List[Dict[str, Any]]:
-    return store.rows("SELECT r.id, r.name FROM model_has_roles m JOIN roles r ON r.id = m.role_id "
-                      "WHERE m.model_type = :model AND m.model_id = :id ORDER BY r.name", model=USER_MODEL_TYPE, id=user_id)
+def _roles_of(store: Store, user_ids: List[int]) -> Dict[int, List[Dict[str, Any]]]:
+    """Each user's roles, all read at once."""
+    names, params = in_list("user", user_ids)
+    roles: Dict[int, List[Dict[str, Any]]] = {user_id: [] for user_id in user_ids}
+    for r in store.rows("SELECT m.model_id AS user_id, r.id, r.name FROM model_has_roles m JOIN roles r ON r.id = m.role_id "
+                        f"WHERE m.model_type = :model AND m.model_id IN ({names}) ORDER BY r.name", model=USER_MODEL_TYPE, **params):
+        roles[int(r["user_id"])].append({"id": r["id"], "name": r["name"]})
+    return roles
 
 
 def _roles(store: Store, mine: Set[int]) -> List[Dict[str, Any]]:
     """The agency roles that give nothing the caller lacks."""
     roles = store.rows("SELECT id, name FROM roles WHERE scope = 'agency' ORDER BY id")
-    return [role for role in roles if _role_rights(store, role["id"]) <= mine]
-
-
-def _role_rights(store: Store, role_id: int) -> Set[int]:
-    return {int(r["id"]) for r in store.rows("SELECT permission_id AS id FROM role_has_permissions WHERE role_id = :id", id=role_id)}
+    rights: Dict[int, Set[int]] = {int(role["id"]): set() for role in roles}
+    for r in store.rows("SELECT rp.role_id, rp.permission_id FROM role_has_permissions rp JOIN roles r ON r.id = rp.role_id "
+                        "WHERE r.scope = 'agency'"):
+        rights[int(r["role_id"])].add(int(r["permission_id"]))
+    return [role for role in roles if rights[int(role["id"])] <= mine]
 
 
 def _rights(store: Store, user_id: int) -> Set[int]:
-    rows = store.rows(
-        "SELECT permission_id AS id FROM model_has_permissions WHERE model_type = :model AND model_id = :id "
-        "UNION SELECT rp.permission_id FROM role_has_permissions rp JOIN model_has_roles m ON m.role_id = rp.role_id "
-        "WHERE m.model_type = :model AND m.model_id = :id", model=USER_MODEL_TYPE, id=user_id)
-    return {int(r["id"]) for r in rows}
+    return _rights_of(store, [user_id])[user_id]
+
+
+def _rights_of(store: Store, user_ids: List[int]) -> Dict[int, Set[int]]:
+    """Each user's permissions, their own and their roles', all read at once."""
+    names, params = in_list("user", user_ids)
+    rights: Dict[int, Set[int]] = {user_id: set() for user_id in user_ids}
+    for r in store.rows(
+            f"SELECT model_id AS user_id, permission_id FROM model_has_permissions WHERE model_type = :model AND model_id IN ({names}) "
+            "UNION SELECT m.model_id, rp.permission_id FROM role_has_permissions rp JOIN model_has_roles m ON m.role_id = rp.role_id "
+            f"WHERE m.model_type = :model AND m.model_id IN ({names})", model=USER_MODEL_TYPE, **params):
+        rights[int(r["user_id"])].add(int(r["permission_id"]))
+    return rights
 
 
 # ── Changing ─────────────────────────────────────────────────────────────────
@@ -113,7 +130,7 @@ def update(caller: Caller, user_id: int, name: str, phone: str, role_id: int) ->
         user = _member(store, caller, user_id)
         role = _assert_role(store, caller, role_id)
         _assert_free(store, {"phone": phone}, user_id)
-        before = ", ".join(r["name"] for r in _roles_of(store, user_id))
+        before = ", ".join(r["name"] for r in _roles_of(store, [user_id])[user_id])
 
         store.execute("UPDATE users SET name = :name, phone = :phone, updated_by = :by, updated_at = :now WHERE id = :id",
                       name=name, phone=phone, by=int(caller.user_id), now=store.now(), id=user_id)
