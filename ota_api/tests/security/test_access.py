@@ -152,6 +152,12 @@ class AgencyLoginTest(AccessTestCase):
         self.assertEqual(self.login(), 200)
         self.assertEqual(self.login("wrong"), 401)
 
+    def test_the_email_works_like_the_username(self):
+        self.user(role="Agency Admin")
+        self.assertEqual(authentication.authenticate_user("U1@Example.com", "old")["user"].username, "user1")
+        self.assertEqual(authentication.authenticate_user("u1@example.com", "wrong")["status"], 401)
+        self.assertEqual(authentication.authenticate_user("nobody@example.com", "old")["status"], 404)
+
     def test_our_staff_and_house_agency_staff_do_not(self):
         self.user(role="Operations Manager", agency_id=None)
         self.assertEqual(self.login(), 403)

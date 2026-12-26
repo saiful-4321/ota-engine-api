@@ -62,10 +62,10 @@ class RolePermissionUpdate(BaseModel):
 
 
 class ForgotPasswordRequest(BaseModel):
-    username: constr(min_length=1, max_length=30, strip_whitespace=True) #type: ignore
+    username: constr(min_length=1, max_length=255, strip_whitespace=True) #type: ignore
 
 class VerifyOtpRequest(BaseModel):
-    username: constr(min_length=1, max_length=30, strip_whitespace=True) #type: ignore
+    username: constr(min_length=1, max_length=255, strip_whitespace=True) #type: ignore
     otp: int
     info_token: Optional[str]
 
@@ -77,7 +77,7 @@ class User2FASetting(BaseModel):
     setting_2fa: bool
 
 class ResetForgetPasswordRequest(BaseModel):
-    username: constr(min_length=1, max_length=30, strip_whitespace=True) #type: ignore
+    username: constr(min_length=1, max_length=255, strip_whitespace=True) #type: ignore
     otp: int   # the code confirmed at /verify-otp
     password: constr(min_length=3, max_length=30, strip_whitespace=True) #type: ignore
     confirm_password: constr(min_length=3, max_length=30, strip_whitespace=True) #type: ignore

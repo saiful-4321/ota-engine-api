@@ -157,9 +157,7 @@ def authenticate_user(username: str, password: str, user: UserModel | None = Non
         db = next(get_ota_db_session())
         
         if user is None:
-            user = db.query(UserModel).filter(
-                func.lower(UserModel.username) == username.lower()
-            ).order_by(UserModel.id.asc()).first()
+            user = _find_user(db, username, active_only=False, oldest_first=True)
 
         if not user:
             return {"status": 404, "message": USER_NOT_FOUND}
@@ -684,7 +682,9 @@ def _find_resettable_user(otadb: Session, username: str):
 
 
 def _find_user(otadb: Session, username: str, active_only: bool = True, oldest_first: bool = False):
-    query = otadb.query(UserModel).filter(func.lower(UserModel.username) == username.lower())
+    """By username, or by email: the back office makes the username of a new agency user itself."""
+    column = UserModel.email if "@" in username else UserModel.username
+    query = otadb.query(UserModel).filter(func.lower(column) == username.lower())
     if active_only:
         query = query.filter(UserModel.account_status == "active")
     if oldest_first:
