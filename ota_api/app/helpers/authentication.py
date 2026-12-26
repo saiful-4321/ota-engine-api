@@ -904,7 +904,7 @@ def _clear_exceeded_sessions(db_user, device: str):
 
 def remove_session(otadb: Session, username: str, password: str, device: str) -> dict:
     try:
-        db_user = otadb.query(UserModel).filter(UserModel.username == username).first()
+        db_user = _find_user(otadb, username, active_only=False, oldest_first=True)
         if not db_user:
             return common_response(status.HTTP_404_NOT_FOUND, "User not found")
 
