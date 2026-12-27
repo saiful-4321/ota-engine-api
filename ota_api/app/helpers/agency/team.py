@@ -7,6 +7,7 @@ details and role, and switches their sign in off and on.
   - Only the caller's own agency, never its sub agencies.
   - Nobody hands out more than they have: a role is offered only when the caller has every right in it, and someone
     with more rights than the caller cannot be changed.
+  - An agency has no more users than its own limit, or else its tier's, allows; switched off users count too.
   - Nobody changes their own role or switches themselves off, so an agency always keeps one admin.
   - The agency switches on only whom it switched off itself, never someone our team stopped in the back office.
   - No password is shown or sent: a new user sets it with "Forgot password".
@@ -96,6 +97,7 @@ def add(caller: Caller, person: Dict[str, Any]) -> Dict[str, Any]:
     """`person`: name, username, email, phone, role_id. The invitation email is sent by invite()."""
     with finance_transaction() as store:
         _lock_team(store, caller)
+        _assert_room(store, caller)
         role = _assert_role(store, caller, person["role_id"])
         _assert_free(store, person)
         if counters.count_within(f"team-added:{caller.agency_id}", DAY_SECONDS) > MAX_NEW_PER_DAY:
@@ -166,6 +168,15 @@ def _lock_team(store: Store, caller: Caller) -> None:
     me = store.row(f"SELECT account_status FROM users WHERE id = :id{store.lock()}", id=int(caller.user_id))
     if not me or str(me["account_status"] or ACTIVE).lower() != ACTIVE:
         raise PermissionError("Your account is switched off.")
+
+
+def _assert_room(store: Store, caller: Caller) -> None:
+    """The back office counts the same way when our team adds a user."""
+    limit = store.row("SELECT COALESCE(a.custom_max_users, t.default_max_users, 0) AS users FROM agencies a "
+                      "LEFT JOIN agency_tiers t ON t.id = a.agency_tier_id WHERE a.id = :id", id=caller.agency_id)["users"]
+    count = store.row("SELECT COUNT(*) AS users FROM users WHERE agency_id = :id AND deleted_at IS NULL", id=caller.agency_id)["users"]
+    if count >= limit:
+        raise ValueError(f"Your agency has {count} users and its limit is {limit}. To add more, ask our team.")
 
 
 def _member(store: Store, caller: Caller, user_id: int) -> Dict[str, Any]:

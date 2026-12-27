@@ -16,6 +16,8 @@ CREATE TABLE users (id INTEGER PRIMARY KEY, uuid TEXT, user_id TEXT, agency_id I
 CREATE TABLE roles (id INTEGER PRIMARY KEY, name TEXT, scope TEXT);
 CREATE TABLE role_has_permissions (permission_id INTEGER, role_id INTEGER);
 CREATE TABLE model_has_permissions (permission_id INTEGER, model_type TEXT, model_id INTEGER);
+ALTER TABLE agencies ADD COLUMN custom_max_users INTEGER;
+ALTER TABLE agency_tiers ADD COLUMN default_max_users INTEGER DEFAULT 10;
 INSERT INTO roles VALUES (1, 'Super Admin', 'system'), (6, 'Agency Admin', 'agency'), (7, 'Agency Staff', 'agency'), (8, 'Agency Owner', 'agency');
 INSERT INTO role_has_permissions VALUES (1, 1), (1, 6), (2, 6), (3, 6), (1, 7), (1, 8), (2, 8), (3, 8), (4, 8);
 """
@@ -28,6 +30,8 @@ class TeamTest(PortalTestCase):
         raw = self.engine.raw_connection()
         raw.executescript(TABLES)
         raw.close()
+        tier = self.insert("agency_tiers", name="Standard", default_max_users=10)
+        self.execute("UPDATE agencies SET agency_tier_id = :tier", tier=tier)
         self.person(9, self.global_travel, ADMIN)
         self.person(10, self.global_travel, STAFF)
         self.person(11, self.global_travel, OWNER)
@@ -133,6 +137,24 @@ class TeamTest(PortalTestCase):
         self.execute("UPDATE users SET account_status = 'inactive' WHERE id = 9")
         with self.assertRaises(PermissionError):
             team.switch(self.me, 10, False)
+
+    def test_the_tier_limits_the_number_of_users(self):
+        self.execute("UPDATE agency_tiers SET default_max_users = 4")
+        team.switch(self.me, team.add(self.me, self.new())["id"], False)
+        with self.assertRaisesRegex(ValueError, "limit is 4"):
+            team.add(self.me, self.new(username="salma", email="s@a.test", phone="01733333333"))
+
+    def test_the_agencys_own_limit_goes_before_its_tiers(self):
+        self.execute("UPDATE agencies SET custom_max_users = 3")
+        with self.assertRaisesRegex(ValueError, "limit is 3"):
+            team.add(self.me, self.new())
+        self.execute("UPDATE agencies SET custom_max_users = 4")
+        team.add(self.me, self.new())
+
+    def test_deleted_users_leave_room(self):
+        self.execute("UPDATE agencies SET custom_max_users = 3")
+        self.execute("UPDATE users SET deleted_at = '2026-12-01' WHERE id = 10")
+        team.add(self.me, self.new())
 
     def test_there_is_a_daily_limit(self):
         self.counters.count_within.return_value = team.MAX_NEW_PER_DAY + 1
