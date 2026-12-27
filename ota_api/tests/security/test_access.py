@@ -292,5 +292,12 @@ class RequestLogTest(unittest.TestCase):
         self.assertEqual(json.loads(answer), {"data": {"access_token": "****", "refresh_token": "****", "pnr": "ABCDEF"}})
 
 
+class HealthPageTest(unittest.TestCase):
+    def test_it_tells_nothing_about_the_server(self):
+        answer = TestClient(app).get("/api/v1/system/health")
+        self.assertEqual(200, answer.status_code)
+        self.assertFalse(answer.json().get("data"))
+
+
 if __name__ == "__main__":
     unittest.main()
