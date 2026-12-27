@@ -169,6 +169,18 @@ class AgencyLoginTest(AccessTestCase):
         self.user(role="system", user_type="Agent")
         self.assertEqual(self.login(), 403)
 
+    def test_the_email_also_ends_older_sessions(self):
+        self.user(role="Agency Admin")
+        self.db.query(User).update({"logged_in_web": 2, "logged_in_mobile": 0, "total_logged_in": 2, "max_login_web": 2, "total_max_login": 5})
+        self.db.commit()
+        with mock.patch.object(authentication, "remove_tokens", return_value={"status": True}) as removed:
+            answer = TestClient(app).post("/api/v1/auth/remove-session",
+                                          data={"username": "U1@example.com", "password": "old", "device": "Desktop"}).json()
+        self.assertEqual(answer["status"], 200)
+        self.assertEqual(removed.call_args.kwargs["username"], "user1")
+        self.db.expire_all()
+        self.assertEqual(self.db.query(User).one().logged_in_web, 0)
+
     def test_signing_out_ends_the_session_and_frees_its_place(self):
         self.user()
         self.db.query(User).update({"logged_in_web": 2, "logged_in_mobile": 0, "total_logged_in": 2})
