@@ -614,7 +614,22 @@ CREATE TABLE "fin_bank_accounts" (
     "uuid" TEXT NOT NULL,
     "name" TEXT NOT NULL,
     "type" TEXT NOT NULL,
-    "is_active" INTEGER NOT NULL DEFAULT '1'
+    "bank_name" TEXT,
+    "account_name" TEXT,
+    "account_number" TEXT,
+    "routing_number" TEXT,
+    "notes" TEXT,
+    "is_active" INTEGER NOT NULL DEFAULT '1',
+    "show_to_agencies" INTEGER NOT NULL DEFAULT '0'
+);
+
+CREATE TABLE "company_settings" (
+    "id" INTEGER PRIMARY KEY AUTOINCREMENT,
+    "phone" TEXT,
+    "support_phone" TEXT,
+    "support_whatsapp" TEXT,
+    "support_email" TEXT,
+    "support_hours" TEXT
 );
 
 CREATE TABLE "at_flight_pending_outcomes" (
