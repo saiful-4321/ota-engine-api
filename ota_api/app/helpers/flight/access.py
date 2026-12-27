@@ -177,7 +177,7 @@ def require_agency(caller: Caller) -> int:
     if caller.agency_id is None:
         raise PermissionError(NO_AGENCY)
     if not caller.agency_active:
-        raise PermissionError(f"Agency {caller.agency_id} is not active, so it cannot book flights")
+        raise PermissionError("This agency is not active, so it cannot search or book flights. Please contact our team.")
     return caller.agency_id
 
 
