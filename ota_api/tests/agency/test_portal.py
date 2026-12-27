@@ -8,8 +8,9 @@ from unittest import mock
 
 from sqlalchemy import text
 
-from app.helpers.agency import access, bookings, cancellation, notices, profile, requests, wallet
+from app.helpers.agency import access, bookings, cancellation, contact, notices, profile, requests, wallet
 from app.helpers.finance import booking as ticket_money, postings
+from app.helpers.finance.store import finance_transaction
 from app.helpers.flight.access import Caller
 from tests.finance.finance_db import NET, FinanceTestCase
 
@@ -376,6 +377,20 @@ class WalletTest(PortalTestCase):
         sale, deposit = wallet.statement(self.caller(agency))["lines"]
         self.assertEqual((sale["passenger"], sale["ticket_number"], sale["booking_id"]), ("RAHIM UDDIN", f"T{booked}-1", booked))
         self.assertEqual((deposit["passenger"], deposit["ticket_number"], deposit["booking_id"]), ("", None, None))
+
+    def test_only_the_accounts_staff_chose_are_shown_without_the_notes(self):
+        paid = dict(uuid="a", type="bank", bank_name="City Bank", account_name="Our Company", account_number="1401", routing_number="225", notes="secret")
+        self.insert("fin_bank_accounts", name="City", show_to_agencies=1, **paid)
+        self.insert("fin_bank_accounts", name="Hidden", **paid)
+        self.insert("fin_bank_accounts", name="Closed", show_to_agencies=1, is_active=0, **paid)
+        self.assertEqual(contact.bank_accounts(), [{key: paid[key] for key in ("type", "bank_name", "account_name", "account_number", "routing_number")}])
+
+    def test_our_phone_is_what_staff_wrote_for_agencies(self):
+        with finance_transaction() as store:
+            self.assertEqual(contact.our_team(store), {"phone": None, "whatsapp": None, "email": None, "hours": None})
+        self.insert("company_settings", phone="+1-555-0123", support_phone="+880 1700", support_whatsapp="")
+        with finance_transaction() as store:
+            self.assertEqual(contact.our_team(store), {"phone": "+880 1700", "whatsapp": None, "email": None, "hours": None})
 
     def test_nobody_sees_the_wallet_of_a_sub_agency(self):
         sub = self.agency("Rich sub agent", parent=self.global_travel, deposit=700)

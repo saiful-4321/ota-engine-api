@@ -16,6 +16,7 @@ agency and its sub agencies, by the token they signed in with.
   POST /agency/requests/{uuid}/accept       agree to the price of a reissue
   POST /agency/requests/{uuid}/cancel       take a request back
   GET  /agency/wallet/statement             the wallet's movements
+  GET  /agency/wallet/bank-accounts         our accounts the agency can pay into
   GET  /agency/wallet/deposits              the deposits the agency reported
   POST /agency/wallet/deposits              report a deposit, with its slip
   GET  /agency/notices                      the user's notices
@@ -31,7 +32,7 @@ from typing import List, Literal, Optional
 from fastapi import APIRouter, BackgroundTasks, File, Form, Query, Request, UploadFile
 from pydantic import BaseModel, Field
 
-from app.helpers.agency import account, airports, bookings, cancellation, notices, profile, requests, team, wallet
+from app.helpers.agency import account, airports, bookings, cancellation, contact, notices, profile, requests, team, wallet
 from app.helpers.agency.access import ADD_USER, BOOK, CANCEL, CHANGE_USER, DEPOSIT, USERS, VIEW, WALLET, agency_user, has_permission
 from app.helpers.common import common_response
 from app.helpers.flight.responses import handle_errors
@@ -180,6 +181,13 @@ def cancel_request(http_request: Request, request_uuid: str):
 def wallet_statement(http_request: Request, date_from: Optional[datetime.date] = None, date_to: Optional[datetime.date] = None,
                      page: int = Query(1, ge=1), per_page: int = Query(20, ge=1, le=500)):
     return common_response(data=wallet.statement(agency_user(http_request, WALLET), date_from, date_to, page, per_page))
+
+
+@router.get("/wallet/bank-accounts", summary="Our accounts the agency can pay into")
+@handle_errors
+def list_bank_accounts(http_request: Request):
+    agency_user(http_request, DEPOSIT)
+    return common_response(data={"bank_accounts": contact.bank_accounts()})
 
 
 @router.get("/wallet/deposits", summary="The deposits the agency reported")
