@@ -279,10 +279,10 @@ def reissue_commission_rate(data: Dict[str, Any]) -> Decimal:
 
 
 def price_quote(segments: List[Dict[str, Any]], quoted: Dict[str, Any], pax: Dict[str, int], supplier_id: Any,
-                agency_id: Any, full: bool = False) -> Dict[str, Any]:
+                agency_id: Any, full: bool = False, fare_breakdown: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     """Re-price: the priced view of the supplier's fresh fare (`full` for permitted staff). Never raises."""
     try:
-        priced = _price_fare(segments, quoted, pax, {}, supplier_id, agency_id)
+        priced = _price_fare(segments, quoted, pax, {"fareBreakdown": fare_breakdown}, supplier_id, agency_id)
         return agent_view(priced.result, priced.packet.get("version"), full)
     except Exception as exc:
         logger.warning("pricing: re-price not priced: %s", exc)

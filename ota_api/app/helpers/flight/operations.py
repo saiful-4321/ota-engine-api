@@ -149,7 +149,7 @@ def price_flight(request: FlightPricingRequest, query_supplier: Optional[str], c
             # Live pricing: the agency's net fare at the fresh supplier price
             formatted["agent_pricing"] = price_quote(request.flight_segments, _fare_totals(quoted),
                                                      booking_pax(request.passengers), _supplier_id(svc), agency_id,
-                                                     full=caller.sees_full_pricing)
+                                                     full=caller.sees_full_pricing, fare_breakdown=quoted.get("fareBreakdown"))
     return formatted
 
 
