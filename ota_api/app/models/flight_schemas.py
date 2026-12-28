@@ -370,10 +370,17 @@ class VoidTicketRequest(BaseModel):
         ),
     )
     supplier: Optional[str] = Field(None, description=_SUPPLIER_DESC)
+    also_voiding: List[str] = Field(default_factory=list, description=(
+        "The other tickets of this PNR chosen to be voided too. Some airlines (NDC) void all tickets of a PNR together: "
+        "then they are all voided by this one request and listed in `voided_tickets`."))
 
     @validator("ticket_number")
     def _check_ticket(cls, v):
         return _ticket(v)
+
+    @validator("also_voiding", each_item=True)
+    def _check_others(cls, v):
+        return _ticket(v, "also_voiding")
 
     @validator("pnr")
     def _check_pnr(cls, v):

@@ -34,7 +34,7 @@ class UnknownVoidTest(FinanceTestCase):
     def void(self):
         with mock.patch.object(operations.Context, "from_caller", return_value=self.ctx):
             return operations.void_ticket.__wrapped__(
-                SimpleNamespace(pnr="AAAAAA", ticket_number=self.number, cancel_itinerary=True), None, SimpleNamespace(user_id="1"))
+                SimpleNamespace(pnr="AAAAAA", ticket_number=self.number, cancel_itinerary=True, also_voiding=[]), None, SimpleNamespace(user_id="1"))
 
     def lost_void(self):
         self.svc.void_ticket.side_effect = SupplierError("HTTP 502", outcome_unknown=True)

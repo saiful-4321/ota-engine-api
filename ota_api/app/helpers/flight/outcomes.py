@@ -378,7 +378,7 @@ def _resolve_void(row: Dict[str, Any], p: Dict[str, Any], svc: Any) -> Dict[str,
         return {"status": RELEASED, "reason": f"Ticket {number} is still live: the void did not happen. Void it again."}
 
     ctx = Context.from_dict(p.get("ctx"))
-    done = operations.finish_void(svc, get_booking_snapshot(pnr), pnr, number, bool(p.get("cancel_itinerary")), ctx, ctx.actor_id)
+    done = operations.finish_void(svc, get_booking_snapshot(pnr), pnr, [number], bool(p.get("cancel_itinerary")), ctx, ctx.actor_id)
     if not done["record_saved"]:
         raise RuntimeError(f"Ticket {number} is voided but could not be saved in our records.")
     if done.get("warning"):
