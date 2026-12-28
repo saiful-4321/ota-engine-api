@@ -155,7 +155,7 @@ def price_flight(request: FlightPricingRequest, query_supplier: Optional[str], c
 
 # ── Booking ──────────────────────────────────────────────────────────────────
 
-_PRICING_HINTS = ("fareBreakdown", "validatingCarrier", "fareType", "fare_type")
+_PRICING_HINTS = ("fareBreakdown", "validatingCarrier", "fareType", "fare_type", "refundable")
 
 
 def _verified_booking_price(svc: Any, request: FlightBookingRequest, response: Dict[str, Any]):
@@ -189,7 +189,7 @@ def _verified_booking_price(svc: Any, request: FlightBookingRequest, response: D
         "tax_amount": booked.get("tax_amount") or 0,
         "currency":   currency,
         "trip_type":  request.price_info.get("trip_type") or request.price_info.get("tripType"),
-        # Descriptive only, for pricing: the breakdown is used only if it adds up to the supplier's total
+        # Descriptive only: the breakdown is used only if it adds up to the supplier's total
         **{k: request.price_info[k] for k in _PRICING_HINTS if request.price_info.get(k) is not None},
     }})
     return price_check, log_request
