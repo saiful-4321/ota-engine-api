@@ -1,9 +1,9 @@
 from typing import Any, Dict, List
 
-from app.utils.flight import baggage, fare_rules, sabre, seat_maps, travelport
+from app.utils.flight import baggage, fare_rules, sabre, seat_maps, travelport, verteil
 # from app.utils.flight import amadeus   # ← future
 
-# Every formatter is dispatched on the supplier's `integration_provider` ('sabre', 'travelport'),
+# Every formatter is dispatched on the supplier's `integration_provider` ('sabre', 'travelport', 'verteil'),
 # never on the supplier code — codes are free text set by admins (e.g. 'SKY-DAC-01').
 
 
@@ -27,6 +27,8 @@ def format_search_response(supplier: str, response: Dict[str, Any]) -> Dict[str,
         return sabre.format_bfm_response(response)
     if key == "travelport":
         return travelport.format_catalog_search_response(response)
+    if key == "verteil":
+        return verteil.format_search_response(response)
     return response
 
 
@@ -43,6 +45,8 @@ def format_pricing_response(supplier: str, response: Dict[str, Any]) -> Dict[str
         return sabre.format_pricing_response(response)
     if key == "travelport":
         return travelport.format_pricing_response(response)
+    if key == "verteil":
+        return verteil.format_pricing_response(response)
     return response
 
 
@@ -55,6 +59,8 @@ def format_pnr_response(supplier: str, response: Dict[str, Any]) -> Dict[str, An
         return sabre.format_pnr_response(response)
     if key == "travelport":
         return travelport.format_pnr_response(response)
+    if key == "verteil":
+        return verteil.format_pnr_response(response)
     return response
 
 
@@ -64,6 +70,8 @@ def format_pnr_details_response(supplier: str, response: Dict[str, Any]) -> Dict
         return sabre.format_pnr_details_response(response)
     if key == "travelport":
         return travelport.format_pnr_response(response)
+    if key == "verteil":
+        return verteil.format_pnr_response(response)
     return response
 
 
@@ -71,7 +79,7 @@ def format_cancel_response(supplier: str, response: Dict[str, Any]) -> Dict[str,
     key = _provider(supplier)
     if key == "sabre":
         return sabre.format_cancel_response(response)
-    if key == "travelport":
+    if key in ("travelport", "verteil"):
         return travelport.format_cancel_response(response)
     return response
 
@@ -83,7 +91,7 @@ def format_ticketing_response(supplier: str, response: Dict[str, Any]) -> Dict[s
     key = _provider(supplier)
     if key == "sabre":
         return sabre.format_ticketing_response(response)
-    if key == "travelport":
+    if key in ("travelport", "verteil"):
         return travelport.format_ticketing_response(response)
     return response
 
@@ -137,6 +145,8 @@ def format_baggage_response(supplier: str, response: Dict[str, Any]) -> Dict[str
         return {"status": "success", **baggage.from_sabre(response)}
     if key == "travelport":
         return {"status": "success", **baggage.from_travelport(response)}
+    if key == "verteil":
+        return {"status": "success", **verteil.format_baggage_response(response)}
     return response
 
 
@@ -144,10 +154,13 @@ def format_fare_rules_response(supplier: str, response: Dict[str, Any]) -> Dict[
     """
     Sabre: `response` is the getBooking body.
     Travelport: `response` is {"structured": FareRuleListResponse, "text": FareRuleListResponse | None}.
+    Verteil: `response` is the order.
     """
     key = _provider(supplier)
     if key == "sabre":
         return {"status": "success", **fare_rules.from_sabre_booking(response)}
     if key == "travelport":
         return {"status": "success", **fare_rules.from_travelport(response["structured"], response.get("text"))}
+    if key == "verteil":
+        return {"status": "success", **verteil.format_fare_rules_response(response)}
     return response

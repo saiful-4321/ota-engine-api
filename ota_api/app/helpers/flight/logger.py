@@ -32,6 +32,7 @@ from app.helpers.pricing.flight_fare import passenger_type
 from app.helpers.pricing.service import CHARGED_GROSS, booking_record, charged_net
 from app.utils.flight import departures, exchange_segments
 from app.utils.flight.deadlines import find_deadlines, in_local_time
+from app.utils.flight.verteil import order_pnr, order_reference
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -715,7 +716,7 @@ def log_booking(
             pnr               = pnr,       # Legacy field for backward compat
             pnr_code          = pnr,       # Main field read by Laravel Backoffice
             airline_pnr       = airline_pnr, # Airline locator (e.g. EK, AI, QR)
-            supplier_booking_id = pnr,
+            supplier_booking_id = order_reference(response) or pnr,     # Verteil: airline and order id
             contact_email     = request.passengers[0].email if request.passengers and request.passengers[0].email else "",
             contact_phone     = request.passengers[0].phone if request.passengers and request.passengers[0].phone else "",
             booking_date      = local_now(),
@@ -1314,7 +1315,11 @@ def _extract_pnrs(response: Any) -> Tuple[Optional[str], Optional[str]]:
             gds_pnr = str(itinerary_ref["ID"]).strip().upper()
             return gds_pnr, airline_pnr
 
-    # 3. Generic Fallback
+    # 3. Verteil: the airline's PNR, not its longer order id
+    if response.get("airOrders"):
+        return order_pnr(response), order_pnr(response)
+
+    # 4. Generic Fallback
     fallback_pnr = _find_pnr(response)
     return fallback_pnr, airline_pnr
 

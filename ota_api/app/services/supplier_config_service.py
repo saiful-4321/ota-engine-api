@@ -137,6 +137,8 @@ class SupplierConfig:
             missing += [k for k in ("client_id", "client_secret", "username", "password") if not getattr(self, k)]
             if not self.access_group and not self.pcc:
                 missing.append("access_group (or pcc)")
+        elif self.integration_provider == "verteil":
+            missing += [k for k in ("username", "password") if not getattr(self, k)]
         if not self.base_url:
             missing.append("base_url (no endpoint for this provider/environment)")
         return missing

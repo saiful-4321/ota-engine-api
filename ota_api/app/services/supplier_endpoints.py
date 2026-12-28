@@ -44,6 +44,12 @@ SUPPLIER_ENDPOINTS: Dict[str, Dict[str, Dict[str, str]]] = {
             "auth_url": "https://auth.travelport.net/oauth/token",
         },
     },
+    "verteil": {
+        # Verteil gives each customer its own address (by region): set VERTEIL_SANDBOX_BASE_URL and
+        # VERTEIL_PRODUCTION_BASE_URL in the engine's .env. Without it the supplier is never called.
+        SANDBOX:    {"base_url": ""},
+        PRODUCTION: {"base_url": ""},
+    },
 }
 
 _warned: set = set()

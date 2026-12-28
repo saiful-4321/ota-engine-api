@@ -23,12 +23,14 @@ from app.services.sabre_service import SabreFlightService
 from app.services.supplier_config_service import SupplierConfigService, SupplierConfig, SupplierUnavailableError
 # from app.services.amadeus_service import AmadeusFlightService    # ← future
 from app.services.travelport_service import TravelportFlightService
+from app.services.verteil_service import VerteilFlightService
 
 # Maps `integration_provider` value → service class
 INTEGRATION_REGISTRY: Dict[str, Any] = {
     "sabre":      SabreFlightService,
     # "amadeus":    AmadeusFlightService,
     "travelport": TravelportFlightService,
+    "verteil":    VerteilFlightService,
     # "flyhub":     FlyhubFlightService,
 }
 

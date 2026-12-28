@@ -63,7 +63,7 @@ _ACTION_BY_OPERATION = {
     "search":   "the search couldn't be completed",
 }
 
-_PREFIX = {"travelport": "TP", "sabre": "SB"}
+_PREFIX = {"travelport": "TP", "sabre": "SB", "verteil": "VT"}
 
 
 def operation_from_name(name: Optional[str]) -> Optional[str]:
@@ -85,6 +85,8 @@ def _supplier_of(text: str) -> Optional[str]:
         return "travelport"
     if "sabre" in t:
         return "sabre"
+    if "verteil" in t:
+        return "verteil"
     return None
 
 

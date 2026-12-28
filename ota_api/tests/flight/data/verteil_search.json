@@ -1,0 +1,883 @@
+{
+ "offers": {
+  "1H2QRZ_UPE44OHR29F7EU7SFAR8WX2Y5B9D": {
+   "ownerCode": "QR",
+   "offerItems": [
+    {
+     "offerItemId": "1H2QRZ_UPE44OHR29F7EU7SFAR8WX2Y5B9D-1-1",
+     "price": {
+      "totalAmount": {
+       "currencyCode": "INR",
+       "units": "3930",
+       "nanos": 200000000
+      },
+      "baseAmount": {
+       "currencyCode": "INR",
+       "units": "38768"
+      },
+      "taxSummaries": [
+       {
+        "totalTaxAmount": {
+         "currencyCode": "INR",
+         "units": "2137"
+        }
+       }
+      ],
+      "discounts": [
+       {
+        "owner": {
+         "carrierCode": "QR"
+        },
+        "code": "QRD26S209R600",
+        "name": "QRD26S209R600",
+        "amount": {
+         "currencyCode": "INR",
+         "units": "33098"
+        },
+        "preDiscountedAmount": {
+         "currencyCode": "INR",
+         "units": "40905"
+        }
+       },
+       {
+        "owner": {
+         "carrierCode": "Verteil Technologies"
+        },
+        "code": "DISCOUNT123",
+        "name": "DISC100",
+        "amount": {
+         "currencyCode": "INR",
+         "units": "3876",
+         "nanos": 800000000
+        },
+        "preDiscountedAmount": {
+         "currencyCode": "INR",
+         "units": "7807"
+        },
+        "percent": 10.0
+       }
+      ]
+     },
+     "fareDetails": [
+      {
+       "paxRefIds": [
+        "QR-PAX11"
+       ],
+       "price": {
+        "totalAmount": {
+         "currencyCode": "INR",
+         "units": "3930",
+         "nanos": 200000000
+        },
+        "baseAmount": {
+         "currencyCode": "INR",
+         "units": "38768"
+        },
+        "taxSummaries": [
+         {
+          "totalTaxAmount": {
+           "currencyCode": "INR",
+           "units": "2137"
+          }
+         }
+        ],
+        "discounts": [
+         {
+          "owner": {
+           "carrierCode": "QR"
+          },
+          "code": "QRD26S209R600",
+          "name": "QRD26S209R600",
+          "amount": {
+           "currencyCode": "INR",
+           "units": "33098"
+          },
+          "preDiscountedAmount": {
+           "currencyCode": "INR",
+           "units": "40905"
+          }
+         },
+         {
+          "owner": {
+           "carrierCode": "Verteil Technologies"
+          },
+          "code": "DISCOUNT123",
+          "name": "DISC100",
+          "amount": {
+           "currencyCode": "INR",
+           "units": "3876",
+           "nanos": 800000000
+          },
+          "preDiscountedAmount": {
+           "currencyCode": "INR",
+           "units": "7807"
+          },
+          "percent": 10.0
+         }
+        ]
+       },
+       "fareComponents": [
+        {
+         "priceClassRefId": "QR-CLASSIC",
+         "paxSegmentRefIds": [
+          "QR-SEG2"
+         ],
+         "fareBasisCode": "QJBDP0RI",
+         "fareType": "PUBL",
+         "cancelRestrictions": [
+          {
+           "allowedModificationInd": true,
+           "fee": {
+            "amount": {
+             "currencyCode": "INR",
+             "units": "21830"
+            }
+           },
+           "journeyStageCode": "PRIOR_TO_DEP"
+          }
+         ],
+         "changeRestrictions": [
+          {
+           "allowedModificationInd": true,
+           "fee": {
+            "amount": {
+             "currencyCode": "INR",
+             "units": "11615"
+            }
+           },
+           "journeyStageCode": "PRIOR_TO_DEP"
+          }
+         ],
+         "cabin": {
+          "cabinCode": "Y",
+          "cabinName": "ECONOMY"
+         },
+         "rbd": "Q"
+        },
+        {
+         "priceClassRefId": "QR-CLASSIC",
+         "paxSegmentRefIds": [
+          "QR-SEG3"
+         ],
+         "fareBasisCode": "QJBDP0RI",
+         "fareType": "PUBL",
+         "cancelRestrictions": [
+          {
+           "allowedModificationInd": true,
+           "fee": {
+            "amount": {
+             "currencyCode": "INR",
+             "units": "21830"
+            }
+           },
+           "journeyStageCode": "PRIOR_TO_DEP"
+          }
+         ],
+         "changeRestrictions": [
+          {
+           "allowedModificationInd": true,
+           "fee": {
+            "amount": {
+             "currencyCode": "INR",
+             "units": "11615"
+            }
+           },
+           "journeyStageCode": "PRIOR_TO_DEP"
+          }
+         ],
+         "cabin": {
+          "cabinCode": "Y",
+          "cabinName": "ECONOMY"
+         },
+         "rbd": "Q"
+        }
+       ]
+      }
+     ],
+     "services": [
+      {
+       "serviceId": "QR-SRV-1-1--PAX11",
+       "paxRefIds": [
+        "QR-PAX11"
+       ],
+       "serviceAssociation": {
+        "paxJourneyRefs": {
+         "paxJourneyRefIds": [
+          "QR-FLT1"
+         ]
+        }
+       }
+      }
+     ]
+    },
+    {
+     "offerItemId": "1H2QRZ_UPE44OHR29F7EU7SFAR8WX2Y5B9D-1-2",
+     "price": {
+      "totalAmount": {
+       "currencyCode": "INR",
+       "units": "39409",
+       "nanos": 200000000
+      },
+      "baseAmount": {
+       "currencyCode": "INR",
+       "units": "68398"
+      },
+      "taxSummaries": [
+       {
+        "totalTaxAmount": {
+         "currencyCode": "INR",
+         "units": "10949"
+        }
+       }
+      ],
+      "discounts": [
+       {
+        "owner": {
+         "carrierCode": "QR"
+        },
+        "code": "QRD26S209R600",
+        "name": "QRD26S209R600",
+        "amount": {
+         "currencyCode": "INR",
+         "units": "33098"
+        },
+        "preDiscountedAmount": {
+         "currencyCode": "INR",
+         "units": "79347"
+        }
+       },
+       {
+        "owner": {
+         "carrierCode": "Verteil Technologies"
+        },
+        "code": "DISCOUNT123",
+        "name": "DISC100",
+        "amount": {
+         "currencyCode": "INR",
+         "units": "6839",
+         "nanos": 800000000
+        },
+        "preDiscountedAmount": {
+         "currencyCode": "INR",
+         "units": "46249"
+        },
+        "percent": 10.0
+       }
+      ]
+     },
+     "fareDetails": [
+      {
+       "paxRefIds": [
+        "QR-PAX1"
+       ],
+       "price": {
+        "totalAmount": {
+         "currencyCode": "INR",
+         "units": "39409",
+         "nanos": 200000000
+        },
+        "baseAmount": {
+         "currencyCode": "INR",
+         "units": "68398"
+        },
+        "taxSummaries": [
+         {
+          "totalTaxAmount": {
+           "currencyCode": "INR",
+           "units": "10949"
+          }
+         }
+        ],
+        "discounts": [
+         {
+          "owner": {
+           "carrierCode": "QR"
+          },
+          "code": "QRD26S209R600",
+          "name": "QRD26S209R600",
+          "amount": {
+           "currencyCode": "INR",
+           "units": "33098"
+          },
+          "preDiscountedAmount": {
+           "currencyCode": "INR",
+           "units": "79347"
+          }
+         },
+         {
+          "owner": {
+           "carrierCode": "Verteil Technologies"
+          },
+          "code": "DISCOUNT123",
+          "name": "DISC100",
+          "amount": {
+           "currencyCode": "INR",
+           "units": "6839",
+           "nanos": 800000000
+          },
+          "preDiscountedAmount": {
+           "currencyCode": "INR",
+           "units": "46249"
+          },
+          "percent": 10.0
+         }
+        ]
+       },
+       "fareComponents": [
+        {
+         "priceClassRefId": "QR-CLASSIC",
+         "paxSegmentRefIds": [
+          "QR-SEG2"
+         ],
+         "fareBasisCode": "QJBDP0RI",
+         "fareType": "PUBL",
+         "cancelRestrictions": [
+          {
+           "allowedModificationInd": true,
+           "fee": {
+            "amount": {
+             "currencyCode": "INR",
+             "units": "21830"
+            }
+           },
+           "journeyStageCode": "PRIOR_TO_DEP"
+          }
+         ],
+         "changeRestrictions": [
+          {
+           "allowedModificationInd": true,
+           "fee": {
+            "amount": {
+             "currencyCode": "INR",
+             "units": "11615"
+            }
+           },
+           "journeyStageCode": "PRIOR_TO_DEP"
+          }
+         ],
+         "cabin": {
+          "cabinCode": "Y",
+          "cabinName": "ECONOMY"
+         },
+         "rbd": "Q"
+        },
+        {
+         "priceClassRefId": "QR-CLASSIC",
+         "paxSegmentRefIds": [
+          "QR-SEG3"
+         ],
+         "fareBasisCode": "QJBDP0RI",
+         "fareType": "PUBL",
+         "cancelRestrictions": [
+          {
+           "allowedModificationInd": true,
+           "fee": {
+            "amount": {
+             "currencyCode": "INR",
+             "units": "21830"
+            }
+           },
+           "journeyStageCode": "PRIOR_TO_DEP"
+          }
+         ],
+         "changeRestrictions": [
+          {
+           "allowedModificationInd": true,
+           "fee": {
+            "amount": {
+             "currencyCode": "INR",
+             "units": "11615"
+            }
+           },
+           "journeyStageCode": "PRIOR_TO_DEP"
+          }
+         ],
+         "cabin": {
+          "cabinCode": "Y",
+          "cabinName": "ECONOMY"
+         },
+         "rbd": "Q"
+        }
+       ]
+      }
+     ],
+     "services": [
+      {
+       "serviceId": "QR-SRV-1-2--PAX1",
+       "paxRefIds": [
+        "QR-PAX1"
+       ],
+       "serviceAssociation": {
+        "paxJourneyRefs": {
+         "paxJourneyRefIds": [
+          "QR-FLT1"
+         ]
+        }
+       }
+      }
+     ]
+    },
+    {
+     "offerItemId": "1H2QRZ_UPE44OHR29F7EU7SFAR8WX2Y5B9D-1-3",
+     "price": {
+      "totalAmount": {
+       "currencyCode": "INR",
+       "units": "30034",
+       "nanos": 700000000
+      },
+      "baseAmount": {
+       "currencyCode": "INR",
+       "units": "59663"
+      },
+      "taxSummaries": [
+       {
+        "totalTaxAmount": {
+         "currencyCode": "INR",
+         "units": "9436"
+        }
+       }
+      ],
+      "discounts": [
+       {
+        "owner": {
+         "carrierCode": "QR"
+        },
+        "code": "QRD26S209R600",
+        "name": "QRD26S209R600",
+        "amount": {
+         "currencyCode": "INR",
+         "units": "33098"
+        },
+        "preDiscountedAmount": {
+         "currencyCode": "INR",
+         "units": "69099"
+        }
+       },
+       {
+        "owner": {
+         "carrierCode": "Verteil Technologies"
+        },
+        "code": "DISCOUNT123",
+        "name": "DISC100",
+        "amount": {
+         "currencyCode": "INR",
+         "units": "5966",
+         "nanos": 300000000
+        },
+        "preDiscountedAmount": {
+         "currencyCode": "INR",
+         "units": "36001"
+        },
+        "percent": 10.0
+       }
+      ]
+     },
+     "fareDetails": [
+      {
+       "paxRefIds": [
+        "QR-PAX2"
+       ],
+       "price": {
+        "totalAmount": {
+         "currencyCode": "INR",
+         "units": "30034",
+         "nanos": 700000000
+        },
+        "baseAmount": {
+         "currencyCode": "INR",
+         "units": "59663"
+        },
+        "taxSummaries": [
+         {
+          "totalTaxAmount": {
+           "currencyCode": "INR",
+           "units": "9436"
+          }
+         }
+        ],
+        "discounts": [
+         {
+          "owner": {
+           "carrierCode": "QR"
+          },
+          "code": "QRD26S209R600",
+          "name": "QRD26S209R600",
+          "amount": {
+           "currencyCode": "INR",
+           "units": "33098"
+          },
+          "preDiscountedAmount": {
+           "currencyCode": "INR",
+           "units": "69099"
+          }
+         },
+         {
+          "owner": {
+           "carrierCode": "Verteil Technologies"
+          },
+          "code": "DISCOUNT123",
+          "name": "DISC100",
+          "amount": {
+           "currencyCode": "INR",
+           "units": "5966",
+           "nanos": 300000000
+          },
+          "preDiscountedAmount": {
+           "currencyCode": "INR",
+           "units": "36001"
+          },
+          "percent": 10.0
+         }
+        ]
+       },
+       "fareComponents": [
+        {
+         "priceClassRefId": "QR-CLASSIC",
+         "paxSegmentRefIds": [
+          "QR-SEG2"
+         ],
+         "fareBasisCode": "QJBDP0RI",
+         "fareType": "PUBL",
+         "cancelRestrictions": [
+          {
+           "allowedModificationInd": true,
+           "fee": {
+            "amount": {
+             "currencyCode": "INR",
+             "units": "21830"
+            }
+           },
+           "journeyStageCode": "PRIOR_TO_DEP"
+          }
+         ],
+         "changeRestrictions": [
+          {
+           "allowedModificationInd": true,
+           "fee": {
+            "amount": {
+             "currencyCode": "INR",
+             "units": "11615"
+            }
+           },
+           "journeyStageCode": "PRIOR_TO_DEP"
+          }
+         ],
+         "cabin": {
+          "cabinCode": "Y",
+          "cabinName": "ECONOMY"
+         },
+         "rbd": "Q"
+        },
+        {
+         "priceClassRefId": "QR-CLASSIC",
+         "paxSegmentRefIds": [
+          "QR-SEG3"
+         ],
+         "fareBasisCode": "QJBDP0RI",
+         "fareType": "PUBL",
+         "cancelRestrictions": [
+          {
+           "allowedModificationInd": true,
+           "fee": {
+            "amount": {
+             "currencyCode": "INR",
+             "units": "21830"
+            }
+           },
+           "journeyStageCode": "PRIOR_TO_DEP"
+          }
+         ],
+         "changeRestrictions": [
+          {
+           "allowedModificationInd": true,
+           "fee": {
+            "amount": {
+             "currencyCode": "INR",
+             "units": "11615"
+            }
+           },
+           "journeyStageCode": "PRIOR_TO_DEP"
+          }
+         ],
+         "cabin": {
+          "cabinCode": "Y",
+          "cabinName": "ECONOMY"
+         },
+         "rbd": "Q"
+        }
+       ]
+      }
+     ],
+     "services": [
+      {
+       "serviceId": "QR-SRV-1-3--PAX2",
+       "paxRefIds": [
+        "QR-PAX2"
+       ],
+       "serviceAssociation": {
+        "paxJourneyRefs": {
+         "paxJourneyRefIds": [
+          "QR-FLT1"
+         ]
+        }
+       }
+      }
+     ]
+    }
+   ],
+   "offerExpirationTimeLimit": "2026-12-28T19:04:46.647Z",
+   "totalPrice": {
+    "totalAmount": {
+     "currencyCode": "INR",
+     "units": "73374",
+     "nanos": 100000000
+    }
+   },
+   "journeyOverview": [
+    {
+     "paxJourneyRefId": "QR-FLT1",
+     "priceClassRefId": "QR-CLASSIC"
+    }
+   ],
+   "baggageAllowanceSpecs": [
+    {
+     "paxJourneyRefs": {
+      "paxJourneyRefIds": [
+       "QR-FLT1"
+      ]
+     },
+     "paxRefIds": [
+      "QR-PAX1"
+     ],
+     "baggageAllowanceRefId": "QR-CARRYON-E1A52486"
+    },
+    {
+     "paxJourneyRefs": {
+      "paxJourneyRefIds": [
+       "QR-FLT1"
+      ]
+     },
+     "paxRefIds": [
+      "QR-PAX1",
+      "QR-PAX2"
+     ],
+     "baggageAllowanceRefId": "QR-FBA1"
+    }
+   ],
+   "augRefIds": [
+    "SHOPPING_RESPONSE_IDS"
+   ]
+  }
+ },
+ "dataMap": {
+  "passengers": {
+   "QR-PAX11": {
+    "ptc": "INF"
+   },
+   "QR-PAX1": {
+    "ptc": "ADT"
+   },
+   "QR-PAX2": {
+    "ptc": "CHD"
+   }
+  },
+  "paxSegments": {
+   "QR-SEG2": {
+    "datedMarketingSegmentRefId": "MS-QR-SEG2"
+   },
+   "QR-SEG3": {
+    "datedMarketingSegmentRefId": "MS-QR-SEG3"
+   }
+  },
+  "paxJourneys": {
+   "QR-FLT1": {
+    "duration": "PT15H50M",
+    "paxSegmentRefIds": [
+     "QR-SEG2",
+     "QR-SEG3"
+    ]
+   }
+  },
+  "datedMarketingSegments": {
+   "MS-QR-SEG3": {
+    "carrierCode": "QR",
+    "flightNumber": "944",
+    "dep": {
+     "stationCode": "DOH",
+     "schedDateTime": "2027-03-10T08:40"
+    },
+    "arrival": {
+     "stationCode": "SIN",
+     "terminalName": "1",
+     "schedDateTime": "2027-03-10T21:15"
+    },
+    "datedOperatingSegmentRefId": "OS-QR-SEG3"
+   },
+   "MS-QR-SEG2": {
+    "carrierCode": "QR",
+    "flightNumber": "639",
+    "dep": {
+     "stationCode": "DAC",
+     "terminalName": "1",
+     "schedDateTime": "2027-03-10T03:25"
+    },
+    "arrival": {
+     "stationCode": "DOH",
+     "schedDateTime": "2027-03-10T06:05"
+    },
+    "datedOperatingSegmentRefId": "OS-QR-SEG2"
+   }
+  },
+  "datedOperatingSegments": {
+   "OS-QR-SEG2": {
+    "carrierCode": "QR",
+    "datedOperatingLegRefIds": [
+     "OL-QR-SEG2-1"
+    ],
+    "duration": "PT5H40M"
+   },
+   "OS-QR-SEG3": {
+    "carrierCode": "QR",
+    "datedOperatingLegRefIds": [
+     "OL-QR-SEG3-1"
+    ],
+    "duration": "PT7H35M"
+   }
+  },
+  "datedOperatingLegs": {
+   "OL-QR-SEG3-1": {
+    "dep": {
+     "stationCode": "DOH",
+     "schedDateTime": "2027-03-10T08:40"
+    },
+    "arrival": {
+     "stationCode": "SIN",
+     "schedDateTime": "2027-03-10T21:15"
+    },
+    "aircraftType": "351"
+   },
+   "OL-QR-SEG2-1": {
+    "dep": {
+     "stationCode": "DAC",
+     "terminalName": "1",
+     "schedDateTime": "2027-03-10T03:25"
+    },
+    "arrival": {
+     "stationCode": "DOH",
+     "schedDateTime": "2027-03-10T06:05"
+    },
+    "aircraftType": "77W"
+   }
+  },
+  "priceClasses": {
+   "QR-CLASSIC": {
+    "name": "ECONOMY CLASSIC",
+    "code": "CLASSIC",
+    "featuresDescs": [
+     {
+      "descTexts": [
+       "Refund Fees - Charges will apply"
+      ]
+     },
+     {
+      "descTexts": [
+       "Change Fees - Charges will apply"
+      ]
+     },
+     {
+      "features": [
+       {
+        "category": "PROMOTION"
+       }
+      ],
+      "descTexts": [
+       "Award and upgrade - Upgrade with Avios"
+      ]
+     },
+     {
+      "descTexts": [
+       "Earn Avios - 50% Avios accumulation"
+      ]
+     },
+     {
+      "features": [
+       {
+        "location": "FLIGHT",
+        "category": "CABIN_BAGGAGE",
+        "subCategory": "BAG"
+       }
+      ],
+      "descTexts": [
+       "Hand baggage - 1 piece, 7kg total"
+      ]
+     },
+     {
+      "features": [
+       {
+        "location": "FLIGHT",
+        "category": "CHECKED_BAGGAGE"
+       }
+      ],
+      "descTexts": [
+       "Checked Baggage - Weight concept routes: 25kg\nPiece concept routes: 2 pieces, 23kg each"
+      ]
+     },
+     {
+      "features": [
+       {
+        "location": "FLIGHT",
+        "category": "SEAT"
+       }
+      ],
+      "descTexts": [
+       "Seat selection - Standard Seat :Charges will apply\nPreferred Seat :Charges will apply"
+      ]
+     },
+     {
+      "features": [
+       {
+        "location": "AIRPORT",
+        "category": "PREMIUM"
+       },
+       {
+        "location": "AIRPORT",
+        "category": "LOUNGE"
+       }
+      ],
+      "descTexts": [
+       "Lounge Access - Charges will apply"
+      ]
+     }
+    ],
+    "displayOrder": 1
+   }
+  },
+  "baggageAllowances": {
+   "QR-FBA1": {
+    "type": "CHECKED",
+    "descText": "Checked.",
+    "weightAllowances": [
+     {
+      "unit": "KG",
+      "maxWeight": 25.0,
+      "totalMaxWeight": 25.0
+     }
+    ]
+   },
+   "QR-CARRYON-E1A52486": {
+    "type": "CARRY_ON",
+    "descText": "Hand baggage.",
+    "pieceAllowance": {
+     "totalQty": 1
+    },
+    "weightAllowances": [
+     {
+      "unit": "KG",
+      "maxWeight": 7.0,
+      "totalMaxWeight": 7.0
+     }
+    ]
+   }
+  }
+ }
+}
