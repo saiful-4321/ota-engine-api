@@ -249,8 +249,10 @@ class BookingTest(VerteilCase):
                          (["Jean Luc"], "Mr", "CT1"))
         self.assertEqual((person["identityDocs"][0]["identityDocId"], person["citizenshipCountryCode"]), ("A1", "BD"))
         self.assertEqual(sent["json"]["dataMap"]["contactInfos"]["CT1"]["phone"], [{"countryDialingCode": "880", "phoneNumber": "1700000000"}])
-        self.assertEqual(self.service.extract_booked_price(response),
-                         {"total_fare": 102423, "base_fare": 60710, "tax_amount": 41713, "currency": "INR"})
+        price = self.service.extract_booked_price(response)
+        (adult,) = price.pop("fareBreakdown")
+        self.assertEqual(price, {"total_fare": 102423, "base_fare": 60710, "tax_amount": 41713, "currency": "INR"})
+        self.assertEqual((adult["type"], adult["count"], sum(adult["taxes"].values())), ("ADT", 1, 41713), "AIT needs the tax codes")
 
     def test_our_records_keep_the_pnr_and_the_order_number(self):
         self.assertEqual(_extract_pnrs(ORDER), (PNR, PNR))

@@ -162,8 +162,11 @@ class VerteilFlightService(VerteilBaseService):
         return contact
 
     def extract_booked_price(self, response: dict) -> dict:
-        fare = verteil.fare_totals(verteil.order_of(response))
-        return {"total_fare": fare["total"], "base_fare": fare["base"], "tax_amount": fare["tax"], "currency": fare["currency"]}
+        order = verteil.order_of(response)
+        fare = verteil.fare_totals(order)
+        people = (response.get("dataMap") or {}).get("passengers") or {}
+        return {"total_fare": fare["total"], "base_fare": fare["base"], "tax_amount": fare["tax"], "currency": fare["currency"],
+                "fareBreakdown": verteil.passenger_rows(order, people)}     # the search has no tax codes, the order does
 
     # ── Reading an order ─────────────────────────────────────────────────────
 

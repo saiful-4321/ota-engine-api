@@ -191,6 +191,7 @@ def _verified_booking_price(svc: Any, request: FlightBookingRequest, response: D
         "trip_type":  request.price_info.get("trip_type") or request.price_info.get("tripType"),
         # Descriptive only: the breakdown is used only if it adds up to the supplier's total
         **{k: request.price_info[k] for k in _PRICING_HINTS if request.price_info.get(k) is not None},
+        **({"fareBreakdown": booked["fareBreakdown"]} if booked.get("fareBreakdown") else {}),      # the supplier's own comes first
     }})
     return price_check, log_request
 
