@@ -725,6 +725,7 @@ class SegmentCancelRequest(BaseModel):
 class SplitPNRRequest(BaseModel):
     pnr: str = Field(..., description="PNR locator")
     passengers: List[int] = Field(..., min_items=1, max_items=8, description="Passenger positions to move to the new PNR")
+    new_pnr: Optional[str] = Field(None, description="Only when the airline has already split it: the new PNR. Our records are divided and the airline is not called")
     supplier: Optional[str] = Field(None, description=_SUPPLIER_DESC)
 
     @validator("pnr")
@@ -736,6 +737,14 @@ class SplitPNRRequest(BaseModel):
         if any(p < 1 for p in v):
             raise ValueError("'passengers' must be positive passenger positions")
         return sorted(_unique_positions(v, "passengers"))
+
+    @validator("new_pnr")
+    def _check_new_pnr(cls, v, values):
+        if v is None:
+            return None
+        if _pnr(v) == values.get("pnr"):
+            raise ValueError("'new_pnr' must be another PNR than the one being split")
+        return _pnr(v)
 
 
 class TicketingDeadlineRequest(BaseModel):

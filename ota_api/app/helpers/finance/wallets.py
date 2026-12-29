@@ -149,6 +149,23 @@ def release_hold(store: Store, hold_id: int) -> Optional[Decimal]:
     return amount
 
 
+def divide_hold(store: Store, hold_id: int, amount: Decimal, booking_id: int, reason: str) -> Optional[int]:
+    """
+    Moves part of an open hold to another booking: the same wallet, end time and total held. Returns the new
+    hold, or None if this one is already cleared. Works on a frozen wallet too, as nothing new is held.
+    """
+    hold = store.row("SELECT id, wallet_id, amount, reference_type, expires_at, cleared_at FROM fin_wallet_holds "
+                     "WHERE id = :id" + store.lock(), id=hold_id)
+    if not hold or hold["cleared_at"] is not None:
+        return None
+    now = store.now()
+    store.update("fin_wallet_holds", hold["id"], {"amount": s4(D(hold["amount"]) - amount), "updated_at": now})
+    return store.insert("fin_wallet_holds", {
+        "wallet_id": hold["wallet_id"], "amount": s4(amount), "reference_type": hold["reference_type"],
+        "reference_id": str(booking_id), "reason": reason, "expires_at": hold["expires_at"], "cleared_at": None,
+        "created_at": now, "updated_at": now})
+
+
 def extend_hold(store: Store, hold_id: int, expires_at) -> None:
     store.update("fin_wallet_holds", hold_id, {"expires_at": expires_at, "updated_at": store.now()})
 

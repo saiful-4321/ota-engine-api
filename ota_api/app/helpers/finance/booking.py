@@ -258,8 +258,11 @@ def _ids_clause(name: str, ids: Sequence[int]) -> Tuple[str, Dict[str, Any]]:
     return ", ".join(f":{name}{i}" for i in range(len(ids))), params
 
 
-def _ticket_nets(store: Store, booking_id: int, ticket_ids: Sequence[int]) -> List[Dict[str, Any]]:
-    """Net of every journal line attributed to these tickets, per ledger/account/party/ticket/component."""
+def _ticket_nets(store: Store, ticket_ids: Sequence[int]) -> List[Dict[str, Any]]:
+    """
+    Net of every journal line attributed to these tickets, per ledger/account/party/ticket/component. Found by
+    ticket and not by booking: a split PNR moves the ticket to a new booking, its older lines keep the first one.
+    """
     if not ticket_ids:
         return []
     clause, params = _ids_clause("t", ticket_ids)
@@ -269,9 +272,9 @@ def _ticket_nets(store: Store, booking_id: int, ticket_ids: Sequence[int]) -> Li
         "       l.ticket_id, l.passenger_id, l.component, SUM(l.debit) AS dr, SUM(l.credit) AS cr "
         "  FROM fin_journal_lines l JOIN fin_journal_entries e ON e.id = l.entry_id "
         "  JOIN fin_accounts a ON a.id = l.account_id "
-        f" WHERE l.booking_id = :b AND l.ticket_id IN ({clause}) "
+        f" WHERE l.ticket_id IN ({clause}) "
         " GROUP BY e.ledger, e.ledger_agency_id, a.code, l.agency_id, l.wallet_id, l.supplier_id, l.supplier_account_id, "
-        "          l.ticket_id, l.passenger_id, l.component", b=booking_id, **params)
+        "          l.ticket_id, l.passenger_id, l.component", **params)
     out = []
     for r in rows:
         net = q4(D(r["dr"]) - D(r["cr"]))
@@ -280,14 +283,14 @@ def _ticket_nets(store: Store, booking_id: int, ticket_ids: Sequence[int]) -> Li
     return out
 
 
-def _refunded_ticket_ids(store: Store, booking_id: int, ticket_ids: Sequence[int]) -> set:
+def _refunded_ticket_ids(store: Store, ticket_ids: Sequence[int]) -> set:
     """Tickets that already have a refund posted: voiding them as well would pay the agency twice."""
     if not ticket_ids:
         return set()
     clause, params = _ids_clause("t", ticket_ids)
     rows = store.rows(
         "SELECT DISTINCT l.ticket_id FROM fin_journal_lines l JOIN fin_journal_entries e ON e.id = l.entry_id "
-        f"WHERE l.booking_id = :b AND e.event_type = 'refund' AND l.ticket_id IN ({clause})", b=booking_id, **params)
+        f"WHERE e.event_type = 'refund' AND l.ticket_id IN ({clause})", **params)
     return {int(r["ticket_id"]) for r in rows}
 
 
@@ -565,7 +568,7 @@ def mark_issue_unknown(booking_id: int, store: Optional[Store] = None) -> None:
 def _charged_ticket_ids(store: Store, booking_id: int) -> set:
     return {int(r["ticket_id"]) for r in store.rows(
         "SELECT DISTINCT l.ticket_id FROM fin_journal_lines l JOIN fin_accounts a ON a.id = l.account_id "
-        " WHERE l.booking_id = :b AND a.code IN (:w, :r) AND l.ticket_id IS NOT NULL AND l.debit > 0 "
+        " WHERE l.ticket_id IN (SELECT id FROM at_flight_tickets WHERE booking_id = :b) AND a.code IN (:w, :r) AND l.debit > 0 "
         "   AND (l.component IS NULL OR l.component NOT LIKE '%_fee')",
         b=booking_id, w=AGENCY_WALLETS, r=PAY_LATER_RECEIVABLE)}
 
@@ -743,12 +746,12 @@ def reverse_tickets(booking_id: int, ticket_numbers: Sequence[str], release_book
         if existing:
             return {"status": "already_posted", "entry_no": existing.entry_no, "credit_note": existing.doc_no}
 
-        refunded = _refunded_ticket_ids(s, booking_id, [int(t["id"]) for t in tickets])
+        refunded = _refunded_ticket_ids(s, [int(t["id"]) for t in tickets])
         tickets = [t for t in tickets if int(t["id"]) not in refunded]
         if not tickets:
             return {"status": "already_refunded", "tiers": []}
 
-        nets = _ticket_nets(s, booking_id, [int(t["id"]) for t in tickets])
+        nets = _ticket_nets(s, [int(t["id"]) for t in tickets])
         charged = _wallet_charged(nets)
         result: Dict[str, Any] = {"status": "credited" if nets else "nothing_charged", "tiers": []}
         for ledger in (LEDGER_PLATFORM, LEDGER_SUB):
@@ -811,7 +814,7 @@ def refund_tickets(booking_id: int, ticket_numbers: Sequence[str], net_refund: A
             return {"status": "already_posted", "entry_no": existing.entry_no, "credit_note": existing.doc_no}
 
         refund_bdt = q4(D(net_refund) * rate(s, refund_currency, BASE_CURRENCY))
-        nets = _ticket_nets(s, booking_id, [int(t["id"]) for t in tickets])
+        nets = _ticket_nets(s, [int(t["id"]) for t in tickets])
         charged = _wallet_charged(nets)
         supplier_id = _supplier_id(s, b)
         charged_to = next((r["supplier_account_id"] for r in nets
@@ -1003,7 +1006,7 @@ def charge_extra(booking_id: int, amount: Any, currency: str, old_ticket_numbers
 
         # 1. Transfer: the old tickets' lines now belong to their replacement tickets
         transfer = []
-        for r in _ticket_nets(s, booking_id, list(replaced_by)):
+        for r in _ticket_nets(s, list(replaced_by)):
             new = replaced_by[int(r["ticket_id"])]
             amt = abs(r["net"])
             common = dict(agency_id=r["agency_id"], wallet_id=r["wallet_id"], supplier_id=r["supplier_id"],

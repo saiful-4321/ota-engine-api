@@ -60,17 +60,17 @@ def load(store: Store, booking_id: int, tickets: Sequence[Dict[str, Any]]) -> Pa
 
     types = [passenger_type(p["passenger_type"]) for p in passengers]
     mine = [ids.index(holder) for holder in holders]
-    pricing = _metadata(store, booking_id, "booking").get("pricing") or {}
-    fares = _type_fares(_metadata(store, booking_id, "ticketing").get("passenger_fares") or {}, types)
-    fares = fares or _ticket_totals(store, booking_id, ids, types)
-    return PassengerShares(fares or [None] * len(ids), mine, _type_earnings(pricing, types))
+    pricing = metadata(store, booking_id, "booking").get("pricing") or {}
+    fares = _type_fares(metadata(store, booking_id, "ticketing").get("passenger_fares") or {}, types)
+    fares = fares or ticket_totals(store, booking_id, ids, types)
+    return PassengerShares(fares or [None] * len(ids), mine, type_earnings(pricing, types))
 
 
-def _metadata(store: Store, booking_id: int, snapshot_type: str) -> Dict[str, Any]:
+def metadata(store: Store, booking_id: int, snapshot_type: str) -> Dict[str, Any]:
     row = store.row("SELECT metadata FROM at_pricing_snapshots WHERE booking_id = :b AND snapshot_type = :t "
                     "ORDER BY id DESC LIMIT 1", b=booking_id, t=snapshot_type)
-    metadata = row["metadata"] if row else None
-    return (json.loads(metadata) if isinstance(metadata, (str, bytes)) else metadata) or {}
+    found = row["metadata"] if row else None
+    return (json.loads(found) if isinstance(found, (str, bytes)) else found) or {}
 
 
 def _type_fares(fares: Dict[str, Dict[str, Any]], types: List[str]) -> List[Decimal]:
@@ -79,7 +79,7 @@ def _type_fares(fares: Dict[str, Dict[str, Any]], types: List[str]) -> List[Deci
     return [D(fares[t]["base"]) + D(fares[t]["tax"]) for t in types]
 
 
-def _ticket_totals(store: Store, booking_id: int, passenger_ids: List[int], types: List[str]) -> List[Any]:
+def ticket_totals(store: Store, booking_id: int, passenger_ids: List[int], types: List[str]) -> List[Any]:
     """The totals staff entered on offline tickets; [] unless every passenger has one. An infant without one is free."""
     totals = {int(t["passenger_id"]): t["total_amount"] for t in store.rows(
         "SELECT passenger_id, total_amount FROM at_flight_tickets WHERE booking_id = :b AND total_amount > 0 "
@@ -88,7 +88,7 @@ def _ticket_totals(store: Store, booking_id: int, passenger_ids: List[int], type
     return [] if unknown or not totals else [totals.get(i, ZERO) for i in passenger_ids]
 
 
-def _type_earnings(pricing: Dict[str, Any], types: List[str]) -> Dict[str, List[Decimal]]:
+def type_earnings(pricing: Dict[str, Any], types: List[str]) -> Dict[str, List[Decimal]]:
     """Commission and markup of one passenger of each type, as priced at booking. AIT follows the fare."""
     breakdown = pricing.get("breakdown") or {}
     lines = {line["type"]: line for line in breakdown.get("passengers") or []}
