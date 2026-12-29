@@ -92,10 +92,10 @@ def tag_flight_with_supplier(flight: Dict[str, Any], sup_cfg: Any) -> None:
 
 # ── Fan-out ──────────────────────────────────────────────────────────────────
 
-def _rates_to_bdt(flights: List[Dict[str, Any]]) -> Dict[str, float]:
+def bdt_rates(prices: List[Dict[str, Any]]) -> Dict[str, float]:
     """One BDT rate per currency: suppliers do not all price in the same one."""
     rates: Dict[str, float] = {}
-    for currency in {flight.get("currency") for flight in flights}:
+    for currency in {price.get("currency") for price in prices}:
         try:
             rates[currency] = float(to_bdt(1, currency))
         except Exception as exc:
@@ -210,7 +210,7 @@ def _fan_out(request: FlightSearchRequest, supplier: str) -> Dict[str, Any]:
             raise first_error
         raise SupplierError(f"All suppliers failed: {errors_by_supplier}")
 
-    rates = _rates_to_bdt(merged_flights)
+    rates = bdt_rates(merged_flights)
     merged_flights.sort(key=lambda flight: _price_key(flight) * rates.get(flight.get("currency"), 1))
 
     return {

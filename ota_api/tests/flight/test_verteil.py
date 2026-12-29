@@ -380,7 +380,7 @@ class TicketTest(VerteilCase):
 
     def test_what_is_not_possible_is_refused_before_verteil_is_called(self):
         self.answers()
-        for action in ("quote_exchange", "exchange_ticket", "get_seat_maps", "split_pnr"):
+        for action in ("get_seat_maps", "split_pnr"):
             with self.subTest(action), self.assertRaises(OperationNotSupportedError):
                 getattr(self.service, action)()
         self.http.assert_not_called()
@@ -422,7 +422,7 @@ class GivingBackTest(VerteilCase):
         offer["deleteOrderItems"] = [p for p in offer["deleteOrderItems"] if "PAX4" in p["existingOrderItems"][0]["orderItemRefId"]]
         self.answers(http(FAMILY["order"]), http(quote), http({"ok": 1}))
         result = self.service.void_ticket(VoidTicketRequest(pnr="DRAY7W", ticket_number=FAMILY_TICKETS[2]))
-        self.assertEqual((result["voided_tickets"], self.sent()[1]), ([FAMILY_TICKETS[2]], "orders:changeOrder"))
+        self.assertEqual((result["voided_tickets"], self.sent()[1]), ([FAMILY_TICKETS[2]], "orders:updateOrderItems"))
         self.assertEqual(self.sent(1)[2]["json"], {"orderItemRefIds": ["SQ618DRAY7W00_AIR-1-2-PAX4--PAX4"]})
 
     def test_adults_who_share_one_fare_item_are_given_back_together(self):

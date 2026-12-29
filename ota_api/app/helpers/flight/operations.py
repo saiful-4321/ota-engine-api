@@ -51,6 +51,7 @@ except ImportError:          # pragma: no cover - depends on deployment order
 from app.helpers.flight.passenger_fares import passenger_fares
 from app.helpers.flight.passenger_rules import check_passengers
 from app.helpers.flight.registry import resolve_request_service, resolve_supplier, resolve_booking_supplier
+from app.helpers.flight.search import bdt_rates
 from app.helpers.flight.ticket_rules import assert_live_ticket, assert_voidable, recorded_number, ticket_digits
 from app.helpers.flight_policy.service import refuse_closed_exchange, refuse_closed_issue, refuse_closed_trip
 from app.helpers.pricing.service import (
@@ -916,6 +917,7 @@ def quote_exchange(request: ExchangeQuoteRequest, query_supplier: Optional[str],
     tickets = _quoted_tickets(svc, snapshot)
     if isinstance(body, dict):
         body["exchange"]["exchanges_all_travellers"] = all_travellers
+        body["exchange"]["bdt_rate"] = bdt_rates([quote]).get(quote["currency"])      # 1 unit = X BDT, to show the price in BDT
         if snapshot:
             body["our_fee"] = money_hooks.fee_preview("reissue", snapshot.get("booking_id"), snapshot.get("agency_id"),
                                                       quote.get("amount"), quote.get("currency") or "BDT",

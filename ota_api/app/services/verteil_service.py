@@ -6,15 +6,17 @@ from typing import Any, Dict, List, Optional, Tuple
 from app.helpers.common import get_ota_db_session, write_log
 from app.helpers.pricing.flight_fare import passenger_type
 from app.models.flight_schemas import (
-    AtBookingPassenger, BaggageAllowanceRequest, CancelItineraryRequest, FareRulesRequest, FlightBookingRequest,
+    AtBookingPassenger, BaggageAllowanceRequest, CancelItineraryRequest, ExchangeQuoteRequest, ExchangeTicketRequest,
+    FareRulesRequest, FlightBookingRequest,
     FlightPricingRequest, FlightSearchRequest, PNRDetailsRequest, RefundQuoteRequest, RefundTicketRequest, TicketingRequest,
     VoidTicketRequest,
 )
 from app.models.otadb.AtBooking import AtBooking
+from app.services.sabre_service import _parse_sabre_segment as parse_any_segment
 from app.services.travelport_service import _telephone
 from app.services.verteil_auth_service import VerteilBaseService
 from app.services.verteil_endpoints import VerteilEndpoints
-from app.utils.flight import verteil
+from app.utils.flight import exchange_segments, verteil, verteil_reissue
 from app.utils.flight.errors import OperationNotSupportedError, SupplierError, no_ticket_yet
 from app.utils.redis_utils import redis_helper
 
@@ -24,6 +26,8 @@ SEARCH_TIMEOUT_SECONDS = 30         # twice (see _shop) still fits in the search
 MOST_OFFERS = 200                   # without a limit one search brought 1,500 offers (26 MB)
 OFFER_GONE = "This fare is no longer available. Search again and choose the flight once more."
 ORDER_CLOSED = "cancelled order cannot be retrieved"        # Verteil's words once every ticket was given back
+CHANGES_ARE_OFF = ("Verteil has not switched on changes for this account yet (orders:updateOrderItems), so nothing was changed. "
+                   "Ask Verteil to switch it on.")
 CABINS = {"Y": "Y", "S": "W", "W": "W", "C": "C", "J": "C", "F": "F", "P": "F"}
 
 
@@ -31,8 +35,9 @@ class VerteilFlightService(VerteilBaseService):
     """
     Airlines' own (NDC) fares through Verteil: search, price, hold, read, cancel an unpaid order, and issue.
     One call quotes both a void and a refund: on the day of issue the airline answers "VOID" with the full price.
-    Reissue, paid bags and seats are refused for now: staff do a reissue with Verteil and enter it as an offline ticket.
+    A reissue is priced and confirmed for every passenger of the order together. Paid bags, seats and a split are refused for now.
     """
+    EXCHANGES_ALL_TRAVELLERS = True
     TICKET_LIST_LAGS = True             # "no ticket yet" right after paying is not proof that none was issued
 
     def __init__(self, config=None):
@@ -347,9 +352,12 @@ class VerteilFlightService(VerteilBaseService):
     def _give_back(self, pnr: str, quote: Dict[str, Any]) -> None:
         params = self._params(pnr)
         try:
-            self.request("PUT", VerteilEndpoints.ORDER_CANCEL if quote["everyone"] else VerteilEndpoints.ORDER_CHANGE,
-                         params=params, flow_id=quote["flow_id"], unknown_unless_clear=True,
-                         json={"acceptCancelledOffer": {"offerId": quote["offer_id"], "ownerCode": params["ownerCode"]}})
+            body = {"acceptCancelledOffer": {"offerId": quote["offer_id"], "ownerCode": params["ownerCode"]}}
+            if quote["everyone"]:
+                self.request("PUT", VerteilEndpoints.ORDER_CANCEL, params=params, flow_id=quote["flow_id"],
+                             unknown_unless_clear=True, json=body)
+            else:
+                self._change_order(params, quote["flow_id"], body)
         except SupplierError as exc:
             exc.tickets = quote["tickets"]
             raise
@@ -376,17 +384,70 @@ class VerteilFlightService(VerteilBaseService):
         self._give_back(refund.pnr, quote["context"]["quote"])
         return {"status": "Success", "pnr": refund.pnr, "refund_status": "success"}
 
+    def _change_order(self, params: Dict[str, str], flow_id: Optional[str], body: Dict[str, Any]) -> None:
+        try:
+            self.request("PUT", VerteilEndpoints.ORDER_CHANGE, params=params, flow_id=flow_id, unknown_unless_clear=True, json=body)
+        except SupplierError as exc:
+            if "HTTP 404" in str(exc):
+                raise OperationNotSupportedError(CHANGES_ARE_OFF) from exc
+            raise
+
+    # ── Reissue ──────────────────────────────────────────────────────────────
+
+    def quote_exchange(self, params: ExchangeQuoteRequest, passenger_types: Optional[list] = None, keep_open: bool = False) -> dict:
+        """The airline's price for the new flights, for every passenger of the order. It changes nothing."""
+        order = self._order(params.pnr)
+        reference, people = self._params(params.pnr), (order.get("dataMap") or {}).get("passengers") or {}
+        flights = [verteil_reissue.wanted_flight(s, parse_any_segment(s)) for s in params.new_flight_segments]
+        flights += verteil_reissue.kept_flights(verteil.order_flights(order), params.replaced_segments)
+        found = self.request("POST", VerteilEndpoints.RESHOP_ORDER, params=reference,
+                             json=verteil_reissue.reshop_request(flights, MOST_OFFERS))
+        offer = verteil_reissue.matching_offer(found, flights)
+        if not offer:
+            raise ValueError("The airline does not offer these flights in this booking class for a reissue. Choose another flight.")
+        answer = self.request("POST", VerteilEndpoints.REQUOTE_ORDER, params=reference, flow_id=found["_flow_id"],
+                              json=verteil_reissue.requote_request(offer, found, people))
+        price = verteil_reissue.reissue_price(answer)
+        if not price:
+            raise ValueError("The airline gave no clear price for this reissue. Choose another flight, or ask the airline.")
+        return {**{key: price[key] for key in ("amount", "currency", "residual", "breakdown")},
+                "context": {"flow_id": answer["_flow_id"], "due": price["due"], "people": people,
+                            "offer_id": price["offer"]["offerId"], "items": verteil_reissue.chosen_items(price["offer"]),
+                            "tickets": [t["ticket_number"] for t in verteil.order_tickets(order) if t["live"]]}}
+
+    def exchange_ticket(self, params: ExchangeTicketRequest, quote: dict) -> dict:
+        """Accepts the price just quoted and pays it: the airline changes the flights and issues the new tickets."""
+        context, reference = quote["context"], self._params(params.pnr)
+        body = {"acceptOffer": {"selectedPricedOffers": [{"offerRefId": context["offer_id"], "ownerCode": reference["ownerCode"],
+                                                          "selectedOfferItems": context["items"]}]},
+                "dataMap": {"passengers": context["people"]}}
+        if quote["amount"]:
+            body["paymentFunctions"] = [{"paymentProcessingDetails": {"typeCode": "CA", "amount": context["due"]}}]
+        self._change_order(reference, context["flow_id"], body)
+        new = [t for t in self._tickets_after_paying(params.pnr, None) if t["ticket_number"] not in context["tickets"]]
+        if not new:
+            raise SupplierError(f"Verteil accepted the reissue of PNR {params.pnr} but lists no new ticket yet, so the outcome is "
+                                f"UNKNOWN. Check the order before trying again.", outcome_unknown=True)
+        return {"status": "Success", "pnr": params.pnr, "exchanged_tickets": context["tickets"],
+                "TicketDetails": [{"TicketNumber": t["ticket_number"], "PassengerName": t["holder"]} for t in new]}
+
+    def flights_on_pnr(self, pnr: str, segments: list) -> Optional[bool]:
+        """Whether these flights are on the order now. None when it can't be read. Used to settle a reissue without an answer."""
+        try:
+            booked = [{"origin": f["origin"], "destination": f["destination"], "departure_date": f["departure_date"],
+                       "carrier": f["carrier"], "flight_number": f["number"]} for f in verteil.order_flights(self._order(pnr))]
+        except Exception:
+            return None
+        if not booked or not segments:
+            return None
+        wanted = [verteil_reissue.wanted_flight(s, parse_any_segment(s)) for s in segments]
+        return not exchange_segments.unmatched([{**f, "flight_number": f["number"]} for f in wanted], booked)
+
     # ── Not available ────────────────────────────────────────────────────────
 
     def _refuse(self, what: str) -> None:
         raise OperationNotSupportedError(f"{what} is not available here for a Verteil (NDC) booking yet. "
                                          f"Our staff can do it with Verteil and enter it under Offline Tickets.")
-
-    def quote_exchange(self, *_: Any, **__: Any) -> dict:
-        self._refuse("Reissue")
-
-    def exchange_ticket(self, *_: Any, **__: Any) -> dict:
-        self._refuse("Reissue")
 
     def get_seat_maps(self, *_: Any, **__: Any) -> dict:
         self._refuse("The seat map")
