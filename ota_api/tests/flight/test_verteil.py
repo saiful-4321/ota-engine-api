@@ -425,6 +425,22 @@ class GivingBackTest(VerteilCase):
         self.assertEqual((result["voided_tickets"], self.sent()[1]), ([FAMILY_TICKETS[2]], "orders:changeOrder"))
         self.assertEqual(self.sent(1)[2]["json"], {"orderItemRefIds": ["SQ618DRAY7W00_AIR-1-2-PAX4--PAX4"]})
 
+    def test_adults_who_share_one_fare_item_are_given_back_together(self):
+        order, quote = copy.deepcopy(FAMILY["order"]), copy.deepcopy(FAMILY["void_quote"])
+        items = order["airOrders"][0]["orderItems"]
+        for item in items[1:]:
+            items[0]["fareDetails"] += item["fareDetails"]
+        del items[1:]
+        for part in next(iter(quote["reshopOffers"].values()))["deleteOrderItems"]:
+            part["existingOrderItems"][0]["orderItemRefId"] = items[0]["orderItemId"]
+
+        self.answers(http(order), http(quote))
+        with self.assertRaisesRegex(ValueError, FAMILY_TICKETS[1]):
+            self.service.void_ticket(VoidTicketRequest(pnr="DRAY7W", ticket_number=FAMILY_TICKETS[0]))
+        self.answers(http(order), http(quote), http({"ok": 1}))
+        result = self.service.void_ticket(VoidTicketRequest(pnr="DRAY7W", ticket_number=FAMILY_TICKETS[0], also_voiding=FAMILY_TICKETS[1:]))
+        self.assertEqual((sorted(result["voided_tickets"]), self.sent()[1]), (sorted(FAMILY_TICKETS), "orders:cancelOrder"))
+
     def test_a_void_without_an_answer_names_every_ticket(self):
         with self.assertRaises(SupplierError) as raised:
             self.void(*FAMILY_TICKETS, end=requests.exceptions.ReadTimeout("x"))

@@ -331,7 +331,7 @@ class VerteilFlightService(VerteilBaseService):
             raise ValueError(f"The airline does not show ticket {', '.join(missing)} as a live ticket of PNR {pnr}.")
         items = verteil.items_of(order, {live[n] for n in numbers})
         answer = self.request("POST", VerteilEndpoints.REFUND_QUOTE, params=self._params(pnr),
-                              json=None if set(numbers) == set(live) else {"orderItemRefIds": items})
+                              json=None if items == verteil.items_of(order, set(live.values())) else {"orderItemRefIds": items})
         quote = verteil.return_offer(answer)
         if not quote or not set(items) <= set(quote["items"]):
             return None

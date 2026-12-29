@@ -459,13 +459,11 @@ def _coupon(coupon: Dict[str, Any], data: Dict[str, Any]) -> Dict[str, Any]:
 # ── Giving tickets back ──────────────────────────────────────────────────────
 
 def items_of(response: Dict[str, Any], passengers: Set[str]) -> List[str]:
-    """The order items of these passengers only. An item shared with someone else can't be given back for them alone."""
+    """The order items these passengers are in. Passengers of one type often share an item: it is given back for all of them."""
     found = []
     for item in order_of(response).get("orderItems") or []:
         owners = {ref for details in item.get("fareDetails") or [] for ref in details.get("paxRefIds") or []}
-        if owners & passengers and not owners <= passengers:
-            raise ValueError("The airline sold these passengers' tickets together. Choose all of them.")
-        if owners and owners <= passengers:
+        if owners & passengers:
             found.append(item["orderItemId"])
     return found
 
