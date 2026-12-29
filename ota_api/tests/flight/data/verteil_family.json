@@ -1,0 +1,2594 @@
+{
+ "order": {
+  "vdcOrderId": "2424629",
+  "airOrders": [
+   {
+    "orderId": "SQ618DRAY7W00",
+    "ownerCode": "SQ",
+    "orderItems": [
+     {
+      "orderItemId": "SQ618DRAY7W00_AIR-1-2-PAX3--PAX3",
+      "ownerCode": "SQ",
+      "price": {
+       "totalAmount": {
+        "currencyCode": "INR",
+        "units": "6070"
+       },
+       "baseAmount": {
+        "currencyCode": "INR",
+        "units": "4370"
+       },
+       "taxSummaries": [
+        {
+         "totalTaxAmount": {
+          "currencyCode": "INR",
+          "units": "2137"
+         },
+         "breakdown": [
+          {
+           "taxCode": "E5",
+           "amount": {
+            "currencyCode": "INR",
+            "units": "279"
+           }
+          },
+          {
+           "taxCode": "P7",
+           "amount": {
+            "currencyCode": "INR",
+            "units": "929"
+           }
+          },
+          {
+           "taxCode": "P8",
+           "amount": {
+            "currencyCode": "INR",
+            "units": "929"
+           }
+          }
+         ]
+        }
+       ],
+       "discounts": [
+        {
+         "code": "DISCOUNT123",
+         "name": "DISC100",
+         "amount": {
+          "currencyCode": "INR",
+          "units": "437"
+         },
+         "percent": 10.0
+        }
+       ]
+      },
+      "fareDetails": [
+       {
+        "paxRefIds": [
+         "PAX3"
+        ],
+        "price": {
+         "totalAmount": {
+          "currencyCode": "INR",
+          "units": "6070"
+         },
+         "baseAmount": {
+          "currencyCode": "INR",
+          "units": "4370"
+         },
+         "taxSummaries": [
+          {
+           "totalTaxAmount": {
+            "currencyCode": "INR",
+            "units": "2137"
+           },
+           "breakdown": [
+            {
+             "taxCode": "E5",
+             "amount": {
+              "currencyCode": "INR",
+              "units": "279"
+             }
+            },
+            {
+             "taxCode": "P7",
+             "amount": {
+              "currencyCode": "INR",
+              "units": "929"
+             }
+            },
+            {
+             "taxCode": "P8",
+             "amount": {
+              "currencyCode": "INR",
+              "units": "929"
+             }
+            }
+           ]
+          }
+         ],
+         "discounts": [
+          {
+           "code": "DISCOUNT123",
+           "name": "DISC100",
+           "amount": {
+            "currencyCode": "INR",
+            "units": "437"
+           },
+           "percent": 10.0
+          }
+         ]
+        },
+        "fareComponents": [
+         {
+          "priceClassRefId": "FF41S",
+          "paxSegmentRefIds": [
+           "SEG1"
+          ],
+          "fareBasisCode": "N16BDRAP",
+          "fareType": "PVT",
+          "ticketDesigCode": "IN90",
+          "cancelRestrictions": [
+           {
+            "allowedModificationInd": false,
+            "effectiveDateTime": "2027-08-20T23:55:00Z",
+            "fee": {
+             "amount": {
+              "currencyCode": "INR",
+              "units": "106501"
+             }
+            },
+            "journeyStageCode": "NO_SHOW"
+           },
+           {
+            "allowedModificationInd": true,
+            "expirationDateTime": "2027-08-20T23:55:00Z",
+            "fee": {
+             "amount": {
+              "currencyCode": "INR"
+             }
+            },
+            "journeyStageCode": "NO_SHOW"
+           },
+           {
+            "allowedModificationInd": false,
+            "fee": {
+             "amount": {
+              "currencyCode": "INR",
+              "units": "106501"
+             }
+            },
+            "journeyStageCode": "AFTER_DEP"
+           },
+           {
+            "allowedModificationInd": true,
+            "fee": {
+             "amount": {
+              "currencyCode": "INR"
+             }
+            },
+            "journeyStageCode": "PRIOR_TO_DEP"
+           }
+          ],
+          "changeRestrictions": [
+           {
+            "allowedModificationInd": false,
+            "effectiveDateTime": "2027-08-20T23:55:00Z",
+            "fee": {
+             "amount": {
+              "currencyCode": "INR",
+              "units": "106501"
+             }
+            },
+            "journeyStageCode": "NO_SHOW"
+           },
+           {
+            "allowedModificationInd": true,
+            "expirationDateTime": "2027-08-20T23:55:00Z",
+            "fee": {
+             "maxAmount": {
+              "currencyCode": "INR",
+              "units": "9290"
+             },
+             "minAmount": {
+              "currencyCode": "INR"
+             },
+             "approxInd": true
+            },
+            "journeyStageCode": "NO_SHOW"
+           },
+           {
+            "allowedModificationInd": false,
+            "fee": {
+             "amount": {
+              "currencyCode": "INR",
+              "units": "106501"
+             }
+            },
+            "journeyStageCode": "AFTER_DEP"
+           },
+           {
+            "allowedModificationInd": true,
+            "fee": {
+             "maxAmount": {
+              "currencyCode": "INR",
+              "units": "4645"
+             },
+             "minAmount": {
+              "currencyCode": "INR"
+             },
+             "approxInd": true
+            },
+            "journeyStageCode": "PRIOR_TO_DEP"
+           }
+          ],
+          "cabin": {
+           "cabinCode": "Y",
+           "cabinName": "ECO"
+          },
+          "rbd": "N"
+         },
+         {
+          "priceClassRefId": "FF41S",
+          "paxSegmentRefIds": [
+           "SEG2"
+          ],
+          "fareBasisCode": "N16BDRAP",
+          "fareType": "PVT",
+          "ticketDesigCode": "IN90",
+          "cancelRestrictions": [
+           {
+            "allowedModificationInd": true,
+            "effectiveDateTime": "2027-08-26T20:40:00Z",
+            "fee": {
+             "amount": {
+              "currencyCode": "INR"
+             }
+            },
+            "journeyStageCode": "NO_SHOW"
+           },
+           {
+            "allowedModificationInd": true,
+            "expirationDateTime": "2027-08-26T20:40:00Z",
+            "fee": {
+             "amount": {
+              "currencyCode": "INR"
+             }
+            },
+            "journeyStageCode": "NO_SHOW"
+           },
+           {
+            "allowedModificationInd": true,
+            "fee": {
+             "amount": {
+              "currencyCode": "INR"
+             }
+            },
+            "journeyStageCode": "AFTER_DEP"
+           },
+           {
+            "allowedModificationInd": true,
+            "fee": {
+             "amount": {
+              "currencyCode": "INR"
+             }
+            },
+            "journeyStageCode": "PRIOR_TO_DEP"
+           }
+          ],
+          "changeRestrictions": [
+           {
+            "allowedModificationInd": true,
+            "effectiveDateTime": "2027-08-26T20:40:00Z",
+            "fee": {
+             "maxAmount": {
+              "currencyCode": "INR",
+              "units": "9290"
+             },
+             "minAmount": {
+              "currencyCode": "INR"
+             },
+             "approxInd": true
+            },
+            "journeyStageCode": "NO_SHOW"
+           },
+           {
+            "allowedModificationInd": true,
+            "expirationDateTime": "2027-08-26T20:40:00Z",
+            "fee": {
+             "maxAmount": {
+              "currencyCode": "INR",
+              "units": "9290"
+             },
+             "minAmount": {
+              "currencyCode": "INR"
+             },
+             "approxInd": true
+            },
+            "journeyStageCode": "NO_SHOW"
+           },
+           {
+            "allowedModificationInd": true,
+            "fee": {
+             "maxAmount": {
+              "currencyCode": "INR",
+              "units": "4645"
+             },
+             "minAmount": {
+              "currencyCode": "INR"
+             },
+             "approxInd": true
+            },
+            "journeyStageCode": "AFTER_DEP"
+           },
+           {
+            "allowedModificationInd": true,
+            "fee": {
+             "maxAmount": {
+              "currencyCode": "INR",
+              "units": "4645"
+             },
+             "minAmount": {
+              "currencyCode": "INR"
+             },
+             "approxInd": true
+            },
+            "journeyStageCode": "PRIOR_TO_DEP"
+           }
+          ],
+          "cabin": {
+           "cabinCode": "Y",
+           "cabinName": "ECO"
+          },
+          "rbd": "N"
+         }
+        ]
+       }
+      ],
+      "services": [
+       {
+        "serviceId": "SEG1_PAX3",
+        "paxRefId": "PAX3",
+        "serviceAssociation": {
+         "paxSegmentRef": {
+          "paxSegmentRefId": "SEG1"
+         }
+        }
+       },
+       {
+        "serviceId": "QJWT1IQ-BAGALLOW_2_SEG1_PAX3",
+        "paxRefId": "PAX3",
+        "serviceAssociation": {
+         "serviceDefRef": {
+          "orderFlightAssociations": {
+           "paxSegmentRef": {
+            "paxSegmentRefId": "SEG1"
+           }
+          },
+          "serviceDefRefId": "BAGALLOW_2_SEG1_PAX3"
+         }
+        }
+       },
+       {
+        "serviceId": "SEG2_PAX3",
+        "paxRefId": "PAX3",
+        "serviceAssociation": {
+         "paxSegmentRef": {
+          "paxSegmentRefId": "SEG2"
+         }
+        }
+       },
+       {
+        "serviceId": "FQ7C5P3-BAGALLOW_2_SEG2_PAX3",
+        "paxRefId": "PAX3",
+        "serviceAssociation": {
+         "serviceDefRef": {
+          "orderFlightAssociations": {
+           "paxSegmentRef": {
+            "paxSegmentRefId": "SEG2"
+           }
+          },
+          "serviceDefRefId": "BAGALLOW_2_SEG2_PAX3"
+         }
+        }
+       }
+      ]
+     },
+     {
+      "orderItemId": "SQ618DRAY7W00_AIR-1-2-PAX2--PAX2",
+      "ownerCode": "SQ",
+      "price": {
+       "totalAmount": {
+        "currencyCode": "INR",
+        "units": "51839"
+       },
+       "baseAmount": {
+        "currencyCode": "INR",
+        "units": "43470"
+       },
+       "taxSummaries": [
+        {
+         "totalTaxAmount": {
+          "currencyCode": "INR",
+          "units": "12716"
+         },
+         "breakdown": [
+          {
+           "taxCode": "BD",
+           "amount": {
+            "currencyCode": "INR",
+            "units": "379"
+           }
+          },
+          {
+           "taxCode": "E5",
+           "amount": {
+            "currencyCode": "INR",
+            "units": "336"
+           }
+          },
+          {
+           "taxCode": "OW",
+           "amount": {
+            "currencyCode": "INR",
+            "units": "1892"
+           }
+          },
+          {
+           "taxCode": "P7",
+           "amount": {
+            "currencyCode": "INR",
+            "units": "929"
+           }
+          },
+          {
+           "taxCode": "P8",
+           "amount": {
+            "currencyCode": "INR",
+            "units": "929"
+           }
+          },
+          {
+           "taxCode": "UT",
+           "amount": {
+            "currencyCode": "INR",
+            "units": "3027"
+           }
+          },
+          {
+           "taxCode": "L7",
+           "amount": {
+            "currencyCode": "INR",
+            "units": "773"
+           }
+          },
+          {
+           "taxCode": "OP",
+           "amount": {
+            "currencyCode": "INR",
+            "units": "716"
+           }
+          },
+          {
+           "taxCode": "SG",
+           "amount": {
+            "currencyCode": "INR",
+            "units": "3534"
+           }
+          },
+          {
+           "taxCode": "Z2",
+           "amount": {
+            "currencyCode": "INR",
+            "units": "201"
+           }
+          }
+         ]
+        }
+       ],
+       "discounts": [
+        {
+         "code": "DISCOUNT123",
+         "name": "DISC100",
+         "amount": {
+          "currencyCode": "INR",
+          "units": "4347"
+         },
+         "percent": 10.0
+        }
+       ]
+      },
+      "fareDetails": [
+       {
+        "paxRefIds": [
+         "PAX2"
+        ],
+        "price": {
+         "totalAmount": {
+          "currencyCode": "INR",
+          "units": "51839"
+         },
+         "baseAmount": {
+          "currencyCode": "INR",
+          "units": "43470"
+         },
+         "taxSummaries": [
+          {
+           "totalTaxAmount": {
+            "currencyCode": "INR",
+            "units": "12716"
+           },
+           "breakdown": [
+            {
+             "taxCode": "BD",
+             "amount": {
+              "currencyCode": "INR",
+              "units": "379"
+             }
+            },
+            {
+             "taxCode": "E5",
+             "amount": {
+              "currencyCode": "INR",
+              "units": "336"
+             }
+            },
+            {
+             "taxCode": "OW",
+             "amount": {
+              "currencyCode": "INR",
+              "units": "1892"
+             }
+            },
+            {
+             "taxCode": "P7",
+             "amount": {
+              "currencyCode": "INR",
+              "units": "929"
+             }
+            },
+            {
+             "taxCode": "P8",
+             "amount": {
+              "currencyCode": "INR",
+              "units": "929"
+             }
+            },
+            {
+             "taxCode": "UT",
+             "amount": {
+              "currencyCode": "INR",
+              "units": "3027"
+             }
+            },
+            {
+             "taxCode": "L7",
+             "amount": {
+              "currencyCode": "INR",
+              "units": "773"
+             }
+            },
+            {
+             "taxCode": "OP",
+             "amount": {
+              "currencyCode": "INR",
+              "units": "716"
+             }
+            },
+            {
+             "taxCode": "SG",
+             "amount": {
+              "currencyCode": "INR",
+              "units": "3534"
+             }
+            },
+            {
+             "taxCode": "Z2",
+             "amount": {
+              "currencyCode": "INR",
+              "units": "201"
+             }
+            }
+           ]
+          }
+         ],
+         "discounts": [
+          {
+           "code": "DISCOUNT123",
+           "name": "DISC100",
+           "amount": {
+            "currencyCode": "INR",
+            "units": "4347"
+           },
+           "percent": 10.0
+          }
+         ]
+        },
+        "fareComponents": [
+         {
+          "priceClassRefId": "FF41S",
+          "paxSegmentRefIds": [
+           "SEG1"
+          ],
+          "fareBasisCode": "N16BDRAPO",
+          "fareType": "PVT",
+          "cancelRestrictions": [
+           {
+            "allowedModificationInd": false,
+            "effectiveDateTime": "2027-08-20T23:55:00Z",
+            "fee": {
+             "amount": {
+              "currencyCode": "INR",
+              "units": "106501"
+             }
+            },
+            "journeyStageCode": "NO_SHOW"
+           },
+           {
+            "allowedModificationInd": true,
+            "expirationDateTime": "2027-08-20T23:55:00Z",
+            "fee": {
+             "amount": {
+              "currencyCode": "INR",
+              "units": "23225"
+             }
+            },
+            "journeyStageCode": "NO_SHOW"
+           },
+           {
+            "allowedModificationInd": false,
+            "fee": {
+             "amount": {
+              "currencyCode": "INR",
+              "units": "106501"
+             }
+            },
+            "journeyStageCode": "AFTER_DEP"
+           },
+           {
+            "allowedModificationInd": true,
+            "fee": {
+             "amount": {
+              "currencyCode": "INR",
+              "units": "13935"
+             }
+            },
+            "journeyStageCode": "PRIOR_TO_DEP"
+           }
+          ],
+          "changeRestrictions": [
+           {
+            "allowedModificationInd": false,
+            "effectiveDateTime": "2027-08-20T23:55:00Z",
+            "fee": {
+             "amount": {
+              "currencyCode": "INR",
+              "units": "106501"
+             }
+            },
+            "journeyStageCode": "NO_SHOW"
+           },
+           {
+            "allowedModificationInd": true,
+            "expirationDateTime": "2027-08-20T23:55:00Z",
+            "fee": {
+             "maxAmount": {
+              "currencyCode": "INR",
+              "units": "9290"
+             },
+             "minAmount": {
+              "currencyCode": "INR"
+             },
+             "approxInd": true
+            },
+            "journeyStageCode": "NO_SHOW"
+           },
+           {
+            "allowedModificationInd": false,
+            "fee": {
+             "amount": {
+              "currencyCode": "INR",
+              "units": "106501"
+             }
+            },
+            "journeyStageCode": "AFTER_DEP"
+           },
+           {
+            "allowedModificationInd": true,
+            "fee": {
+             "maxAmount": {
+              "currencyCode": "INR",
+              "units": "4645"
+             },
+             "minAmount": {
+              "currencyCode": "INR"
+             },
+             "approxInd": true
+            },
+            "journeyStageCode": "PRIOR_TO_DEP"
+           }
+          ],
+          "cabin": {
+           "cabinCode": "Y",
+           "cabinName": "ECO"
+          },
+          "rbd": "N"
+         },
+         {
+          "priceClassRefId": "FF41S",
+          "paxSegmentRefIds": [
+           "SEG2"
+          ],
+          "fareBasisCode": "N16BDRAPO",
+          "fareType": "PVT",
+          "cancelRestrictions": [
+           {
+            "allowedModificationInd": false,
+            "effectiveDateTime": "2027-08-26T20:40:00Z",
+            "fee": {
+             "amount": {
+              "currencyCode": "INR",
+              "units": "106501"
+             }
+            },
+            "journeyStageCode": "NO_SHOW"
+           },
+           {
+            "allowedModificationInd": true,
+            "expirationDateTime": "2027-08-26T20:40:00Z",
+            "fee": {
+             "amount": {
+              "currencyCode": "INR",
+              "units": "23225"
+             }
+            },
+            "journeyStageCode": "NO_SHOW"
+           },
+           {
+            "allowedModificationInd": true,
+            "fee": {
+             "maxAmount": {
+              "currencyCode": "INR",
+              "units": "23225"
+             },
+             "minAmount": {
+              "currencyCode": "INR",
+              "units": "13935"
+             },
+             "approxInd": true
+            },
+            "journeyStageCode": "AFTER_DEP"
+           },
+           {
+            "allowedModificationInd": true,
+            "fee": {
+             "amount": {
+              "currencyCode": "INR",
+              "units": "13935"
+             }
+            },
+            "journeyStageCode": "PRIOR_TO_DEP"
+           }
+          ],
+          "changeRestrictions": [
+           {
+            "allowedModificationInd": true,
+            "effectiveDateTime": "2027-08-26T20:40:00Z",
+            "fee": {
+             "maxAmount": {
+              "currencyCode": "INR",
+              "units": "9290"
+             },
+             "minAmount": {
+              "currencyCode": "INR"
+             },
+             "approxInd": true
+            },
+            "journeyStageCode": "NO_SHOW"
+           },
+           {
+            "allowedModificationInd": true,
+            "expirationDateTime": "2027-08-26T20:40:00Z",
+            "fee": {
+             "maxAmount": {
+              "currencyCode": "INR",
+              "units": "9290"
+             },
+             "minAmount": {
+              "currencyCode": "INR"
+             },
+             "approxInd": true
+            },
+            "journeyStageCode": "NO_SHOW"
+           },
+           {
+            "allowedModificationInd": true,
+            "fee": {
+             "maxAmount": {
+              "currencyCode": "INR",
+              "units": "4645"
+             },
+             "minAmount": {
+              "currencyCode": "INR"
+             },
+             "approxInd": true
+            },
+            "journeyStageCode": "AFTER_DEP"
+           },
+           {
+            "allowedModificationInd": true,
+            "fee": {
+             "maxAmount": {
+              "currencyCode": "INR",
+              "units": "4645"
+             },
+             "minAmount": {
+              "currencyCode": "INR"
+             },
+             "approxInd": true
+            },
+            "journeyStageCode": "PRIOR_TO_DEP"
+           }
+          ],
+          "cabin": {
+           "cabinCode": "Y",
+           "cabinName": "ECO"
+          },
+          "rbd": "N"
+         }
+        ]
+       }
+      ],
+      "services": [
+       {
+        "serviceId": "SEG1_PAX2",
+        "paxRefId": "PAX2",
+        "serviceAssociation": {
+         "paxSegmentRef": {
+          "paxSegmentRefId": "SEG1"
+         }
+        }
+       },
+       {
+        "serviceId": "209SUVI-CARRYON-3E35D2ED_SEG1_PAX2",
+        "paxRefId": "PAX2",
+        "serviceAssociation": {
+         "serviceDefRef": {
+          "orderFlightAssociations": {
+           "paxSegmentRef": {
+            "paxSegmentRefId": "SEG1"
+           }
+          },
+          "serviceDefRefId": "CARRYON-3E35D2ED_SEG1_PAX2"
+         }
+        }
+       },
+       {
+        "serviceId": "BWLQ5PP-BAGALLOW_1_SEG1_PAX2",
+        "paxRefId": "PAX2",
+        "serviceAssociation": {
+         "serviceDefRef": {
+          "orderFlightAssociations": {
+           "paxSegmentRef": {
+            "paxSegmentRefId": "SEG1"
+           }
+          },
+          "serviceDefRefId": "BAGALLOW_1_SEG1_PAX2"
+         }
+        }
+       },
+       {
+        "serviceId": "SEG2_PAX2",
+        "paxRefId": "PAX2",
+        "serviceAssociation": {
+         "paxSegmentRef": {
+          "paxSegmentRefId": "SEG2"
+         }
+        }
+       },
+       {
+        "serviceId": "8M6OCUL-CARRYON-3E35D2ED_SEG2_PAX2",
+        "paxRefId": "PAX2",
+        "serviceAssociation": {
+         "serviceDefRef": {
+          "orderFlightAssociations": {
+           "paxSegmentRef": {
+            "paxSegmentRefId": "SEG2"
+           }
+          },
+          "serviceDefRefId": "CARRYON-3E35D2ED_SEG2_PAX2"
+         }
+        }
+       },
+       {
+        "serviceId": "P8NOCFW-BAGALLOW_1_SEG2_PAX2",
+        "paxRefId": "PAX2",
+        "serviceAssociation": {
+         "serviceDefRef": {
+          "orderFlightAssociations": {
+           "paxSegmentRef": {
+            "paxSegmentRefId": "SEG2"
+           }
+          },
+          "serviceDefRefId": "BAGALLOW_1_SEG2_PAX2"
+         }
+        }
+       }
+      ]
+     },
+     {
+      "orderItemId": "SQ618DRAY7W00_AIR-1-2-PAX4--PAX4",
+      "ownerCode": "SQ",
+      "price": {
+       "totalAmount": {
+        "currencyCode": "INR",
+        "units": "40547",
+        "nanos": 500000000
+       },
+       "baseAmount": {
+        "currencyCode": "INR",
+        "units": "32605"
+       },
+       "taxSummaries": [
+        {
+         "totalTaxAmount": {
+          "currencyCode": "INR",
+          "units": "11203"
+         },
+         "breakdown": [
+          {
+           "taxCode": "BD",
+           "amount": {
+            "currencyCode": "INR",
+            "units": "379"
+           }
+          },
+          {
+           "taxCode": "E5",
+           "amount": {
+            "currencyCode": "INR",
+            "units": "336"
+           }
+          },
+          {
+           "taxCode": "OW",
+           "amount": {
+            "currencyCode": "INR",
+            "units": "1892"
+           }
+          },
+          {
+           "taxCode": "P7",
+           "amount": {
+            "currencyCode": "INR",
+            "units": "929"
+           }
+          },
+          {
+           "taxCode": "P8",
+           "amount": {
+            "currencyCode": "INR",
+            "units": "929"
+           }
+          },
+          {
+           "taxCode": "UT",
+           "amount": {
+            "currencyCode": "INR",
+            "units": "1514"
+           }
+          },
+          {
+           "taxCode": "L7",
+           "amount": {
+            "currencyCode": "INR",
+            "units": "773"
+           }
+          },
+          {
+           "taxCode": "OP",
+           "amount": {
+            "currencyCode": "INR",
+            "units": "716"
+           }
+          },
+          {
+           "taxCode": "SG",
+           "amount": {
+            "currencyCode": "INR",
+            "units": "3534"
+           }
+          },
+          {
+           "taxCode": "Z2",
+           "amount": {
+            "currencyCode": "INR",
+            "units": "201"
+           }
+          }
+         ]
+        }
+       ],
+       "discounts": [
+        {
+         "code": "DISCOUNT123",
+         "name": "DISC100",
+         "amount": {
+          "currencyCode": "INR",
+          "units": "3260",
+          "nanos": 500000000
+         },
+         "percent": 10.0
+        }
+       ]
+      },
+      "fareDetails": [
+       {
+        "paxRefIds": [
+         "PAX4"
+        ],
+        "price": {
+         "totalAmount": {
+          "currencyCode": "INR",
+          "units": "40547",
+          "nanos": 500000000
+         },
+         "baseAmount": {
+          "currencyCode": "INR",
+          "units": "32605"
+         },
+         "taxSummaries": [
+          {
+           "totalTaxAmount": {
+            "currencyCode": "INR",
+            "units": "11203"
+           },
+           "breakdown": [
+            {
+             "taxCode": "BD",
+             "amount": {
+              "currencyCode": "INR",
+              "units": "379"
+             }
+            },
+            {
+             "taxCode": "E5",
+             "amount": {
+              "currencyCode": "INR",
+              "units": "336"
+             }
+            },
+            {
+             "taxCode": "OW",
+             "amount": {
+              "currencyCode": "INR",
+              "units": "1892"
+             }
+            },
+            {
+             "taxCode": "P7",
+             "amount": {
+              "currencyCode": "INR",
+              "units": "929"
+             }
+            },
+            {
+             "taxCode": "P8",
+             "amount": {
+              "currencyCode": "INR",
+              "units": "929"
+             }
+            },
+            {
+             "taxCode": "UT",
+             "amount": {
+              "currencyCode": "INR",
+              "units": "1514"
+             }
+            },
+            {
+             "taxCode": "L7",
+             "amount": {
+              "currencyCode": "INR",
+              "units": "773"
+             }
+            },
+            {
+             "taxCode": "OP",
+             "amount": {
+              "currencyCode": "INR",
+              "units": "716"
+             }
+            },
+            {
+             "taxCode": "SG",
+             "amount": {
+              "currencyCode": "INR",
+              "units": "3534"
+             }
+            },
+            {
+             "taxCode": "Z2",
+             "amount": {
+              "currencyCode": "INR",
+              "units": "201"
+             }
+            }
+           ]
+          }
+         ],
+         "discounts": [
+          {
+           "code": "DISCOUNT123",
+           "name": "DISC100",
+           "amount": {
+            "currencyCode": "INR",
+            "units": "3260",
+            "nanos": 500000000
+           },
+           "percent": 10.0
+          }
+         ]
+        },
+        "fareComponents": [
+         {
+          "priceClassRefId": "FF41S",
+          "paxSegmentRefIds": [
+           "SEG1"
+          ],
+          "fareBasisCode": "N16BDRAP",
+          "fareType": "PVT",
+          "ticketDesigCode": "CH25",
+          "cancelRestrictions": [
+           {
+            "allowedModificationInd": false,
+            "effectiveDateTime": "2027-08-20T23:55:00Z",
+            "fee": {
+             "amount": {
+              "currencyCode": "INR",
+              "units": "106501"
+             }
+            },
+            "journeyStageCode": "NO_SHOW"
+           },
+           {
+            "allowedModificationInd": true,
+            "expirationDateTime": "2027-08-20T23:55:00Z",
+            "fee": {
+             "amount": {
+              "currencyCode": "INR",
+              "units": "23225"
+             }
+            },
+            "journeyStageCode": "NO_SHOW"
+           },
+           {
+            "allowedModificationInd": false,
+            "fee": {
+             "amount": {
+              "currencyCode": "INR",
+              "units": "106501"
+             }
+            },
+            "journeyStageCode": "AFTER_DEP"
+           },
+           {
+            "allowedModificationInd": true,
+            "fee": {
+             "amount": {
+              "currencyCode": "INR",
+              "units": "13935"
+             }
+            },
+            "journeyStageCode": "PRIOR_TO_DEP"
+           }
+          ],
+          "changeRestrictions": [
+           {
+            "allowedModificationInd": false,
+            "effectiveDateTime": "2027-08-20T23:55:00Z",
+            "fee": {
+             "amount": {
+              "currencyCode": "INR",
+              "units": "106501"
+             }
+            },
+            "journeyStageCode": "NO_SHOW"
+           },
+           {
+            "allowedModificationInd": true,
+            "expirationDateTime": "2027-08-20T23:55:00Z",
+            "fee": {
+             "maxAmount": {
+              "currencyCode": "INR",
+              "units": "9290"
+             },
+             "minAmount": {
+              "currencyCode": "INR"
+             },
+             "approxInd": true
+            },
+            "journeyStageCode": "NO_SHOW"
+           },
+           {
+            "allowedModificationInd": false,
+            "fee": {
+             "amount": {
+              "currencyCode": "INR",
+              "units": "106501"
+             }
+            },
+            "journeyStageCode": "AFTER_DEP"
+           },
+           {
+            "allowedModificationInd": true,
+            "fee": {
+             "maxAmount": {
+              "currencyCode": "INR",
+              "units": "4645"
+             },
+             "minAmount": {
+              "currencyCode": "INR"
+             },
+             "approxInd": true
+            },
+            "journeyStageCode": "PRIOR_TO_DEP"
+           }
+          ],
+          "cabin": {
+           "cabinCode": "Y",
+           "cabinName": "ECO"
+          },
+          "rbd": "N"
+         },
+         {
+          "priceClassRefId": "FF41S",
+          "paxSegmentRefIds": [
+           "SEG2"
+          ],
+          "fareBasisCode": "N16BDRAP",
+          "fareType": "PVT",
+          "ticketDesigCode": "CH25",
+          "cancelRestrictions": [
+           {
+            "allowedModificationInd": false,
+            "effectiveDateTime": "2027-08-26T20:40:00Z",
+            "fee": {
+             "amount": {
+              "currencyCode": "INR",
+              "units": "106501"
+             }
+            },
+            "journeyStageCode": "NO_SHOW"
+           },
+           {
+            "allowedModificationInd": true,
+            "expirationDateTime": "2027-08-26T20:40:00Z",
+            "fee": {
+             "amount": {
+              "currencyCode": "INR",
+              "units": "23225"
+             }
+            },
+            "journeyStageCode": "NO_SHOW"
+           },
+           {
+            "allowedModificationInd": true,
+            "fee": {
+             "maxAmount": {
+              "currencyCode": "INR",
+              "units": "23225"
+             },
+             "minAmount": {
+              "currencyCode": "INR",
+              "units": "13935"
+             },
+             "approxInd": true
+            },
+            "journeyStageCode": "AFTER_DEP"
+           },
+           {
+            "allowedModificationInd": true,
+            "fee": {
+             "amount": {
+              "currencyCode": "INR",
+              "units": "13935"
+             }
+            },
+            "journeyStageCode": "PRIOR_TO_DEP"
+           }
+          ],
+          "changeRestrictions": [
+           {
+            "allowedModificationInd": true,
+            "effectiveDateTime": "2027-08-26T20:40:00Z",
+            "fee": {
+             "maxAmount": {
+              "currencyCode": "INR",
+              "units": "9290"
+             },
+             "minAmount": {
+              "currencyCode": "INR"
+             },
+             "approxInd": true
+            },
+            "journeyStageCode": "NO_SHOW"
+           },
+           {
+            "allowedModificationInd": true,
+            "expirationDateTime": "2027-08-26T20:40:00Z",
+            "fee": {
+             "maxAmount": {
+              "currencyCode": "INR",
+              "units": "9290"
+             },
+             "minAmount": {
+              "currencyCode": "INR"
+             },
+             "approxInd": true
+            },
+            "journeyStageCode": "NO_SHOW"
+           },
+           {
+            "allowedModificationInd": true,
+            "fee": {
+             "maxAmount": {
+              "currencyCode": "INR",
+              "units": "4645"
+             },
+             "minAmount": {
+              "currencyCode": "INR"
+             },
+             "approxInd": true
+            },
+            "journeyStageCode": "AFTER_DEP"
+           },
+           {
+            "allowedModificationInd": true,
+            "fee": {
+             "maxAmount": {
+              "currencyCode": "INR",
+              "units": "4645"
+             },
+             "minAmount": {
+              "currencyCode": "INR"
+             },
+             "approxInd": true
+            },
+            "journeyStageCode": "PRIOR_TO_DEP"
+           }
+          ],
+          "cabin": {
+           "cabinCode": "Y",
+           "cabinName": "ECO"
+          },
+          "rbd": "N"
+         }
+        ]
+       }
+      ],
+      "services": [
+       {
+        "serviceId": "SEG1_PAX4",
+        "paxRefId": "PAX4",
+        "serviceAssociation": {
+         "paxSegmentRef": {
+          "paxSegmentRefId": "SEG1"
+         }
+        }
+       },
+       {
+        "serviceId": "MSUVOKY-BAGALLOW_1_SEG1_PAX4",
+        "paxRefId": "PAX4",
+        "serviceAssociation": {
+         "serviceDefRef": {
+          "orderFlightAssociations": {
+           "paxSegmentRef": {
+            "paxSegmentRefId": "SEG1"
+           }
+          },
+          "serviceDefRefId": "BAGALLOW_1_SEG1_PAX4"
+         }
+        }
+       },
+       {
+        "serviceId": "SEG2_PAX4",
+        "paxRefId": "PAX4",
+        "serviceAssociation": {
+         "paxSegmentRef": {
+          "paxSegmentRefId": "SEG2"
+         }
+        }
+       },
+       {
+        "serviceId": "TPRAZLJ-BAGALLOW_1_SEG2_PAX4",
+        "paxRefId": "PAX4",
+        "serviceAssociation": {
+         "serviceDefRef": {
+          "orderFlightAssociations": {
+           "paxSegmentRef": {
+            "paxSegmentRefId": "SEG2"
+           }
+          },
+          "serviceDefRefId": "BAGALLOW_1_SEG2_PAX4"
+         }
+        }
+       }
+      ]
+     }
+    ],
+    "totalPrice": {
+     "totalAmount": {
+      "currencyCode": "INR",
+      "units": "98456",
+      "nanos": 500000000
+     }
+    },
+    "bookingRefs": [
+     {
+      "bookingId": "DRAY7W",
+      "bookingEntity": {
+       "carrierCode": "SQ"
+      },
+      "bookingRefType": "PNR_NUMBER"
+     }
+    ]
+   }
+  ],
+  "paymentFunctions": [
+   {
+    "orderAssociation": {
+     "orderRefId": "SQ618DRAY7W00",
+     "ownerCode": "SQ",
+     "orderItemRefIds": [
+      "SQ618DRAY7W00_AIR-1-2-PAX2--PAX2",
+      "SQ618DRAY7W00_AIR-1-2-PAX3--PAX3",
+      "SQ618DRAY7W00_AIR-1-2-PAX4--PAX4"
+     ]
+    },
+    "paymentProcessingSummary": {
+     "paymentId": "PAYMENT-ID-NCCUJHF",
+     "typeCode": "CA",
+     "amount": {
+      "currencyCode": "INR",
+      "units": "98456",
+      "nanos": 500000000
+     },
+     "paymentStatus": "SUCCESSFUL"
+    }
+   }
+  ],
+  "ticketDocInfos": [
+   {
+    "paxRefId": "PAX2",
+    "tickets": [
+     {
+      "ticketNumber": "6182483269379",
+      "coupons": [
+       {
+        "couponNumber": "1",
+        "fareBasisCode": "N16BDRAPO",
+        "couponStatus": "OPEN",
+        "soldAirlineInfo": [
+         "SEG1"
+        ]
+       },
+       {
+        "couponNumber": "2",
+        "fareBasisCode": "N16BDRAPO",
+        "couponStatus": "OPEN",
+        "soldAirlineInfo": [
+         "SEG2"
+        ]
+       }
+      ],
+      "reportingType": "BSP",
+      "ticketDocType": "E_TICKET",
+      "bookletQty": 1
+     }
+    ],
+    "issueInfo": {
+     "issueDate": "2026-12-29",
+     "issueCarrier": {
+      "carrierCode": "SQ"
+     }
+    }
+   },
+   {
+    "paxRefId": "PAX3",
+    "tickets": [
+     {
+      "ticketNumber": "6182483269378",
+      "coupons": [
+       {
+        "couponNumber": "1",
+        "fareBasisCode": "N16BDRAP",
+        "couponStatus": "OPEN",
+        "soldAirlineInfo": [
+         "SEG1"
+        ]
+       },
+       {
+        "couponNumber": "2",
+        "fareBasisCode": "N16BDRAP",
+        "couponStatus": "OPEN",
+        "soldAirlineInfo": [
+         "SEG2"
+        ]
+       }
+      ],
+      "reportingType": "BSP",
+      "ticketDocType": "E_TICKET",
+      "bookletQty": 1
+     }
+    ],
+    "issueInfo": {
+     "issueDate": "2026-12-29",
+     "issueCarrier": {
+      "carrierCode": "SQ"
+     }
+    }
+   },
+   {
+    "paxRefId": "PAX4",
+    "tickets": [
+     {
+      "ticketNumber": "6182483269380",
+      "coupons": [
+       {
+        "couponNumber": "1",
+        "fareBasisCode": "N16BDRAP",
+        "couponStatus": "OPEN",
+        "soldAirlineInfo": [
+         "SEG1"
+        ]
+       },
+       {
+        "couponNumber": "2",
+        "fareBasisCode": "N16BDRAP",
+        "couponStatus": "OPEN",
+        "soldAirlineInfo": [
+         "SEG2"
+        ]
+       }
+      ],
+      "reportingType": "BSP",
+      "ticketDocType": "E_TICKET",
+      "bookletQty": 1
+     }
+    ],
+    "issueInfo": {
+     "issueDate": "2026-12-29",
+     "issueCarrier": {
+      "carrierCode": "SQ"
+     }
+    }
+   }
+  ],
+  "dataMap": {
+   "passengers": {
+    "PAX4": {
+     "ptc": "CHD",
+     "individual": {
+      "titleName": "MSTR",
+      "givenNames": [
+       "ADAM"
+      ],
+      "surname": "SMITH",
+      "genderCode": "M",
+      "birthdate": "2018-03-01"
+     },
+     "contactInfoRefId": "CPAX4",
+     "identityDocs": [
+      {
+       "identityDocId": "A1234871",
+       "identityDocTypeCode": "PT",
+       "issuingCountryCode": "BD",
+       "residenceCountryCode": "BD",
+       "expiryDate": "2032-02-15"
+      }
+     ]
+    },
+    "PAX3": {
+     "ptc": "INF",
+     "paxRefId": "PAX2",
+     "individual": {
+      "titleName": "MISS",
+      "givenNames": [
+       "MIA"
+      ],
+      "surname": "SMITH",
+      "genderCode": "F",
+      "birthdate": "2026-08-01"
+     },
+     "contactInfoRefId": "CPAX3",
+     "identityDocs": [
+      {
+       "identityDocId": "A1234871",
+       "identityDocTypeCode": "PT",
+       "issuingCountryCode": "BD",
+       "residenceCountryCode": "BD",
+       "expiryDate": "2032-02-15"
+      }
+     ]
+    },
+    "PAX2": {
+     "ptc": "ADT",
+     "individual": {
+      "titleName": "MR",
+      "givenNames": [
+       "JOHN"
+      ],
+      "surname": "SMITH",
+      "genderCode": "M",
+      "birthdate": "1981-10-20"
+     },
+     "contactInfoRefId": "CPAX2",
+     "identityDocs": [
+      {
+       "identityDocId": "A1234871",
+       "identityDocTypeCode": "PT",
+       "issuingCountryCode": "BD",
+       "residenceCountryCode": "BD",
+       "expiryDate": "2032-02-15"
+      }
+     ]
+    }
+   },
+   "contactInfos": {
+    "CPAX4": {
+     "phone": [
+      {
+       "countryDialingCode": "880",
+       "phoneNumber": "1700000000"
+      }
+     ],
+     "emailAddresses": [
+      {
+       "emailAddressText": "JANE.SMITH@EXAMPLE.COM"
+      }
+     ]
+    },
+    "CPAX3": {
+     "phone": [
+      {
+       "countryDialingCode": "880",
+       "phoneNumber": "1700000000"
+      }
+     ],
+     "emailAddresses": [
+      {
+       "emailAddressText": "JANE.SMITH@EXAMPLE.COM"
+      }
+     ]
+    },
+    "CPAX2": {
+     "phone": [
+      {
+       "countryDialingCode": "880",
+       "phoneNumber": "1700000000"
+      }
+     ],
+     "emailAddresses": [
+      {
+       "emailAddressText": "JANE.SMITH@EXAMPLE.COM"
+      }
+     ]
+    }
+   },
+   "paxSegments": {
+    "SEG1": {
+     "datedMarketingSegmentRefId": "MS-SEG1"
+    },
+    "SEG2": {
+     "datedMarketingSegmentRefId": "MS-SEG2"
+    }
+   },
+   "paxJourneys": {
+    "SIN-DAC": {
+     "duration": "PT4H0M",
+     "paxSegmentRefIds": [
+      "SEG2"
+     ]
+    },
+    "DAC-SIN": {
+     "duration": "PT4H5M",
+     "paxSegmentRefIds": [
+      "SEG1"
+     ]
+    }
+   },
+   "originDestinations": {
+    "HQXLL6J": {
+     "origin": "DAC",
+     "dest": "SIN",
+     "paxJourneyRefIds": [
+      "DAC-SIN"
+     ]
+    },
+    "UDVNICX": {
+     "origin": "SIN",
+     "dest": "DAC",
+     "paxJourneyRefIds": [
+      "SIN-DAC"
+     ]
+    }
+   },
+   "baggageAllowances": {
+    "CARRYON-3E35D2ED": {
+     "type": "CARRY_ON",
+     "descText": "Cabin baggage- Sum of length, width and height of each piece should not exceed 115cm. CMS: L115.",
+     "pieceAllowance": {
+      "totalQty": 1
+     },
+     "weightAllowances": [
+      {
+       "unit": "KG",
+       "maxWeight": 7.0,
+       "totalMaxWeight": 7.0
+      }
+     ]
+    },
+    "FBA1": {
+     "type": "CHECKED",
+     "descText": "Checked.",
+     "weightAllowances": [
+      {
+       "unit": "KG",
+       "maxWeight": 25.0,
+       "totalMaxWeight": 25.0
+      }
+     ]
+    },
+    "FBA2": {
+     "type": "CHECKED",
+     "descText": "Checked.",
+     "weightAllowances": [
+      {
+       "unit": "KG",
+       "maxWeight": 10.0,
+       "totalMaxWeight": 10.0
+      }
+     ]
+    }
+   },
+   "serviceDefs": {
+    "BAGALLOW_2_SEG2_PAX3": {
+     "ownerCode": "SQ",
+     "name": "BAG:Checked Bag Allowance",
+     "airlineTaxonomy": [
+      {
+       "feature": {
+        "location": "FLIGHT",
+        "category": "CHECKED_BAGGAGE",
+        "subCategory": "BAG"
+       },
+       "taxonomyCode": "13EC",
+       "descText": "BAG:Checked Bag Allowance"
+      }
+     ],
+     "serviceDefAssociation": {
+      "baggageAllowanceRefId": "FBA2"
+     },
+     "featuresDescs": [
+      {
+       "descTexts": [
+        "Checked Bag Allowance"
+       ]
+      }
+     ]
+    },
+    "CARRYON-3E35D2ED_SEG2_PAX2": {
+     "ownerCode": "SQ",
+     "name": "BAG:Carry On Bag Allowance",
+     "airlineTaxonomy": [
+      {
+       "feature": {
+        "location": "FLIGHT",
+        "category": "CABIN_BAGGAGE"
+       },
+       "taxonomyCode": "0FA0",
+       "descText": "BAG:Carry On Bag Allowance"
+      }
+     ],
+     "serviceDefAssociation": {
+      "baggageAllowanceRefId": "CARRYON-3E35D2ED"
+     },
+     "featuresDescs": [
+      {
+       "descTexts": [
+        "Carry On Bag Allowance"
+       ]
+      }
+     ]
+    },
+    "BAGALLOW_2_SEG1_PAX3": {
+     "ownerCode": "SQ",
+     "name": "BAG:Checked Bag Allowance",
+     "airlineTaxonomy": [
+      {
+       "feature": {
+        "location": "FLIGHT",
+        "category": "CHECKED_BAGGAGE",
+        "subCategory": "BAG"
+       },
+       "taxonomyCode": "13EC",
+       "descText": "BAG:Checked Bag Allowance"
+      }
+     ],
+     "serviceDefAssociation": {
+      "baggageAllowanceRefId": "FBA2"
+     },
+     "featuresDescs": [
+      {
+       "descTexts": [
+        "Checked Bag Allowance"
+       ]
+      }
+     ]
+    },
+    "BAGALLOW_1_SEG1_PAX2": {
+     "ownerCode": "SQ",
+     "name": "BAG:Checked Bag Allowance",
+     "airlineTaxonomy": [
+      {
+       "feature": {
+        "location": "FLIGHT",
+        "category": "CHECKED_BAGGAGE",
+        "subCategory": "BAG"
+       },
+       "taxonomyCode": "13EC",
+       "descText": "BAG:Checked Bag Allowance"
+      }
+     ],
+     "serviceDefAssociation": {
+      "baggageAllowanceRefId": "FBA1"
+     },
+     "featuresDescs": [
+      {
+       "descTexts": [
+        "Checked Bag Allowance"
+       ]
+      }
+     ]
+    },
+    "BAGALLOW_1_SEG1_PAX4": {
+     "ownerCode": "SQ",
+     "name": "BAG:Checked Bag Allowance",
+     "airlineTaxonomy": [
+      {
+       "feature": {
+        "location": "FLIGHT",
+        "category": "CHECKED_BAGGAGE",
+        "subCategory": "BAG"
+       },
+       "taxonomyCode": "13EC",
+       "descText": "BAG:Checked Bag Allowance"
+      }
+     ],
+     "serviceDefAssociation": {
+      "baggageAllowanceRefId": "FBA1"
+     },
+     "featuresDescs": [
+      {
+       "descTexts": [
+        "Checked Bag Allowance"
+       ]
+      }
+     ]
+    },
+    "CARRYON-3E35D2ED_SEG1_PAX2": {
+     "ownerCode": "SQ",
+     "name": "BAG:Carry On Bag Allowance",
+     "airlineTaxonomy": [
+      {
+       "feature": {
+        "location": "FLIGHT",
+        "category": "CABIN_BAGGAGE"
+       },
+       "taxonomyCode": "0FA0",
+       "descText": "BAG:Carry On Bag Allowance"
+      }
+     ],
+     "serviceDefAssociation": {
+      "baggageAllowanceRefId": "CARRYON-3E35D2ED"
+     },
+     "featuresDescs": [
+      {
+       "descTexts": [
+        "Carry On Bag Allowance"
+       ]
+      }
+     ]
+    },
+    "BAGALLOW_1_SEG2_PAX4": {
+     "ownerCode": "SQ",
+     "name": "BAG:Checked Bag Allowance",
+     "airlineTaxonomy": [
+      {
+       "feature": {
+        "location": "FLIGHT",
+        "category": "CHECKED_BAGGAGE",
+        "subCategory": "BAG"
+       },
+       "taxonomyCode": "13EC",
+       "descText": "BAG:Checked Bag Allowance"
+      }
+     ],
+     "serviceDefAssociation": {
+      "baggageAllowanceRefId": "FBA1"
+     },
+     "featuresDescs": [
+      {
+       "descTexts": [
+        "Checked Bag Allowance"
+       ]
+      }
+     ]
+    },
+    "BAGALLOW_1_SEG2_PAX2": {
+     "ownerCode": "SQ",
+     "name": "BAG:Checked Bag Allowance",
+     "airlineTaxonomy": [
+      {
+       "feature": {
+        "location": "FLIGHT",
+        "category": "CHECKED_BAGGAGE",
+        "subCategory": "BAG"
+       },
+       "taxonomyCode": "13EC",
+       "descText": "BAG:Checked Bag Allowance"
+      }
+     ],
+     "serviceDefAssociation": {
+      "baggageAllowanceRefId": "FBA1"
+     },
+     "featuresDescs": [
+      {
+       "descTexts": [
+        "Checked Bag Allowance"
+       ]
+      }
+     ]
+    }
+   },
+   "priceClasses": {
+    "FF41S": {
+     "name": "Economy Value",
+     "code": "FF41S"
+    }
+   },
+   "datedMarketingSegments": {
+    "MS-SEG1": {
+     "carrierCode": "SQ",
+     "flightNumber": "447",
+     "dep": {
+      "stationCode": "DAC",
+      "terminalName": "2",
+      "schedDateTime": "2027-08-20T23:55"
+     },
+     "arrival": {
+      "stationCode": "SIN",
+      "terminalName": "0",
+      "schedDateTime": "2027-08-21T06:00"
+     },
+     "datedOperatingSegmentRefId": "OS-SEG1"
+    },
+    "MS-SEG2": {
+     "carrierCode": "SQ",
+     "flightNumber": "446",
+     "dep": {
+      "stationCode": "SIN",
+      "terminalName": "2",
+      "schedDateTime": "2027-08-26T20:40"
+     },
+     "arrival": {
+      "stationCode": "DAC",
+      "terminalName": "2",
+      "schedDateTime": "2027-08-26T22:40"
+     },
+     "datedOperatingSegmentRefId": "OS-SEG2"
+    }
+   },
+   "datedOperatingSegments": {
+    "OS-SEG2": {
+     "carrierCode": "SQ",
+     "datedOperatingLegRefIds": [
+      "OL-SEG2-1"
+     ],
+     "duration": "PT4H"
+    },
+    "OS-SEG1": {
+     "carrierCode": "SQ",
+     "datedOperatingLegRefIds": [
+      "OL-SEG1-1"
+     ],
+     "duration": "PT4H5M"
+    }
+   },
+   "datedOperatingLegs": {
+    "OL-SEG2-1": {
+     "dep": {
+      "stationCode": "SIN",
+      "terminalName": "2",
+      "schedDateTime": "2027-08-26T20:40"
+     },
+     "arrival": {
+      "stationCode": "DAC",
+      "schedDateTime": "2027-08-26T22:40"
+     },
+     "aircraftType": "787"
+    },
+    "OL-SEG1-1": {
+     "dep": {
+      "stationCode": "DAC",
+      "terminalName": "2",
+      "schedDateTime": "2027-08-20T23:55"
+     },
+     "arrival": {
+      "stationCode": "SIN",
+      "schedDateTime": "2027-08-21T06:00"
+     },
+     "aircraftType": "787"
+    }
+   }
+  }
+ },
+ "void_quote": {
+  "reshopOffers": {
+   "RESHOP-OFFER-8e7990d8-4d0a-4685-be62-1f44b374fa5f": {
+    "offerId": "RESHOP-OFFER-8e7990d8-4d0a-4685-be62-1f44b374fa5f",
+    "ownerCode": "SQ",
+    "deleteOrderItems": [
+     {
+      "offerItemId": "SQ618DRAY7W00-VOID-2",
+      "existingOrderItems": [
+       {
+        "orderItemRefId": "SQ618DRAY7W00_AIR-1-2-PAX3--PAX3"
+       }
+      ],
+      "priceDifferential": {
+       "differentialType": "VOID",
+       "diff": {
+        "price": {
+         "totalAmount": {
+          "currencyCode": "INR",
+          "units": "-6070"
+         },
+         "dueByAirlineAmount": {
+          "currencyCode": "INR",
+          "units": "6070"
+         }
+        },
+        "fareDetails": [
+         {
+          "paxRefIds": [
+           "PAX3"
+          ],
+          "price": {
+           "totalAmount": {
+            "currencyCode": "INR",
+            "units": "-6070"
+           },
+           "dueByAirlineAmount": {
+            "currencyCode": "INR",
+            "units": "6070"
+           }
+          }
+         }
+        ]
+       },
+       "new": {
+        "price": {
+         "totalAmount": {
+          "currencyCode": "INR"
+         },
+         "baseAmount": {
+          "currencyCode": "INR"
+         },
+         "taxSummaries": [
+          {
+           "totalTaxAmount": {
+            "currencyCode": "INR"
+           }
+          }
+         ]
+        },
+        "fareDetails": [
+         {
+          "paxRefIds": [
+           "PAX3"
+          ],
+          "price": {
+           "totalAmount": {
+            "currencyCode": "INR"
+           },
+           "baseAmount": {
+            "currencyCode": "INR"
+           }
+          }
+         }
+        ]
+       },
+       "old": {
+        "price": {
+         "totalAmount": {
+          "currencyCode": "INR",
+          "units": "6070"
+         },
+         "baseAmount": {
+          "currencyCode": "INR",
+          "units": "4370"
+         },
+         "taxSummaries": [
+          {
+           "totalTaxAmount": {
+            "currencyCode": "INR",
+            "units": "2137"
+           }
+          }
+         ]
+        },
+        "fareDetails": [
+         {
+          "paxRefIds": [
+           "PAX3"
+          ],
+          "price": {
+           "totalAmount": {
+            "currencyCode": "INR",
+            "units": "6070"
+           },
+           "taxSummaries": [
+            {
+             "totalTaxAmount": {
+              "currencyCode": "INR",
+              "units": "2137"
+             },
+             "breakdown": [
+              {
+               "taxCode": "E5",
+               "amount": {
+                "currencyCode": "INR",
+                "units": "279"
+               }
+              },
+              {
+               "taxCode": "P7",
+               "amount": {
+                "currencyCode": "INR",
+                "units": "929"
+               }
+              },
+              {
+               "taxCode": "P8",
+               "amount": {
+                "currencyCode": "INR",
+                "units": "929"
+               }
+              }
+             ]
+            }
+           ]
+          }
+         }
+        ]
+       }
+      }
+     },
+     {
+      "offerItemId": "SQ618DRAY7W00-VOID-1",
+      "existingOrderItems": [
+       {
+        "orderItemRefId": "SQ618DRAY7W00_AIR-1-2-PAX2--PAX2"
+       }
+      ],
+      "priceDifferential": {
+       "differentialType": "VOID",
+       "diff": {
+        "price": {
+         "totalAmount": {
+          "currencyCode": "INR",
+          "units": "-51839"
+         },
+         "dueByAirlineAmount": {
+          "currencyCode": "INR",
+          "units": "51839"
+         }
+        },
+        "fareDetails": [
+         {
+          "paxRefIds": [
+           "PAX2"
+          ],
+          "price": {
+           "totalAmount": {
+            "currencyCode": "INR",
+            "units": "-51839"
+           },
+           "dueByAirlineAmount": {
+            "currencyCode": "INR",
+            "units": "51839"
+           }
+          }
+         }
+        ]
+       },
+       "new": {
+        "price": {
+         "totalAmount": {
+          "currencyCode": "INR"
+         },
+         "baseAmount": {
+          "currencyCode": "INR"
+         },
+         "taxSummaries": [
+          {
+           "totalTaxAmount": {
+            "currencyCode": "INR"
+           }
+          }
+         ]
+        },
+        "fareDetails": [
+         {
+          "paxRefIds": [
+           "PAX2"
+          ],
+          "price": {
+           "totalAmount": {
+            "currencyCode": "INR"
+           },
+           "baseAmount": {
+            "currencyCode": "INR"
+           }
+          }
+         }
+        ]
+       },
+       "old": {
+        "price": {
+         "totalAmount": {
+          "currencyCode": "INR",
+          "units": "51839"
+         },
+         "baseAmount": {
+          "currencyCode": "INR",
+          "units": "43470"
+         },
+         "taxSummaries": [
+          {
+           "totalTaxAmount": {
+            "currencyCode": "INR",
+            "units": "12716"
+           }
+          }
+         ]
+        },
+        "fareDetails": [
+         {
+          "paxRefIds": [
+           "PAX2"
+          ],
+          "price": {
+           "totalAmount": {
+            "currencyCode": "INR",
+            "units": "51839"
+           },
+           "taxSummaries": [
+            {
+             "totalTaxAmount": {
+              "currencyCode": "INR",
+              "units": "12716"
+             },
+             "breakdown": [
+              {
+               "taxCode": "BD",
+               "amount": {
+                "currencyCode": "INR",
+                "units": "379"
+               }
+              },
+              {
+               "taxCode": "E5",
+               "amount": {
+                "currencyCode": "INR",
+                "units": "336"
+               }
+              },
+              {
+               "taxCode": "OW",
+               "amount": {
+                "currencyCode": "INR",
+                "units": "1892"
+               }
+              },
+              {
+               "taxCode": "P7",
+               "amount": {
+                "currencyCode": "INR",
+                "units": "929"
+               }
+              },
+              {
+               "taxCode": "P8",
+               "amount": {
+                "currencyCode": "INR",
+                "units": "929"
+               }
+              },
+              {
+               "taxCode": "UT",
+               "amount": {
+                "currencyCode": "INR",
+                "units": "3027"
+               }
+              },
+              {
+               "taxCode": "L7",
+               "amount": {
+                "currencyCode": "INR",
+                "units": "773"
+               }
+              },
+              {
+               "taxCode": "OP",
+               "amount": {
+                "currencyCode": "INR",
+                "units": "716"
+               }
+              },
+              {
+               "taxCode": "SG",
+               "amount": {
+                "currencyCode": "INR",
+                "units": "3534"
+               }
+              },
+              {
+               "taxCode": "Z2",
+               "amount": {
+                "currencyCode": "INR",
+                "units": "201"
+               }
+              }
+             ]
+            }
+           ]
+          }
+         }
+        ]
+       }
+      }
+     },
+     {
+      "offerItemId": "SQ618DRAY7W00-VOID-3",
+      "existingOrderItems": [
+       {
+        "orderItemRefId": "SQ618DRAY7W00_AIR-1-2-PAX4--PAX4"
+       }
+      ],
+      "priceDifferential": {
+       "differentialType": "VOID",
+       "diff": {
+        "price": {
+         "totalAmount": {
+          "currencyCode": "INR",
+          "units": "-40547",
+          "nanos": -500000000
+         },
+         "dueByAirlineAmount": {
+          "currencyCode": "INR",
+          "units": "40547",
+          "nanos": 500000000
+         }
+        },
+        "fareDetails": [
+         {
+          "paxRefIds": [
+           "PAX4"
+          ],
+          "price": {
+           "totalAmount": {
+            "currencyCode": "INR",
+            "units": "-40547",
+            "nanos": -500000000
+           },
+           "dueByAirlineAmount": {
+            "currencyCode": "INR",
+            "units": "40547",
+            "nanos": 500000000
+           }
+          }
+         }
+        ]
+       },
+       "new": {
+        "price": {
+         "totalAmount": {
+          "currencyCode": "INR"
+         },
+         "baseAmount": {
+          "currencyCode": "INR"
+         },
+         "taxSummaries": [
+          {
+           "totalTaxAmount": {
+            "currencyCode": "INR"
+           }
+          }
+         ]
+        },
+        "fareDetails": [
+         {
+          "paxRefIds": [
+           "PAX4"
+          ],
+          "price": {
+           "totalAmount": {
+            "currencyCode": "INR"
+           },
+           "baseAmount": {
+            "currencyCode": "INR"
+           }
+          }
+         }
+        ]
+       },
+       "old": {
+        "price": {
+         "totalAmount": {
+          "currencyCode": "INR",
+          "units": "40547",
+          "nanos": 500000000
+         },
+         "baseAmount": {
+          "currencyCode": "INR",
+          "units": "32605"
+         },
+         "taxSummaries": [
+          {
+           "totalTaxAmount": {
+            "currencyCode": "INR",
+            "units": "11203"
+           }
+          }
+         ]
+        },
+        "fareDetails": [
+         {
+          "paxRefIds": [
+           "PAX4"
+          ],
+          "price": {
+           "totalAmount": {
+            "currencyCode": "INR",
+            "units": "40547",
+            "nanos": 500000000
+           },
+           "taxSummaries": [
+            {
+             "totalTaxAmount": {
+              "currencyCode": "INR",
+              "units": "11203"
+             },
+             "breakdown": [
+              {
+               "taxCode": "BD",
+               "amount": {
+                "currencyCode": "INR",
+                "units": "379"
+               }
+              },
+              {
+               "taxCode": "E5",
+               "amount": {
+                "currencyCode": "INR",
+                "units": "336"
+               }
+              },
+              {
+               "taxCode": "OW",
+               "amount": {
+                "currencyCode": "INR",
+                "units": "1892"
+               }
+              },
+              {
+               "taxCode": "P7",
+               "amount": {
+                "currencyCode": "INR",
+                "units": "929"
+               }
+              },
+              {
+               "taxCode": "P8",
+               "amount": {
+                "currencyCode": "INR",
+                "units": "929"
+               }
+              },
+              {
+               "taxCode": "UT",
+               "amount": {
+                "currencyCode": "INR",
+                "units": "1514"
+               }
+              },
+              {
+               "taxCode": "L7",
+               "amount": {
+                "currencyCode": "INR",
+                "units": "773"
+               }
+              },
+              {
+               "taxCode": "OP",
+               "amount": {
+                "currencyCode": "INR",
+                "units": "716"
+               }
+              },
+              {
+               "taxCode": "SG",
+               "amount": {
+                "currencyCode": "INR",
+                "units": "3534"
+               }
+              },
+              {
+               "taxCode": "Z2",
+               "amount": {
+                "currencyCode": "INR",
+                "units": "201"
+               }
+              }
+             ]
+            }
+           ]
+          }
+         }
+        ]
+       }
+      }
+     }
+    ],
+    "offerExpirationTimeLimit": "2026-12-28T19:13:19.499890494Z",
+    "totalPrice": {
+     "totalAmount": {
+      "currencyCode": "INR",
+      "units": "98456",
+      "nanos": 500000000
+     },
+     "baseAmount": {
+      "currencyCode": "INR",
+      "units": "80445"
+     },
+     "taxSummaries": [
+      {
+       "totalTaxAmount": {
+        "currencyCode": "INR",
+        "units": "26056"
+       }
+      }
+     ],
+     "surcharges": [
+      {
+       "totalAmount": {
+        "currencyCode": "INR"
+       }
+      }
+     ],
+     "discounts": [
+      {
+       "amount": {
+        "currencyCode": "INR",
+        "units": "8044",
+        "nanos": 500000000
+       }
+      }
+     ]
+    }
+   }
+  }
+ }
+}

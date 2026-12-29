@@ -51,9 +51,9 @@ def mask_answer(body: bytes) -> str:
 
 
 # Who the passenger is stays out of supplier logs (same rule as utils/masking.py)
-_PERSON_KEYS = re.compile(r"^given(_?name)?$|sur_?name|(first|last|middle|full|passenger|travell?er|pax|holder|contact)_?name"
+_PERSON_KEYS = re.compile(r"^given(_?names?)?$|sur_?name|(first|last|middle|full|passenger|travell?er|pax|holder|contact)_?name"
                           r"|birth|membership_?id|^remarks?$", re.IGNORECASE)
-_PERSON_GROUPS = re.compile(r"^((travel|identity)_?)?documents?$|e?mail|phone|contact_?numbers?$", re.IGNORECASE)
+_PERSON_GROUPS = re.compile(r"^((travel|identity)_?)?doc(ument)?s?$|address(es)?$|e?mail|phone|contact_?numbers?$", re.IGNORECASE)
 _PERSON_SERVICES = re.compile(r"^(DOC[SOA]|CTC\w|INFT|FOID|CHLD)$")
 _PERSON_LINES = re.compile(r"\b(DOC[SOA]|CTC[A-Z]|INFT|FOID|CHLD)\b[\s/:-].*")
 

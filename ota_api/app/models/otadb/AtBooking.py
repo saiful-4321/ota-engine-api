@@ -1,6 +1,6 @@
 import uuid
 from sqlalchemy import Column, String, Integer, DECIMAL, NUMERIC, TIMESTAMP, ForeignKey, Enum, BigInteger, Boolean, text
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import relationship, validates
 from databases.database import OtaDbBase
 from app.utils.clock import local_now
 
@@ -87,3 +87,9 @@ class AtBooking(OtaDbBase):
     supplier_transactions = relationship("SupplierTransaction", back_populates="booking")
     history               = relationship("AtBookingStatusHistory", back_populates="booking")
     audit_events          = relationship("AtAuditEvent", back_populates="booking")
+
+    @validates("status")
+    def _same_booking_status(self, _, status):
+        """The back office reads booking_status first: without this a ticketed booking still offers "Issue Ticket"."""
+        self.booking_status = status
+        return status

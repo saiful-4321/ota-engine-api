@@ -244,6 +244,25 @@ def _tp_offer_details(pbo: Dict[str, Any], products: Dict[str, Any], brands: Dic
     }
 
 
+def _tp_passenger_rows(price: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """
+    One row per passenger type: count and one passenger's base, tax and tax codes. [] when the rows do not add up to the total:
+    commission and a refund of one passenger are shared out by these, so a fare that is not understood is not used.
+    """
+    rows, total = [], 0
+    for part in _as_list(price.get("PriceBreakdown")):
+        amount, count = part.get("Amount") or {}, int(part.get("quantity") or 0)
+        one = amount.get("Total") or 0
+        base = amount.get("Base") or 0
+        taxes: Dict[str, float] = {}
+        for tax in _as_list((amount.get("Taxes") or {}).get("Tax")):
+            taxes[tax.get("taxCode")] = taxes.get(tax.get("taxCode"), 0) + (tax.get("value") or 0)
+        rows.append({"type": part.get("requestedPassengerType"), "count": count, "base": base, "tax": round(one - base, 2),
+                     "taxes": taxes, "total": one, "currency": (amount.get("CurrencyCode") or {}).get("value")})
+        total += count * one
+    return rows if rows and abs(total - (price.get("TotalPrice") or 0)) <= 1 else []
+
+
 _MOST_TRIPS = 500     # journeys that all fit each other multiply quickly
 
 
@@ -306,6 +325,7 @@ def _tp_trip(offers: Any, trace_id: str, cpo_id: str) -> Dict[str, Any]:
         "baseFare": price["base_fare"],
         "taxes": price["taxes"],
         "currency": price["currency"],
+        "fareBreakdown": _tp_passenger_rows(price["price_detail"]),
         "stops": first["stops_list"],
         "journeyDate": legs[0]["departure"].get("date", ""),
         "isRefundable": _merge_refundable(*(d["refundable"] for d in details)),
@@ -780,6 +800,7 @@ def format_pricing_response(travelport_response: Dict[str, Any]) -> Dict[str, An
             "tax_amount": total_taxes,
             "currency": currency,
             "taxBreakdown": tax_breakdown,
+            "fareBreakdown": _tp_passenger_rows(price_obj),
             "baggage": baggage_info,
             "penalties": penalties_info,
             "itinerary": itinerary

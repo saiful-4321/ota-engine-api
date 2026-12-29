@@ -51,6 +51,7 @@ except ImportError:          # pragma: no cover - depends on deployment order
 from app.helpers.flight.passenger_fares import passenger_fares
 from app.helpers.flight.passenger_rules import check_passengers
 from app.helpers.flight.registry import resolve_request_service, resolve_supplier, resolve_booking_supplier
+from app.helpers.flight.search import bdt_rates
 from app.helpers.flight.ticket_rules import assert_live_ticket, assert_voidable, recorded_number, ticket_digits
 from app.helpers.flight_policy.service import refuse_closed_exchange, refuse_closed_issue, refuse_closed_trip
 from app.helpers.pricing.service import (
@@ -149,13 +150,13 @@ def price_flight(request: FlightPricingRequest, query_supplier: Optional[str], c
             # Live pricing: the agency's net fare at the fresh supplier price
             formatted["agent_pricing"] = price_quote(request.flight_segments, _fare_totals(quoted),
                                                      booking_pax(request.passengers), _supplier_id(svc), agency_id,
-                                                     full=caller.sees_full_pricing)
+                                                     full=caller.sees_full_pricing, fare_breakdown=quoted.get("fareBreakdown"))
     return formatted
 
 
 # ── Booking ──────────────────────────────────────────────────────────────────
 
-_PRICING_HINTS = ("fareBreakdown", "validatingCarrier", "fareType", "fare_type")
+_PRICING_HINTS = ("fareBreakdown", "validatingCarrier", "fareType", "fare_type", "refundable")
 
 
 def _verified_booking_price(svc: Any, request: FlightBookingRequest, response: Dict[str, Any]):
@@ -189,8 +190,9 @@ def _verified_booking_price(svc: Any, request: FlightBookingRequest, response: D
         "tax_amount": booked.get("tax_amount") or 0,
         "currency":   currency,
         "trip_type":  request.price_info.get("trip_type") or request.price_info.get("tripType"),
-        # Descriptive only, for pricing: the breakdown is used only if it adds up to the supplier's total
+        # Descriptive only: the breakdown is used only if it adds up to the supplier's total
         **{k: request.price_info[k] for k in _PRICING_HINTS if request.price_info.get(k) is not None},
+        **({"fareBreakdown": booked["fareBreakdown"]} if booked.get("fareBreakdown") else {}),      # the supplier's own comes first
     }})
     return price_check, log_request
 
@@ -670,20 +672,20 @@ def issue_ticket(request: TicketingRequest, query_supplier: Optional[str], calle
 def void_ticket(request: VoidTicketRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
     user_id = caller.user_id
     snapshot = _booking(request.pnr, caller, "void")
-    number = assert_voidable(snapshot, request.ticket_number)
-    booking_id = int(snapshot["booking_id"])
-    _refuse_while_returning(booking_id, [number])
+    chosen = list(dict.fromkeys(assert_voidable(snapshot, n) for n in [request.ticket_number, *request.also_voiding]))
+    number, booking_id = chosen[0], int(snapshot["booking_id"])
+    _refuse_while_returning(booking_id, chosen)
     svc = resolve_request_service(request, query_supplier, snapshot, post_booking=True,
                                   system_job=caller is BACKGROUND)   # pay-later auto-void always runs (PM-R3-4)
     ctx = Context.from_caller(caller)
     try:
         response = svc.void_ticket(request)
     except Exception as exc:
-        if money_hooks.is_unknown_outcome(exc):      # the resolver job asks the supplier; no money moves until then
-            outcomes.record_unknown(
+        for asked in getattr(exc, "tickets", [number]) if money_hooks.is_unknown_outcome(exc) else []:
+            outcomes.record_unknown(                 # the resolver job asks the supplier; no money moves until then
                 "void", pnr=request.pnr, booking_id=booking_id, agency_id=snapshot.get("agency_id"),
                 supplier_code=svc.supplier_code, supplier_id=snapshot.get("supplier_id"), error=exc,
-                payload={"ticket_number": number, "tickets_before": [number], "ctx": ctx.to_dict(),
+                payload={"ticket_number": asked, "tickets_before": [asked], "ctx": ctx.to_dict(),
                          "cancel_itinerary": request.cancel_itinerary})
         raise
 
@@ -691,15 +693,19 @@ def void_ticket(request: VoidTicketRequest, query_supplier: Optional[str], calle
     if errors:
         return {"status": "error", "message": "Void failed", "errors": errors}
 
-    return {"supplier_response": response, **finish_void(svc, snapshot, request.pnr, number, request.cancel_itinerary, ctx, user_id)}
+    together = response.get("voided_tickets") if isinstance(response, dict) else None
+    numbers = [n for n in chosen if n in together] if together else [number]
+    return {"supplier_response": response, **finish_void(svc, snapshot, request.pnr, numbers, request.cancel_itinerary, ctx, user_id)}
 
 
-def finish_void(svc: Any, snapshot: Dict[str, Any], pnr: str, number: str, cancel_itinerary: bool, ctx: Context,
+def finish_void(svc: Any, snapshot: Dict[str, Any], pnr: str, numbers: List[str], cancel_itinerary: bool, ctx: Context,
                 user_id: Optional[str]) -> Dict[str, Any]:
-    """The airline voided the ticket: record it, give the money back, and release the seats after the last ticket."""
-    body: Dict[str, Any] = {"status": "success", "message": f"Ticket {number} voided", "itinerary_cancelled": False}
+    """The airline voided the tickets: record it, give the money back, and release the seats after the last ticket."""
+    done = {ticket_digits(n) for n in numbers}
+    body: Dict[str, Any] = {"status": "success", "message": f"Ticket {', '.join(numbers)} voided", "voided_tickets": numbers,
+                            "itinerary_cancelled": False}
     try:
-        remaining: Optional[List[str]] = [t for t in _live_tickets(svc, pnr, snapshot) if t != ticket_digits(number)]
+        remaining: Optional[List[str]] = [t for t in _live_tickets(svc, pnr, snapshot) if t not in done]
     except Exception as exc:
         # The void itself succeeded — only the follow-up check failed; never cancel without knowing
         remaining = None
@@ -707,13 +713,13 @@ def finish_void(svc: Any, snapshot: Dict[str, Any], pnr: str, number: str, cance
                   source="flight.operations.void_ticket", type="warning")
 
     body["record_saved"] = log_ticket_status_change(
-        pnr, [number], "VOIDED", "VOID",
+        pnr, numbers, "VOIDED", "VOID",
         user_id=user_id, booking_status="VOIDED" if remaining == [] else None,
     )
     body["remaining_tickets"] = remaining
 
-    # Credit back exactly what this ticket was charged (the other tickets on the PNR stay charged)
-    body["wallet"] = money_hooks.voided(int(snapshot["booking_id"]), [number], remaining == [], ctx)
+    # Credit back exactly what these tickets were charged (the other tickets on the PNR stay charged)
+    body["wallet"] = money_hooks.voided(int(snapshot["booking_id"]), numbers, remaining == [], ctx)
 
     # A voided PNR still holds its seats: release them, or the airline charges a no-show (ADM)
     if remaining == [] and cancel_itinerary:
@@ -911,6 +917,7 @@ def quote_exchange(request: ExchangeQuoteRequest, query_supplier: Optional[str],
     tickets = _quoted_tickets(svc, snapshot)
     if isinstance(body, dict):
         body["exchange"]["exchanges_all_travellers"] = all_travellers
+        body["exchange"]["bdt_rate"] = bdt_rates([quote]).get(quote["currency"])      # 1 unit = X BDT, to show the price in BDT
         if snapshot:
             body["our_fee"] = money_hooks.fee_preview("reissue", snapshot.get("booking_id"), snapshot.get("agency_id"),
                                                       quote.get("amount"), quote.get("currency") or "BDT",
@@ -1239,12 +1246,15 @@ def cancel_unpaid(row: Dict[str, Any]) -> Dict[str, Any]:
     if row["mode"] == "void":
         for number in tickets:
             assert_voidable(snapshot, number)
-        for i, number in enumerate(tickets):
+        left = list(tickets)
+        while left:
             # Cancel the itinerary with the last void only, so the PNR stays until every ticket is voided
-            last = i == len(tickets) - 1
-            body = void_ticket(VoidTicketRequest(pnr=pnr, ticket_number=number, cancel_itinerary=last), None, BACKGROUND)
+            number, others = left[0], left[1:]
+            body = void_ticket(VoidTicketRequest(pnr=pnr, ticket_number=number, also_voiding=others,
+                                                 cancel_itinerary=not others), None, BACKGROUND)
             if body.get("status") != "success":
                 raise ValueError(f"Void of {number} failed: {body.get('errors') or body.get('message')}")
+            left = [n for n in others if n not in (body.get("voided_tickets") or [])]
         return {"status": "voided", "tickets": tickets}
 
     for number in tickets:

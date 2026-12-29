@@ -9,6 +9,7 @@ from unittest import mock
 
 import requests
 
+from app.helpers.flight import outcomes
 from app.helpers.finance.hooks import is_unknown_outcome
 from app.helpers.flight import operations
 from app.helpers.flight.user_errors import describe
@@ -194,6 +195,24 @@ class SabreTest(SupplierTestCase):
             with self.subTest(name):
                 self.server.answers["POST /v2.4.0/passenger/records"] = answer
                 self.assertUnknown(self.service.create_pnr, booking_request())
+
+
+
+class SettledReissueTest(unittest.TestCase):
+    """A reissue without an answer that turns out to be done is recorded with the name on each new ticket."""
+
+    @mock.patch("app.helpers.flight.operations.record_residuals", return_value=[])
+    @mock.patch("app.helpers.finance.hooks.reissued", return_value={})
+    @mock.patch("app.helpers.flight.logger.log_reissue", return_value=True)
+    def test_every_new_ticket_keeps_its_passenger(self, log_reissue, *_):
+        holders = {"1570000000011": "KHAN CHILD", "1570000000012": "KHAN RAHIM"}
+        supplier = SimpleNamespace(issued_tickets=lambda pnr: list(holders), ticket_holders=lambda pnr: holders)
+        row = {"pnr": "ABC123", "booking_id": 5, "quote_id": None}
+        details = {"original_ticket_number": "1570000000001", "tickets_before": ["1570000000001", "1570000000002"],
+                   "amount": 100, "currency": "BDT"}
+
+        self.assertEqual(outcomes._resolve_reissue(row, details, supplier)["status"], outcomes.TICKETED)
+        self.assertEqual({t["TicketNumber"]: t["PassengerName"] for t in log_reissue.call_args.args[2]}, holders)
 
 
 class TravelportTest(SupplierTestCase):

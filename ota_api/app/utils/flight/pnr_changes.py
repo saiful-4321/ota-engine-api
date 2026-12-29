@@ -69,3 +69,19 @@ def check_split(view: Dict[str, Any], moving: List[int]) -> None:
                              f"{infants} infant(s) and {adults} adult(s)")
         if group and adults == 0 and all(p["type"] in ("CNN", "CHD", "INF") for p in group):
             raise ValueError(f"The {side} PNR would have no adult passenger")
+
+
+def check_same_passengers(ours: Dict[str, Any], view: Dict[str, Any]) -> None:
+    """Positions are sent from our records; the airline's list must hold the same people in the same order."""
+    def names(passengers):
+        return [(_letters(p.get("last_name")), _letters(p.get("first_name"))) for p in passengers]
+
+    here, there = names(ours["passengers"]), names(view["passengers"])
+    # Airlines join the title to the first name (RAHIMMR)
+    if len(here) != len(there) or any(a[0] != b[0] or not b[1].startswith(a[1]) for a, b in zip(here, there)):
+        raise ValueError(f"The passengers of {view['pnr']} at the airline are not the same as in our records, so nothing "
+                         f"was split. Check the PNR with the airline.")
+
+
+def _letters(name: Any) -> str:
+    return "".join(c for c in str(name or "").upper() if c.isalpha())

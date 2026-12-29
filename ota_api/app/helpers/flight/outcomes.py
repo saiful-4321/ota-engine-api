@@ -261,7 +261,9 @@ def _resolve_reissue(row: Dict[str, Any], p: Dict[str, Any], svc: Any) -> Dict[s
     if original not in live and new:
         exchanged = sorted(before - live) or [original]
         recorded: Dict[str, Any] = {}
-        saved = log_reissue(pnr, exchanged, [{"TicketNumber": t} for t in new], p.get("new_flight_segments") or [],
+        holders = _holders(svc, pnr)
+        saved = log_reissue(pnr, exchanged, [{"TicketNumber": t, "PassengerName": holders.get(t, "")} for t in new],
+                            p.get("new_flight_segments") or [],
                             p["amount"], p["currency"], supplier_reference=p.get("pqr_number"),
                             user_id=ctx.actor_id, replaced_segments=p.get("replaced_segments"), out=recorded,
                             breakdown=p.get("breakdown"))
@@ -378,7 +380,7 @@ def _resolve_void(row: Dict[str, Any], p: Dict[str, Any], svc: Any) -> Dict[str,
         return {"status": RELEASED, "reason": f"Ticket {number} is still live: the void did not happen. Void it again."}
 
     ctx = Context.from_dict(p.get("ctx"))
-    done = operations.finish_void(svc, get_booking_snapshot(pnr), pnr, number, bool(p.get("cancel_itinerary")), ctx, ctx.actor_id)
+    done = operations.finish_void(svc, get_booking_snapshot(pnr), pnr, [number], bool(p.get("cancel_itinerary")), ctx, ctx.actor_id)
     if not done["record_saved"]:
         raise RuntimeError(f"Ticket {number} is voided but could not be saved in our records.")
     if done.get("warning"):

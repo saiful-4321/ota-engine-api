@@ -1,0 +1,769 @@
+{
+ "vdcOrderId": "2403930",
+ "airOrders": [
+  {
+   "orderId": "QR1579WDANR00",
+   "ownerCode": "QR",
+   "orderItems": [
+    {
+     "orderItemId": "QR1579WDANR00_AIR-1-2-PAX2--PAX2",
+     "ownerCode": "QR",
+     "price": {
+      "totalAmount": {
+       "currencyCode": "INR",
+       "units": "102423"
+      },
+      "baseAmount": {
+       "currencyCode": "INR",
+       "units": "60710"
+      },
+      "taxSummaries": [
+       {
+        "totalTaxAmount": {
+         "currencyCode": "INR",
+         "units": "41713"
+        },
+        "breakdown": [
+         {
+          "taxCode": "YQ",
+          "amount": {
+           "currencyCode": "INR",
+           "units": "15242"
+          }
+         },
+         {
+          "taxCode": "YR",
+          "amount": {
+           "currencyCode": "INR",
+           "units": "3048"
+          }
+         },
+         {
+          "taxCode": "G4",
+          "amount": {
+           "currencyCode": "INR",
+           "units": "1524"
+          }
+         },
+         {
+          "taxCode": "PZ",
+          "amount": {
+           "currencyCode": "INR",
+           "units": "190"
+          }
+         },
+         {
+          "taxCode": "PZ",
+          "amount": {
+           "currencyCode": "INR",
+           "units": "190"
+          }
+         },
+         {
+          "taxCode": "QA",
+          "amount": {
+           "currencyCode": "INR",
+           "units": "1524"
+          }
+         },
+         {
+          "taxCode": "R9",
+          "amount": {
+           "currencyCode": "INR",
+           "units": "254"
+          }
+         },
+         {
+          "taxCode": "GB",
+          "amount": {
+           "currencyCode": "INR",
+           "units": "12771"
+          }
+         },
+         {
+          "taxCode": "UB",
+          "amount": {
+           "currencyCode": "INR",
+           "units": "6970"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "fareDetails": [
+      {
+       "paxRefIds": [
+        "PAX2"
+       ],
+       "price": {
+        "totalAmount": {
+         "currencyCode": "INR",
+         "units": "102423"
+        },
+        "baseAmount": {
+         "currencyCode": "INR",
+         "units": "60710"
+        },
+        "taxSummaries": [
+         {
+          "totalTaxAmount": {
+           "currencyCode": "INR",
+           "units": "41713"
+          },
+          "breakdown": [
+           {
+            "taxCode": "YQ",
+            "amount": {
+             "currencyCode": "INR",
+             "units": "15242"
+            }
+           },
+           {
+            "taxCode": "YR",
+            "amount": {
+             "currencyCode": "INR",
+             "units": "3048"
+            }
+           },
+           {
+            "taxCode": "G4",
+            "amount": {
+             "currencyCode": "INR",
+             "units": "1524"
+            }
+           },
+           {
+            "taxCode": "PZ",
+            "amount": {
+             "currencyCode": "INR",
+             "units": "190"
+            }
+           },
+           {
+            "taxCode": "PZ",
+            "amount": {
+             "currencyCode": "INR",
+             "units": "190"
+            }
+           },
+           {
+            "taxCode": "QA",
+            "amount": {
+             "currencyCode": "INR",
+             "units": "1524"
+            }
+           },
+           {
+            "taxCode": "R9",
+            "amount": {
+             "currencyCode": "INR",
+             "units": "254"
+            }
+           },
+           {
+            "taxCode": "GB",
+            "amount": {
+             "currencyCode": "INR",
+             "units": "12771"
+            }
+           },
+           {
+            "taxCode": "UB",
+            "amount": {
+             "currencyCode": "INR",
+             "units": "6970"
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "fareComponents": [
+        {
+         "priceClassRefId": "CLASSIC",
+         "paxSegmentRefIds": [
+          "SEG1"
+         ],
+         "fareBasisCode": "QJQAP7RE",
+         "fareType": "PUBL",
+         "cancelRestrictions": [
+          {
+           "allowedModificationInd": false,
+           "effectiveDateTime": "2027-08-20T01:10:00Z",
+           "fee": {
+            "amount": {
+             "currencyCode": "INR",
+             "units": "102423"
+            }
+           },
+           "journeyStageCode": "NO_SHOW"
+          },
+          {
+           "allowedModificationInd": true,
+           "expirationDateTime": "2027-08-20T01:10:00Z",
+           "fee": {
+            "amount": {
+             "currencyCode": "INR",
+             "units": "19890"
+            }
+           },
+           "journeyStageCode": "NO_SHOW"
+          },
+          {
+           "allowedModificationInd": false,
+           "fee": {
+            "amount": {
+             "currencyCode": "INR",
+             "units": "102423"
+            }
+           },
+           "journeyStageCode": "AFTER_DEP"
+          },
+          {
+           "allowedModificationInd": true,
+           "fee": {
+            "maxAmount": {
+             "currencyCode": "INR",
+             "units": "19890"
+            },
+            "minAmount": {
+             "currencyCode": "INR",
+             "units": "11565"
+            },
+            "approxInd": true
+           },
+           "journeyStageCode": "PRIOR_TO_DEP"
+          }
+         ],
+         "changeRestrictions": [
+          {
+           "allowedModificationInd": false,
+           "effectiveDateTime": "2027-08-20T01:10:00Z",
+           "fee": {
+            "amount": {
+             "currencyCode": "INR",
+             "units": "102423"
+            }
+           },
+           "journeyStageCode": "NO_SHOW"
+          },
+          {
+           "allowedModificationInd": true,
+           "expirationDateTime": "2027-08-20T01:10:00Z",
+           "fee": {
+            "amount": {
+             "currencyCode": "INR",
+             "units": "19890"
+            }
+           },
+           "journeyStageCode": "NO_SHOW"
+          },
+          {
+           "allowedModificationInd": false,
+           "fee": {
+            "amount": {
+             "currencyCode": "INR",
+             "units": "102423"
+            }
+           },
+           "journeyStageCode": "AFTER_DEP"
+          },
+          {
+           "allowedModificationInd": true,
+           "fee": {
+            "maxAmount": {
+             "currencyCode": "INR",
+             "units": "19890"
+            },
+            "minAmount": {
+             "currencyCode": "INR"
+            },
+            "approxInd": true
+           },
+           "journeyStageCode": "PRIOR_TO_DEP"
+          }
+         ],
+         "cabin": {
+          "cabinCode": "Y",
+          "cabinName": "ECO"
+         },
+         "rbd": "Q"
+        },
+        {
+         "priceClassRefId": "CLASSIC",
+         "paxSegmentRefIds": [
+          "SEG2"
+         ],
+         "fareBasisCode": "NHQAR1RE",
+         "fareType": "PUBL",
+         "cancelRestrictions": [
+          {
+           "allowedModificationInd": true,
+           "effectiveDateTime": "2027-08-26T08:05:00Z",
+           "fee": {
+            "amount": {
+             "currencyCode": "INR",
+             "units": "19890"
+            }
+           },
+           "journeyStageCode": "NO_SHOW"
+          },
+          {
+           "allowedModificationInd": true,
+           "expirationDateTime": "2027-08-26T08:05:00Z",
+           "fee": {
+            "amount": {
+             "currencyCode": "INR",
+             "units": "19890"
+            }
+           },
+           "journeyStageCode": "NO_SHOW"
+          },
+          {
+           "allowedModificationInd": true,
+           "fee": {
+            "maxAmount": {
+             "currencyCode": "INR",
+             "units": "19890"
+            },
+            "minAmount": {
+             "currencyCode": "INR",
+             "units": "11565"
+            },
+            "approxInd": true
+           },
+           "journeyStageCode": "AFTER_DEP"
+          },
+          {
+           "allowedModificationInd": true,
+           "fee": {
+            "maxAmount": {
+             "currencyCode": "INR",
+             "units": "19890"
+            },
+            "minAmount": {
+             "currencyCode": "INR",
+             "units": "11565"
+            },
+            "approxInd": true
+           },
+           "journeyStageCode": "PRIOR_TO_DEP"
+          }
+         ],
+         "changeRestrictions": [
+          {
+           "allowedModificationInd": true,
+           "effectiveDateTime": "2027-08-26T08:05:00Z",
+           "fee": {
+            "amount": {
+             "currencyCode": "INR",
+             "units": "19890"
+            }
+           },
+           "journeyStageCode": "NO_SHOW"
+          },
+          {
+           "allowedModificationInd": true,
+           "expirationDateTime": "2027-08-26T08:05:00Z",
+           "fee": {
+            "amount": {
+             "currencyCode": "INR",
+             "units": "19890"
+            }
+           },
+           "journeyStageCode": "NO_SHOW"
+          },
+          {
+           "allowedModificationInd": true,
+           "fee": {
+            "maxAmount": {
+             "currencyCode": "INR",
+             "units": "19890"
+            },
+            "minAmount": {
+             "currencyCode": "INR"
+            },
+            "approxInd": true
+           },
+           "journeyStageCode": "AFTER_DEP"
+          },
+          {
+           "allowedModificationInd": true,
+           "fee": {
+            "maxAmount": {
+             "currencyCode": "INR",
+             "units": "19890"
+            },
+            "minAmount": {
+             "currencyCode": "INR"
+            },
+            "approxInd": true
+           },
+           "journeyStageCode": "PRIOR_TO_DEP"
+          }
+         ],
+         "cabin": {
+          "cabinCode": "Y",
+          "cabinName": "ECO"
+         },
+         "rbd": "N"
+        }
+       ],
+       "accountCode": "610831"
+      }
+     ],
+     "services": [
+      {
+       "serviceId": "SEG1_PAX2",
+       "paxRefId": "PAX2",
+       "serviceAssociation": {
+        "paxSegmentRef": {
+         "paxSegmentRefId": "SEG1"
+        }
+       }
+      },
+      {
+       "serviceId": "BQEXYVQ-BAGALLOW_1_SEG1_PAX2",
+       "paxRefId": "PAX2",
+       "serviceAssociation": {
+        "serviceDefRef": {
+         "orderFlightAssociations": {
+          "paxSegmentRef": {
+           "paxSegmentRefId": "SEG1"
+          }
+         },
+         "serviceDefRefId": "BAGALLOW_1_SEG1_PAX2"
+        }
+       }
+      },
+      {
+       "serviceId": "SEG2_PAX2",
+       "paxRefId": "PAX2",
+       "serviceAssociation": {
+        "paxSegmentRef": {
+         "paxSegmentRefId": "SEG2"
+        }
+       }
+      },
+      {
+       "serviceId": "MAKNSI6-BAGALLOW_1_SEG2_PAX2",
+       "paxRefId": "PAX2",
+       "serviceAssociation": {
+        "serviceDefRef": {
+         "orderFlightAssociations": {
+          "paxSegmentRef": {
+           "paxSegmentRefId": "SEG2"
+          }
+         },
+         "serviceDefRefId": "BAGALLOW_1_SEG2_PAX2"
+        }
+       }
+      }
+     ]
+    }
+   ],
+   "totalPrice": {
+    "totalAmount": {
+     "currencyCode": "INR",
+     "units": "102423"
+    }
+   },
+   "bookingRefs": [
+    {
+     "bookingId": "9WDANR",
+     "bookingEntity": {
+      "carrierCode": "QR"
+     },
+     "bookingRefType": "PNR_NUMBER"
+    }
+   ]
+  }
+ ],
+ "paymentFunctions": [
+  {
+   "orderAssociation": {
+    "orderRefId": "QR1579WDANR00",
+    "ownerCode": "QR",
+    "orderItemRefIds": [
+     "QR1579WDANR00_AIR-1-2-PAX2--PAX2"
+    ]
+   },
+   "paymentProcessingSummary": {
+    "paymentId": "PAYMENT-ID-J0HTDYK",
+    "typeCode": "CA",
+    "amount": {
+     "currencyCode": "INR",
+     "units": "102423"
+    },
+    "paymentStatus": "SUCCESSFUL"
+   }
+  }
+ ],
+ "ticketDocInfos": [
+  {
+   "paxRefId": "PAX2",
+   "tickets": [
+    {
+     "ticketNumber": "1572141760519",
+     "coupons": [
+      {
+       "couponNumber": "1",
+       "fareBasisCode": "QJQAP7RE",
+       "couponStatus": "OPEN",
+       "soldAirlineInfo": [
+        "SEG1"
+       ]
+      },
+      {
+       "couponNumber": "2",
+       "fareBasisCode": "NHQAR1RE",
+       "couponStatus": "OPEN",
+       "soldAirlineInfo": [
+        "SEG2"
+       ]
+      }
+     ],
+     "reportingType": "BSP",
+     "ticketDocType": "E_TICKET",
+     "bookletQty": 1
+    }
+   ],
+   "issueInfo": {
+    "issueDate": "2026-11-30",
+    "issueCarrier": {
+     "carrierCode": "QR"
+    }
+   }
+  }
+ ],
+ "dataMap": {
+  "passengers": {
+   "PAX2": {
+    "ptc": "ADT",
+    "individual": {
+     "titleName": "MR",
+     "givenNames": [
+      "JOHN"
+     ],
+     "surname": "SMITH",
+     "genderCode": "M",
+     "birthdate": "1981-10-20"
+    },
+    "loyaltyProgramAccounts": [
+     {
+      "loyaltyProgram": {
+       "programName": "CLID"
+      }
+     }
+    ],
+    "contactInfoRefId": "CPAX2"
+   }
+  },
+  "contactInfos": {
+   "CPAX2": {
+    "phone": [
+     {
+      "countryDialingCode": "+91",
+      "phoneNumber": "1700000000"
+     }
+    ],
+    "postalAddresses": [
+     {
+      "streetTexts": [
+       "MAIN STREET"
+      ],
+      "postalCode": "678004",
+      "cityName": "THRISSUR",
+      "countryCode": "IN"
+     }
+    ],
+    "emailAddresses": [
+     {
+      "emailAddressText": "JANE.SMITH@EXAMPLE.COM"
+     }
+    ]
+   }
+  },
+  "paxSegments": {
+   "SEG1": {
+    "datedMarketingSegmentRefId": "MS-SEG1"
+   },
+   "SEG2": {
+    "datedMarketingSegmentRefId": "MS-SEG2"
+   }
+  },
+  "paxJourneys": {
+   "DOH-LHR": {
+    "duration": "PT7H15M",
+    "paxSegmentRefIds": [
+     "SEG1"
+    ]
+   },
+   "LHR-DOH": {
+    "duration": "PT6H50M",
+    "paxSegmentRefIds": [
+     "SEG2"
+    ]
+   }
+  },
+  "originDestinations": {
+   "VDZ1L2Z": {
+    "origin": "LHR",
+    "dest": "DOH",
+    "paxJourneyRefIds": [
+     "LHR-DOH"
+    ]
+   },
+   "U8CBMGC": {
+    "origin": "DOH",
+    "dest": "LHR",
+    "paxJourneyRefIds": [
+     "DOH-LHR"
+    ]
+   }
+  },
+  "baggageAllowances": {
+   "FBA1": {
+    "type": "CHECKED",
+    "descText": "Checked.",
+    "weightAllowances": [
+     {
+      "unit": "KG",
+      "maxWeight": 30,
+      "totalMaxWeight": 30
+     }
+    ]
+   }
+  },
+  "serviceDefs": {
+   "BAGALLOW_1_SEG1_PAX2": {
+    "ownerCode": "QR",
+    "name": "BAG:Checked Bag Allowance",
+    "airlineTaxonomy": [
+     {
+      "feature": {
+       "location": "FLIGHT",
+       "category": "CHECKED_BAGGAGE",
+       "subCategory": "BAG"
+      },
+      "taxonomyCode": "13EC",
+      "descText": "BAG:Checked Bag Allowance"
+     }
+    ],
+    "serviceDefAssociation": {
+     "baggageAllowanceRefId": "FBA1"
+    },
+    "featuresDescs": [
+     {
+      "descTexts": [
+       "Checked Bag Allowance"
+      ]
+     }
+    ]
+   },
+   "BAGALLOW_1_SEG2_PAX2": {
+    "ownerCode": "QR",
+    "name": "BAG:Checked Bag Allowance",
+    "airlineTaxonomy": [
+     {
+      "feature": {
+       "location": "FLIGHT",
+       "category": "CHECKED_BAGGAGE",
+       "subCategory": "BAG"
+      },
+      "taxonomyCode": "13EC",
+      "descText": "BAG:Checked Bag Allowance"
+     }
+    ],
+    "serviceDefAssociation": {
+     "baggageAllowanceRefId": "FBA1"
+    },
+    "featuresDescs": [
+     {
+      "descTexts": [
+       "Checked Bag Allowance"
+      ]
+     }
+    ]
+   }
+  },
+  "priceClasses": {
+   "CLASSIC": {
+    "name": "ECONOMY CLASSIC",
+    "code": "CLASSIC"
+   }
+  },
+  "datedMarketingSegments": {
+   "MS-SEG1": {
+    "carrierCode": "QR",
+    "flightNumber": "11",
+    "dep": {
+     "stationCode": "DOH",
+     "schedDateTime": "2027-08-20T01:10"
+    },
+    "arrival": {
+     "stationCode": "LHR",
+     "terminalName": "4",
+     "schedDateTime": "2027-08-20T06:25"
+    },
+    "datedOperatingSegmentRefId": "OS-SEG1"
+   },
+   "MS-SEG2": {
+    "carrierCode": "QR",
+    "flightNumber": "6",
+    "dep": {
+     "stationCode": "LHR",
+     "terminalName": "4",
+     "schedDateTime": "2027-08-26T08:05"
+    },
+    "arrival": {
+     "stationCode": "DOH",
+     "schedDateTime": "2027-08-26T16:55"
+    },
+    "datedOperatingSegmentRefId": "OS-SEG2"
+   }
+  },
+  "datedOperatingSegments": {
+   "OS-SEG2": {
+    "carrierCode": "QR",
+    "datedOperatingLegRefIds": [
+     "OL-SEG2-1"
+    ],
+    "duration": "PT6H50M"
+   },
+   "OS-SEG1": {
+    "carrierCode": "QR",
+    "datedOperatingLegRefIds": [
+     "OL-SEG1-1"
+    ],
+    "duration": "PT7H15M"
+   }
+  },
+  "datedOperatingLegs": {
+   "OL-SEG2-1": {
+    "dep": {
+     "stationCode": "LHR",
+     "terminalName": "4",
+     "schedDateTime": "2027-08-26T08:05"
+    },
+    "arrival": {
+     "stationCode": "DOH",
+     "schedDateTime": "2027-08-26T16:55"
+    },
+    "aircraftType": "388"
+   },
+   "OL-SEG1-1": {
+    "dep": {
+     "stationCode": "DOH",
+     "schedDateTime": "2027-08-20T01:10"
+    },
+    "arrival": {
+     "stationCode": "LHR",
+     "schedDateTime": "2027-08-20T06:25"
+    },
+    "aircraftType": "388"
+   }
+  }
+ }
+}

@@ -1,0 +1,230 @@
+{
+ "reshopOffers": {
+  "RESHOP-OFFER-9aeb5160-5cc6-4693-b2ea-e798735c22fb": {
+   "offerId": "RESHOP-OFFER-9aeb5160-5cc6-4693-b2ea-e798735c22fb",
+   "ownerCode": "QR",
+   "deleteOrderItems": [
+    {
+     "offerItemId": "QR1579WDANR00-REFUND-1-1",
+     "existingOrderItems": [
+      {
+       "orderItemRefId": "QR1579WDANR00_AIR-1-2-PAX2--PAX2"
+      }
+     ],
+     "priceDifferential": {
+      "differentialType": "REFUND",
+      "diff": {
+       "price": {
+        "totalAmount": {
+         "currencyCode": "INR",
+         "units": "-102423"
+        },
+        "dueByAirlineAmount": {
+         "currencyCode": "INR",
+         "units": "90808"
+        }
+       },
+       "fareDetails": [
+        {
+         "paxRefIds": [
+          "PAX2"
+         ],
+         "price": {
+          "totalAmount": {
+           "currencyCode": "INR",
+           "units": "-102423"
+          },
+          "dueByAirlineAmount": {
+           "currencyCode": "INR",
+           "units": "90808"
+          }
+         }
+        }
+       ]
+      },
+      "new": {
+       "price": {
+        "totalAmount": {
+         "currencyCode": "INR"
+        },
+        "baseAmount": {
+         "currencyCode": "INR"
+        },
+        "taxSummaries": [
+         {
+          "totalTaxAmount": {
+           "currencyCode": "INR"
+          }
+         }
+        ]
+       },
+       "fareDetails": [
+        {
+         "paxRefIds": [
+          "PAX2"
+         ],
+         "price": {
+          "totalAmount": {
+           "currencyCode": "INR"
+          },
+          "baseAmount": {
+           "currencyCode": "INR"
+          }
+         }
+        }
+       ]
+      },
+      "old": {
+       "price": {
+        "totalAmount": {
+         "currencyCode": "INR",
+         "units": "102423"
+        },
+        "baseAmount": {
+         "currencyCode": "INR",
+         "units": "60710"
+        },
+        "taxSummaries": [
+         {
+          "totalTaxAmount": {
+           "currencyCode": "INR",
+           "units": "41713"
+          }
+         }
+        ]
+       },
+       "fareDetails": [
+        {
+         "paxRefIds": [
+          "PAX2"
+         ],
+         "price": {
+          "totalAmount": {
+           "currencyCode": "INR",
+           "units": "102423"
+          },
+          "taxSummaries": [
+           {
+            "totalTaxAmount": {
+             "currencyCode": "INR",
+             "units": "41713"
+            },
+            "breakdown": [
+             {
+              "taxCode": "GB",
+              "amount": {
+               "currencyCode": "INR",
+               "units": "12771"
+              }
+             },
+             {
+              "taxCode": "G4",
+              "amount": {
+               "currencyCode": "INR",
+               "units": "1524"
+              }
+             },
+             {
+              "taxCode": "PZ",
+              "amount": {
+               "currencyCode": "INR",
+               "units": "190"
+              }
+             },
+             {
+              "taxCode": "PZ",
+              "amount": {
+               "currencyCode": "INR",
+               "units": "190"
+              }
+             },
+             {
+              "taxCode": "QA",
+              "amount": {
+               "currencyCode": "INR",
+               "units": "1524"
+              }
+             },
+             {
+              "taxCode": "R9",
+              "amount": {
+               "currencyCode": "INR",
+               "units": "254"
+              }
+             },
+             {
+              "taxCode": "UB",
+              "amount": {
+               "currencyCode": "INR",
+               "units": "6970"
+              }
+             },
+             {
+              "taxCode": "YQ",
+              "amount": {
+               "currencyCode": "INR",
+               "units": "15242"
+              }
+             },
+             {
+              "taxCode": "YR",
+              "amount": {
+               "currencyCode": "INR",
+               "units": "3048"
+              }
+             }
+            ]
+           }
+          ]
+         }
+        }
+       ]
+      }
+     }
+    }
+   ],
+   "offerExpirationTimeLimit": "2026-12-28T19:11:05.778058914Z",
+   "totalPrice": {
+    "totalAmount": {
+     "currencyCode": "INR",
+     "units": "102423"
+    },
+    "baseAmount": {
+     "currencyCode": "INR",
+     "units": "60710"
+    },
+    "taxSummaries": [
+     {
+      "totalTaxAmount": {
+       "currencyCode": "INR",
+       "units": "41713"
+      }
+     }
+    ],
+    "surcharges": [
+     {
+      "totalAmount": {
+       "currencyCode": "INR"
+      }
+     }
+    ]
+   },
+   "penaltyInfos": [
+    {
+     "penaltyInfoId": "PENALTY-INFO-SZQ7I4H--PAX2",
+     "offerItemRefId": "QR1579WDANR00-REFUND-1-1--PAX2",
+     "paxRefId": "PAX2",
+     "penaltyDetails": {
+      "type": "CANCELLATION",
+      "price": {
+       "totalAmount": {
+        "currencyCode": "INR",
+        "units": "11615"
+       }
+      }
+     }
+    }
+   ]
+  }
+ }
+}

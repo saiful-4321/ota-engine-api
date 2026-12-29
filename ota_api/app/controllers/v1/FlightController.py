@@ -193,7 +193,8 @@ def pnr_segments_cancel(request: SegmentCancelRequest, http_request: Request, su
     description=(
         "Moves the listed passengers to a new PNR (returned as `new_pnr`) so they can be changed, cancelled or "
         "refunded on their own. At least one passenger stays; lap infants stay with an adult. Travelport only "
-        "(Sabre returns 501)."
+        "(Sabre and Verteil return 501): split it with the supplier, then send the PNR it gave as `new_pnr`, and only "
+        "our records are divided. Fares, pricing and the wallet hold follow each passenger; nothing is charged."
     ),
 )
 @handle_errors

@@ -30,7 +30,9 @@ from app.models.flight_schemas import (
 from app.utils.clock import to_utc
 from app.utils.flight import format_cancel_response
 from app.utils.flight.deadlines import find_deadlines, in_local_time, parse_duration_minutes
-from app.utils.flight.pnr_changes import check_passengers, check_segments, check_split
+from app.utils.flight.pnr_changes import check_passengers, check_same_passengers, check_segments, check_split
+
+CLOSED_STATUSES = ("CANCELLED", "VOIDED", "REFUNDED", "EXPIRED", "FAILED")
 
 
 def _load(request: Any, query_supplier: Optional[str], caller: Caller, changes_trip: bool = False):
@@ -142,21 +144,57 @@ def _public_segment(s: Dict[str, Any]) -> Dict[str, Any]:
 
 @one_at_a_time
 def split_pnr(request: SplitPNRRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
-    svc, view = _load(request, query_supplier, caller, changes_trip=True)
-    check_split(view, request.passengers)
-    result = svc.split_pnr(request.pnr, request.passengers, view)
-    new_pnr = result["new_pnr"]
+    """
+    Moves passengers to a new PNR at the airline, then in our records. With `new_pnr` the airline (or the supplier's
+    own screen) has already split it, and only our records change.
+    """
+    snapshot = _booking(request.pnr, caller, job="reissue")
+    refuse_while_checking(snapshot)
+    if request.new_pnr and not (caller.is_our_staff or caller.is_staff):
+        raise PermissionError("Only our staff can enter a split that was made with the supplier")
+    ours = records.split_view(request.pnr)
+    _check_splittable(ours, snapshot, request)
 
-    body = _base(view, svc, f"Passenger(s) {', '.join(map(str, request.passengers))} moved to {new_pnr}")
-    body.update({
-        "new_pnr": new_pnr,
-        "moved_passengers": [_public_passenger(p) for p in view["passengers"] if p["number"] in request.passengers],
-        "remaining_passengers": [_public_passenger(p) for p in view["passengers"] if p["number"] not in request.passengers],
-        "record_saved": records.record_split(request.pnr, new_pnr, request.passengers, view, caller.user_id),
-    })
-    if not view["issued_tickets"]:
+    if request.new_pnr:
+        supplier_code, new_pnr = (snapshot or {}).get("supplier_code"), request.new_pnr
+    else:
+        svc = resolve_request_service(request, query_supplier, snapshot, post_booking=True)
+        view = svc.pnr_view(request.pnr)
+        check_same_passengers(ours, view)
+        supplier_code, new_pnr = svc.supplier_code, svc.split_pnr(request.pnr, request.passengers, view)["new_pnr"]
+
+    saved = records.record_split(request.pnr, new_pnr, request.passengers, caller.user_id)
+    if request.new_pnr and not saved:
+        raise ValueError("The split could not be saved, so nothing was changed. Try again, or tell our technical team.")
+    body = {
+        "status": "success", "message": f"Passenger(s) {', '.join(map(str, request.passengers))} moved to {new_pnr}",
+        "pnr": request.pnr, "supplier_code": supplier_code, "new_pnr": new_pnr, "new_booking": saved,
+        "moved_passengers": [_public_passenger(p) for p in ours["passengers"] if p["number"] in request.passengers],
+        "remaining_passengers": [_public_passenger(p) for p in ours["passengers"] if p["number"] not in request.passengers],
+        "record_saved": bool(saved),
+    }
+    if not saved:
+        body["warning"] = (f"The airline split the PNR and the new one is {new_pnr}, but it could not be saved here. "
+                           f"Don't split again: enter {new_pnr} as a split that is already done.")
+    if not ours["issued_tickets"]:
         body["next_step"] = f"Reprice both PNRs ({request.pnr} and {new_pnr}) before ticketing."
     return body
+
+
+def _check_splittable(ours: Optional[Dict[str, Any]], snapshot: Optional[Dict[str, Any]], request: SplitPNRRequest) -> None:
+    if not ours:
+        raise ValueError(f"PNR {request.pnr} is not in our records, so it can't be split here.")
+    check_split(ours, request.passengers)
+    if ours["status"] in CLOSED_STATUSES:
+        raise ValueError(f"This booking is {ours['status'].lower()}, so there is nothing to split.")
+    if ours["reissue_pending"]:
+        raise ValueError("A reissue on this booking is not finished. Finish it first, then split.")
+    if ours["issued_tickets"] and not all(p["ticketed"] for p in ours["passengers"]):
+        raise ValueError("Some passengers have a live ticket and others don't, so this booking can't be split here.")
+    if (snapshot or {}).get("pay_later_unpaid"):
+        raise ValueError("This booking was issued on pay later and is not paid yet. Collect the payment first, then split.")
+    if request.new_pnr and records.pnr_in_use(request.new_pnr):
+        raise ValueError(f"PNR {request.new_pnr} is already another booking in our records. Check the new PNR.")
 
 
 def _public_passenger(p: Dict[str, Any]) -> Dict[str, Any]:

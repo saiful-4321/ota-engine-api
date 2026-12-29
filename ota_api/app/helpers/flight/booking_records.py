@@ -8,12 +8,13 @@ Each returns True when saved, and never raises — a failed record is logged, th
 
 import datetime
 import uuid
-from decimal import Decimal
 from typing import Any, Dict, List, Optional, Set
 
 from sqlalchemy import and_, exists
 
 from app.helpers.common import get_ota_db_session, write_log
+from app.helpers.finance import split_booking
+from app.helpers.finance.store import Store
 from app.helpers.flight.logger import _find_booking, cancel_flights
 from app.models.otadb.AtAuditEvent import AtAuditEvent
 from app.models.otadb.AtBooking import AtBooking
@@ -22,6 +23,7 @@ from app.models.otadb.AtBookingPassenger import AtBookingPassenger
 from app.models.otadb.AtBookingSegment import AtBookingSegment
 from app.models.otadb.AtBookingStatusHistory import AtBookingStatusHistory
 from app.models.otadb.AtFlightTicket import AtFlightTicket
+from app.models.otadb.AtPricingSnapshot import AtPricingSnapshot
 
 UNTICKETED_STATUSES = ("CONFIRMED", "PENDING", "HOLD", "BOOKED")
 
@@ -137,55 +139,142 @@ def record_segments_cancelled(pnr: str, cancelled: List[Dict[str, Any]], user_id
     return _run(pnr, "SEGMENT_CANCEL", apply)
 
 
-def record_split(pnr: str, new_pnr: str, moved: List[int], view: Dict[str, Any], user_id: Optional[str]) -> bool:
+def split_view(pnr: str) -> Optional[Dict[str, Any]]:
+    """The passengers and tickets we hold, in the shape check_split reads. None when the PNR is not in our records."""
+    db = next(get_ota_db_session())
+    try:
+        booking = _find_booking(db, pnr)
+        if not booking:
+            return None
+        rows = _passengers_by_number(db, booking.id)
+        live = {t.passenger_id: t.ticket_number for t in db.query(AtFlightTicket).filter(
+            AtFlightTicket.booking_id == booking.id, AtFlightTicket.status == "ISSUED").all() if t.ticket_number}
+        waiting = db.query(AtFlightTicket).filter(AtFlightTicket.booking_id == booking.id,
+                                                  AtFlightTicket.status == "REISSUE_PENDING").count()
+        return {"pnr": pnr, "booking_id": booking.id, "status": str(booking.status or "").upper(),
+                "issued_tickets": list(live.values()), "reissue_pending": bool(waiting),
+                "passengers": [{"number": n, "type": str(p.type or p.passenger_type or "ADT").upper(),
+                                "first_name": p.first_name, "last_name": p.last_name, "ticketed": p.id in live}
+                               for n, p in rows.items()]}
+    finally:
+        db.close()
+
+
+def pnr_in_use(pnr: str) -> bool:
+    db = next(get_ota_db_session())
+    try:
+        return _find_booking(db, pnr) is not None
+    finally:
+        db.close()
+
+
+def record_split(pnr: str, new_pnr: str, moved: List[int], user_id: Optional[str]) -> Optional[Dict[str, Any]]:
     """
-    New booking for `new_pnr` holding the moved passengers (and their tickets), with a copy of the
-    itinerary. Amounts move pro rata by passenger count — reprice the new PNR for exact fares.
+    New booking for `new_pnr` with the moved passengers, their tickets, fares, recorded pricing and share of the
+    wallet hold, and a copy of the itinerary. Everything is saved together or not at all. Returns the new booking's
+    id and code, or None when it could not be saved.
     """
+    created: Dict[str, Any] = {}
+
     def apply(db, booking):
         rows = _passengers_by_number(db, booking.id)
-        total = len(rows) or len(view["passengers"]) or 1
-        share = Decimal(len(moved)) / Decimal(total)
-        money = ("base_fare", "tax_amount", "service_fee", "discount_amount", "total_amount", "other_charges", "commission_amount")
-        skip = {"id", "uuid", "code", "booking_reference", "pnr", "primary_pnr", "pnr_code", "supplier_booking_id",
-                "airline_pnr", "created_at", "updated_at"}
-        new = AtBooking(**{a.key: getattr(booking, a.key) for a in AtBooking.__mapper__.column_attrs if a.key not in skip})
-        new.uuid, new.code = str(uuid.uuid4()), f"BK-{uuid.uuid4().hex[:10].upper()}"
-        new.booking_reference = f"SN{uuid.uuid4().hex[:8].upper()}"
-        new.pnr = new.primary_pnr = new.pnr_code = new.supplier_booking_id = new_pnr
-        for m in money:
-            value = getattr(booking, m, None)
-            if value is not None:
-                moved_amount = (Decimal(str(value)) * share).quantize(Decimal("0.01"))
-                setattr(new, m, moved_amount)
-                setattr(booking, m, Decimal(str(value)) - moved_amount)
-        new.internal_notes = f"Split from {pnr}; amounts moved pro rata — reprice for exact fares"
+        moving = [rows[n] for n in moved]
+        store = Store(db)
+        division = split_booking.load(store, booking.id, [p.id for p in moving])
+
+        new = _copy_booking(booking, pnr, new_pnr)
+        _divide_booking_amounts(booking, new, division)
         db.add(new)
         db.flush()
+        _copy_itinerary(db, booking.id, new.id)
+        _divide_snapshots(db, booking.id, new.id, division, user_id)
+        split_booking.divide_holds(store, division, booking.id, new.id, pnr, new_pnr, user_id)
+        _move_passengers(db, new, moving, [p for n, p in rows.items() if n not in moved])
 
-        journeys = {}
-        for j in db.query(AtBookingJourney).filter(AtBookingJourney.booking_id == booking.id).all():
-            nj = AtBookingJourney(booking_id=new.id, journey_sequence=j.journey_sequence, direction=j.direction,
-                                  origin=j.origin, destination=j.destination, departure_date=j.departure_date)
-            db.add(nj)
-            db.flush()
-            journeys[j.id] = nj.id
-        seg_cols = [a.key for a in AtBookingSegment.__mapper__.column_attrs if a.key not in ("id", "booking_id", "journey_id", "created_at", "updated_at")]
-        for s in db.query(AtBookingSegment).filter(AtBookingSegment.booking_id == booking.id).all():
-            db.add(AtBookingSegment(booking_id=new.id, journey_id=journeys.get(s.journey_id),
-                                    **{k: getattr(s, k) for k in seg_cols}))
-
-        moved_ids = [rows[n].id for n in moved if n in rows]
-        for p in (rows[n] for n in moved if n in rows):
-            p.booking_id = new.id
-            p.is_lead = 1 if p.id == moved_ids[0] else 0
-        for t in db.query(AtFlightTicket).filter(AtFlightTicket.passenger_id.in_(moved_ids)).all() if moved_ids else []:
-            t.booking_id, t.pnr = new.id, new_pnr
-
-        details = {"pnr": pnr, "new_pnr": new_pnr, "moved_passengers": moved, "new_booking_id": new.id}
+        details = {"pnr": pnr, "new_pnr": new_pnr, "moved_passengers": moved, "booking_id": booking.id,
+                   "booking_code": booking.code, "new_booking_id": new.id, "new_booking_code": new.code,
+                   "names": [f"{p.first_name} {p.last_name}" for p in moving]}
         _audit(db, booking.id, "PNR_SPLIT", details, user_id)
         _audit(db, new.id, "PNR_SPLIT", details, user_id)
-    return _run(pnr, "PNR_SPLIT", apply)
+        created.update(id=new.id, code=new.code, pnr=new_pnr)
+    return created if _run(pnr, "PNR_SPLIT", apply) else None
+
+
+def _copy_booking(booking: AtBooking, pnr: str, new_pnr: str) -> AtBooking:
+    own = {"id", "uuid", "code", "booking_reference", "pnr", "primary_pnr", "pnr_code", "supplier_booking_id",
+           "airline_pnr", "created_at", "updated_at"}
+    new = AtBooking(**{a.key: getattr(booking, a.key) for a in AtBooking.__mapper__.column_attrs if a.key not in own})
+    new.uuid, new.code = str(uuid.uuid4()), f"BK-{uuid.uuid4().hex[:10].upper()}"
+    new.booking_reference = f"SN{uuid.uuid4().hex[:8].upper()}"
+    new.pnr = new.primary_pnr = new.pnr_code = new_pnr
+    # An order id built from the PNR (Verteil: SQ/SQ618<PNR>00) follows the new one
+    new.supplier_booking_id = str(booking.supplier_booking_id or pnr).replace(pnr, new_pnr)
+    new.airline_pnr = new_pnr if booking.airline_pnr == pnr else None
+    new.internal_notes = f"Split from {pnr}"
+    return new
+
+
+def _divide_booking_amounts(booking: AtBooking, new: AtBooking, division: split_booking.Division) -> None:
+    weights = {"base_fare": division.bases, "tax_amount": division.taxes, "total_amount": division.charges}
+    if not any(division.taxes):
+        weights["tax_amount"] = division.bases         # only the totals are known
+    for field in ("base_fare", "tax_amount", "total_amount", "service_fee", "discount_amount", "other_charges",
+                  "commission_amount"):
+        value = getattr(booking, field)
+        if value is not None:
+            stays, moves = division.part(value, weights.get(field, division.fares))
+            setattr(booking, field, stays)
+            setattr(new, field, moves)
+
+
+def _copy_itinerary(db, booking_id: int, new_id: int) -> None:
+    journeys = {}
+    for j in db.query(AtBookingJourney).filter(AtBookingJourney.booking_id == booking_id).all():
+        copied = AtBookingJourney(booking_id=new_id, journey_sequence=j.journey_sequence, direction=j.direction,
+                                  origin=j.origin, destination=j.destination, departure_date=j.departure_date)
+        db.add(copied)
+        db.flush()
+        journeys[j.id] = copied.id
+    columns = [a.key for a in AtBookingSegment.__mapper__.column_attrs
+               if a.key not in ("id", "booking_id", "journey_id", "created_at", "updated_at")]
+    for s in db.query(AtBookingSegment).filter(AtBookingSegment.booking_id == booking_id).order_by(AtBookingSegment.id).all():
+        db.add(AtBookingSegment(booking_id=new_id, journey_id=journeys.get(s.journey_id),
+                                **{k: getattr(s, k) for k in columns}))
+
+
+def _divide_snapshots(db, booking_id: int, new_id: int, division: split_booking.Division, user_id: Optional[str]) -> None:
+    """A snapshot is never edited: each booking gets a new version of the latest one of every kind the money code reads."""
+    own = {"id", "uuid", "booking_id", "version", "created_at", "supplier_total", "customer_total", "commission_total",
+           "tax_total", "pricing_metadata", "is_active", "status", "created_by"}
+    columns = [a.key for a in AtPricingSnapshot.__mapper__.column_attrs if a.key not in own]
+    saved = db.query(AtPricingSnapshot).filter(AtPricingSnapshot.booking_id == booking_id).order_by(AtPricingSnapshot.id).all()
+    latest = {s.operation: s for s in saved if s.operation in ("booking", "ticketing")}
+    version = max((s.version or 0 for s in saved), default=0)
+    pricing = split_booking.divide_pricing(division) if division.pricing else (None, None)
+
+    for number, old in enumerate(latest.values(), start=1):
+        totals = {field: division.part(getattr(old, field) or 0, weights) for field, weights in (
+            ("supplier_total", division.fares), ("customer_total", division.charges),
+            ("commission_total", division.fares), ("tax_total", division.taxes if any(division.taxes) else division.fares))}
+        for side, owner in enumerate((booking_id, new_id)):
+            metadata = dict(old.pricing_metadata or {})
+            if metadata.get("pricing"):
+                metadata["pricing"] = pricing[side]
+            db.add(AtPricingSnapshot(booking_id=owner, version=version + number if owner == booking_id else number,
+                                     is_active=old.is_active, status=old.status, created_by=str(user_id or "SYSTEM"),
+                                     pricing_metadata=metadata or None, **{f: t[side] for f, t in totals.items()},
+                                     **{k: getattr(old, k) for k in columns}))
+        old.is_active, old.status = False, "SUPERSEDED"
+
+
+def _move_passengers(db, new: AtBooking, moving: List[AtBookingPassenger], staying: List[AtBookingPassenger]) -> None:
+    for p in moving:
+        p.booking_id = new.id
+    for group in (moving, staying):
+        if not any(p.is_lead for p in group):
+            group[0].is_lead = 1
+    for t in db.query(AtFlightTicket).filter(AtFlightTicket.passenger_id.in_([p.id for p in moving])).all():
+        t.booking_id, t.pnr = new.id, new.pnr
 
 
 def booked_at(pnr: str) -> Optional[datetime.datetime]:

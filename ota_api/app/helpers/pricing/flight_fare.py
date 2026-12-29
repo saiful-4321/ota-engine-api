@@ -2,7 +2,7 @@
 Turns a flight into the `fare` and `search` the pricing evaluator reads.
 
 Only this file knows the flight dict's shape. Two kinds of flight come in:
-  - a search result: Sabre gives a breakdown per passenger type (fareBreakdown), Travelport only totals;
+  - a search result: fareBreakdown is the fare per passenger type, [] when it does not add up;
   - a booking: the segments the client sent, with the supplier's booked totals (booking_flight()).
 Without a breakdown the totals are split evenly over the adults.
 """
@@ -110,6 +110,14 @@ def _adult_taxes(flight: Dict[str, Any]) -> Dict[str, float]:
     return taxes
 
 
+def _known_taxes(row: Dict[str, Any]) -> Dict[str, float]:
+    """One passenger's tax codes. {} when they are more than the tax itself: AIT leaves some of them out of its base."""
+    taxes = row.get("taxes") if isinstance(row.get("taxes"), dict) else {}
+    amounts = {str(code).strip().upper(): _number(amount) for code, amount in taxes.items()}
+    fits = all(amount >= 0 for amount in amounts.values()) and sum(amounts.values()) <= _number(row.get("tax")) + BREAKDOWN_TOLERANCE
+    return amounts if fits else {}
+
+
 def _fare_from_breakdown(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     fare: Dict[str, Any] = {}
     for row in rows:
@@ -120,6 +128,9 @@ def _fare_from_breakdown(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
                 "base_fare": _number(row.get("base")),
                 "tax_fare": _number(row.get("tax")),
             }
+            taxes = _known_taxes(row)
+            if taxes:
+                fare[pax_type]["taxes"] = taxes
     for pax_type in ("child", "infant"):
         fare.setdefault(pax_type, _no_pax())
     return fare

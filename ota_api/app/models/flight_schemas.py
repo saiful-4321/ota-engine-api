@@ -370,10 +370,17 @@ class VoidTicketRequest(BaseModel):
         ),
     )
     supplier: Optional[str] = Field(None, description=_SUPPLIER_DESC)
+    also_voiding: List[str] = Field(default_factory=list, description=(
+        "The other tickets of this PNR chosen to be voided too. Some airlines (NDC) void all tickets of a PNR together: "
+        "then they are all voided by this one request and listed in `voided_tickets`."))
 
     @validator("ticket_number")
     def _check_ticket(cls, v):
         return _ticket(v)
+
+    @validator("also_voiding", each_item=True)
+    def _check_others(cls, v):
+        return _ticket(v, "also_voiding")
 
     @validator("pnr")
     def _check_pnr(cls, v):
@@ -718,6 +725,7 @@ class SegmentCancelRequest(BaseModel):
 class SplitPNRRequest(BaseModel):
     pnr: str = Field(..., description="PNR locator")
     passengers: List[int] = Field(..., min_items=1, max_items=8, description="Passenger positions to move to the new PNR")
+    new_pnr: Optional[str] = Field(None, description="Only when the airline has already split it: the new PNR. Our records are divided and the airline is not called")
     supplier: Optional[str] = Field(None, description=_SUPPLIER_DESC)
 
     @validator("pnr")
@@ -729,6 +737,14 @@ class SplitPNRRequest(BaseModel):
         if any(p < 1 for p in v):
             raise ValueError("'passengers' must be positive passenger positions")
         return sorted(_unique_positions(v, "passengers"))
+
+    @validator("new_pnr")
+    def _check_new_pnr(cls, v, values):
+        if v is None:
+            return None
+        if _pnr(v) == values.get("pnr"):
+            raise ValueError("'new_pnr' must be another PNR than the one being split")
+        return _pnr(v)
 
 
 class TicketingDeadlineRequest(BaseModel):
