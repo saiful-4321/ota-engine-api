@@ -261,7 +261,9 @@ def _resolve_reissue(row: Dict[str, Any], p: Dict[str, Any], svc: Any) -> Dict[s
     if original not in live and new:
         exchanged = sorted(before - live) or [original]
         recorded: Dict[str, Any] = {}
-        saved = log_reissue(pnr, exchanged, [{"TicketNumber": t} for t in new], p.get("new_flight_segments") or [],
+        holders = _holders(svc, pnr)
+        saved = log_reissue(pnr, exchanged, [{"TicketNumber": t, "PassengerName": holders.get(t, "")} for t in new],
+                            p.get("new_flight_segments") or [],
                             p["amount"], p["currency"], supplier_reference=p.get("pqr_number"),
                             user_id=ctx.actor_id, replaced_segments=p.get("replaced_segments"), out=recorded,
                             breakdown=p.get("breakdown"))
