@@ -1967,6 +1967,7 @@ def log_refund(
     tax: Any = 0,
     reason: Optional[str] = None,
     user_id: Optional[str] = None,
+    airline_cancelled: bool = False,
 ) -> bool:
     """Keeps an online refund in our records, in BDT (see return_records)."""
     db = next(get_ota_db_session())
@@ -1984,7 +1985,7 @@ def log_refund(
             AtFlightTicket.ticket_number.in_(ticket_numbers),
         ).all()
         rows = [{"id": t.id, "ticket_number": t.ticket_number, "total_amount": t.total_amount} for t in tickets]
-        refund = return_records.Refund(*in_bdt, reason=reason,
+        refund = return_records.Refund(*in_bdt, reason=reason, airline_cancelled=airline_cancelled,
                                        remarks=f"Supplier refund {currency} {amount} (kept by the airline {penalty})")
         return_records.save_refund(store, booking.id, rows, refund, user_id, "API")
         db.commit()

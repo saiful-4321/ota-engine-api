@@ -439,6 +439,8 @@ class RefundQuoteRequest(BaseModel):
     pnr: str = Field(..., description="The PNR containing the tickets")
     ticket_numbers: List[str] = Field(..., min_items=1, max_items=12, description="13-digit e-ticket numbers to refund")
     waiver_code: Optional[str] = Field(None, description="Airline waiver code, if one was granted")
+    airline_cancelled: bool = Field(False, description="The airline cancelled the flight: our markup goes back too and "
+                                                       "no refund fee is taken. Only our own staff may say so.")
     supplier: Optional[str] = Field(None, description=_SUPPLIER_DESC)
 
     @validator("pnr")

@@ -1134,6 +1134,12 @@ def _refuse_waiver(request: RefundQuoteRequest) -> None:
                          "enter it under Offline Tickets.")
 
 
+def _only_staff_say_airline_cancelled(request: RefundQuoteRequest, caller: Caller) -> None:
+    """It gives our markup back and drops our fee, so an agency can't decide it."""
+    if request.airline_cancelled and not caller.is_our_staff:
+        raise PermissionError("Only our staff can mark a refund as cancelled by the airline. Send a request to our team")
+
+
 def _refuse_while_returning(booking_id: int, numbers: List[str]) -> None:
     for number in numbers:
         if outcomes.return_is_open(booking_id, number):
@@ -1150,17 +1156,18 @@ def quote_refund(request: RefundQuoteRequest, query_supplier: Optional[str], cal
     snapshot = _booking(request.pnr, caller)
     numbers = [assert_live_ticket(snapshot, t, "refunded") for t in request.ticket_numbers]
     _refuse_waiver(request)
+    _only_staff_say_airline_cancelled(request, caller)
     booking_id = int(snapshot["booking_id"])
     _refuse_while_returning(booking_id, numbers)
     svc = resolve_request_service(request, query_supplier, snapshot, post_booking=True)
     live = svc.quote_refund(request)
     body = format_refund_response(live)
     # What reaches the wallet, so the agent sees it before confirming
-    body["our_fee"] = money_hooks.fee_preview("refund", booking_id, snapshot.get("agency_id"), live.get("amount"),
-                                              live.get("currency") or "BDT", len(numbers))
+    body["our_fee"] = None if request.airline_cancelled else money_hooks.fee_preview(
+        "refund", booking_id, snapshot.get("agency_id"), live.get("amount"), live.get("currency") or "BDT", len(numbers))
     body["wallet_preview"] = money_hooks.refund_preview(booking_id, snapshot.get("agency_id"), numbers, live.get("amount"),
                                                         live.get("currency") or "BDT", Context.from_caller(caller),
-                                                        tax=_tax_back(live))
+                                                        tax=_tax_back(live), airline_cancelled=request.airline_cancelled)
     return body
 
 
@@ -1170,6 +1177,7 @@ def refund_ticket(request: RefundTicketRequest, query_supplier: Optional[str], c
     # Sabre refunds by ticket number alone, so a number of another booking must never reach it
     numbers = [assert_live_ticket(snapshot, t, "refunded") for t in request.ticket_numbers]
     _refuse_waiver(request)
+    _only_staff_say_airline_cancelled(request, caller)
     booking_id = int(snapshot["booking_id"])
     _refuse_while_returning(booking_id, numbers)
     svc = resolve_request_service(request, query_supplier, snapshot, post_booking=True,
@@ -1188,7 +1196,8 @@ def refund_ticket(request: RefundTicketRequest, query_supplier: Optional[str], c
     # 3. Refund
     ctx = Context.from_caller(caller)
     terms = {"amount": live["amount"], "penalty": live["penalty"], "currency": live["currency"] or "BDT",
-             "breakdown": live.get("breakdown"), "reason": request.reason, "cancel_itinerary": request.cancel_itinerary}
+             "breakdown": live.get("breakdown"), "reason": request.reason, "cancel_itinerary": request.cancel_itinerary,
+             "airline_cancelled": request.airline_cancelled}
     try:
         response = svc.refund_ticket(request, live)
     except Exception as exc:
@@ -1208,12 +1217,13 @@ def finish_refund(svc: Any, snapshot: Dict[str, Any], pnr: str, numbers: List[st
     The airline refunded the tickets: pay the wallet, record it, and release the seats after the last ticket.
     The wallet goes first: it posts once however often this runs, so a REFUNDED ticket is always a paid one.
     """
+    airline_cancelled = bool(terms.get("airline_cancelled"))
     body["wallet"] = money_hooks.refunded(int(snapshot["booking_id"]), numbers, terms["amount"], terms["currency"], ctx,
-                                          tax=_tax_back(terms))
+                                          tax=_tax_back(terms), airline_cancelled=airline_cancelled)
     left = [t for t in snapshot.get("issued_tickets") or [] if t not in numbers]
     body["record_saved"] = log_refund(pnr, numbers, terms["amount"], terms["penalty"], terms["currency"],
                                       tax=_tax_back(terms), reason=terms.get("reason"),
-                                      user_id=user_id)
+                                      user_id=user_id, airline_cancelled=airline_cancelled)
     if left or not terms.get("cancel_itinerary") or snapshot.get("unflown_segments") == 0:
         return body
 

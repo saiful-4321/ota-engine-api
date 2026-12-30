@@ -1,6 +1,7 @@
 """Only a live ticket of this booking is voided, refunded or reissued: anything else is refused before the airline is asked."""
 
 import unittest
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest import mock
 
@@ -67,6 +68,18 @@ class TicketRulesTest(unittest.TestCase):
     def test_a_live_ticket_is_voided_and_refunded(self):
         self.assertEqual(self.void()["status"], "success")
         self.assertEqual(self.refund()["status"], "success")
+
+    def test_only_our_staff_say_that_the_airline_cancelled(self):
+        cancelled = RefundTicketRequest(pnr="ABC123", ticket_numbers=[LIVE], confirmed_refund_amount=9000, airline_cancelled=True)
+        agency_user = replace(STAFF, is_our_staff=False)
+        for action in (operations.refund_ticket, operations.quote_refund):
+            with self.assertRaisesRegex(PermissionError, "Only our staff"):
+                action(cancelled, None, agency_user)
+        self.assertEqual(self.airline.method_calls, [])
+
+        operations.refund_ticket(cancelled, None, replace(STAFF, is_our_staff=True))
+        self.assertTrue(self.hooks.refunded.call_args.kwargs["airline_cancelled"])
+        self.assertTrue(self.log_refund.call_args.kwargs["airline_cancelled"])
 
     def test_a_ticket_of_another_booking_is_refused(self):
         for action in (self.void, self.refund, self.quote_refund, self.quote_reissue):
