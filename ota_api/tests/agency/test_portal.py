@@ -8,6 +8,7 @@ from unittest import mock
 
 from sqlalchemy import text
 
+from app.controllers.v1.AgencyController import TicketRequest
 from app.helpers.agency import access, bookings, cancellation, contact, notices, profile, requests, wallet
 from app.helpers.finance import booking as ticket_money, postings
 from app.helpers.finance.store import finance_transaction
@@ -268,6 +269,12 @@ class RequestsTest(PortalTestCase):
             self.ask("issue", [], hold)
         self.execute("UPDATE agencies SET status = 'Active'")
         self.assertEqual(self.ask("issue", [], hold)["status"], "pending")
+
+    def test_a_request_takes_full_ticket_numbers_and_at_most_nine(self):
+        number = "1570032097634"
+        self.assertEqual(TicketRequest(type="refund", tickets=[number]).tickets, [number])
+        with self.assertRaises(ValueError):
+            TicketRequest(type="refund", tickets=[number] * 10)
 
     def test_a_reissue_price_is_accepted_once_and_staff_are_told(self):
         made = self.ask("reissue")

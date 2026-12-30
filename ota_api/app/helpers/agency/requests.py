@@ -50,7 +50,7 @@ def create(caller: Caller, booking_id: int, kind: str, tickets: List[str], note:
 
 
 def accept(caller: Caller, request_uuid: str) -> Dict[str, Any]:
-    """The agency agrees to the price of its reissue."""
+    """The agency agrees to the price of its reissue, or to what it gets back from its refund."""
     return _move(caller, request_uuid, ("quoted",), {"status": "accepted", "tell_staff": 1})
 
 
