@@ -1,8 +1,9 @@
 """
 Our service fees (fin_fee_schedules): issue, void, refund and reissue fees, configured in the back
-office (Finance → Fee Schedules). An agency-specific row wins over the default row; within the same
-scope the newest row wins. Every fee is posted Dr 2100 agency wallet / Cr 4300 service fee income,
-and the schedule version is recorded on the journal entry (policy_version).
+office (Finance → Fee Schedules). An agency-specific row wins over the default row; then a row for the
+booking's route (domestic or international) wins over one for every route; then the newest row wins.
+Every fee is posted Dr 2100 agency wallet / Cr 4300 service fee income, and the schedule version is
+recorded on the journal entry (policy_version).
 
   flat     value BDT per ticket (basis per_ticket) or once per booking (per_booking)
   percent  value % of the amount the fee applies to (issue: the agency price; refund: the refund;
@@ -18,6 +19,8 @@ from app.helpers.finance.money import D, ZERO, q4
 from app.helpers.finance.store import Store
 
 ISSUE, VOID, REFUND, REISSUE = "issue", "void", "refund", "reissue"
+DOMESTIC, INTERNATIONAL = "domestic", "international"
+HOME_COUNTRY = "BD"
 SERVICE_FEES = "4300"
 
 
@@ -36,22 +39,42 @@ class Fee:
 NO_FEE = Fee(ZERO)
 
 
-def schedule(store: Store, event: str, agency_id: Optional[int]) -> Optional[dict]:
+def route_type(store: Store, booking_id: int) -> str:
+    """
+    Domestic when every airport of the booking is in Bangladesh; an unknown airport counts as abroad.
+    An offline ticket has no flights in the system, so there it is what staff ticked.
+    """
+    flights = store.scalar("SELECT COUNT(*) FROM at_booking_segments WHERE booking_id = :b", b=booking_id)
+    if not flights:
+        ticked = store.scalar("SELECT is_domestic FROM at_bookings WHERE id = :b", b=booking_id)
+        return DOMESTIC if ticked else INTERNATIONAL
+    at_home = store.scalar(
+        "SELECT COUNT(*) FROM at_booking_segments seg "
+        "JOIN airports dep ON dep.iata_code = seg.origin JOIN countries dep_country ON dep_country.id = dep.country_id "
+        "JOIN airports arr ON arr.iata_code = seg.destination JOIN countries arr_country ON arr_country.id = arr.country_id "
+        "WHERE seg.booking_id = :b AND dep_country.iso2 = :home AND arr_country.iso2 = :home",
+        b=booking_id, home=HOME_COUNTRY)
+    return DOMESTIC if flights == at_home else INTERNATIONAL
+
+
+def schedule(store: Store, event: str, agency_id: Optional[int], booking_id: int) -> Optional[dict]:
     today = store.now().date()
     rows = store.rows(
         "SELECT id, name, fee_type, value, basis, min_amount, max_amount, version, agency_id FROM fin_fee_schedules "
         "WHERE event = :e AND is_active = 1 AND deleted_at IS NULL "
         "  AND (agency_id = :a OR agency_id IS NULL) "
+        "  AND (route_type IS NULL OR route_type = :r) "
         "  AND (valid_from IS NULL OR valid_from <= :d) AND (valid_to IS NULL OR valid_to >= :d) "
-        "ORDER BY CASE WHEN agency_id IS NULL THEN 1 ELSE 0 END, id DESC LIMIT 1",
-        e=event, a=agency_id or 0, d=today)
+        "ORDER BY CASE WHEN agency_id IS NULL THEN 1 ELSE 0 END, CASE WHEN route_type IS NULL THEN 1 ELSE 0 END, "
+        "  id DESC LIMIT 1",
+        e=event, a=agency_id or 0, r=route_type(store, booking_id), d=today)
     return rows[0] if rows else None
 
 
-def compute(store: Store, event: str, agency_id: Optional[int], base_amount, tickets: int = 1,
+def compute(store: Store, event: str, agency_id: Optional[int], base_amount, booking_id: int, tickets: int = 1,
             cap: Optional[Decimal] = None) -> Fee:
-    """The fee for one event. `cap` (what is being credited back) bounds void / refund fees."""
-    s = schedule(store, event, agency_id)
+    """The fee for one event of a booking. `cap` (what is being credited back) bounds void / refund fees."""
+    s = schedule(store, event, agency_id, booking_id)
     if not s:
         return NO_FEE
     value = D(s["value"])

@@ -91,7 +91,7 @@ def reissued(booking_id: int, amount: Any, currency: str, old_tickets: Sequence[
     return _after("reissue", f"reissue:{booking_id}:{reference}", payload, booking_id, lambda: _reissue(payload))
 
 
-def fee_preview(event: str, booking_id: Optional[int], agency_id: Optional[int], amount: Any, currency: str,
+def fee_preview(event: str, booking_id: int, agency_id: Optional[int], amount: Any, currency: str,
                 tickets: int = 1) -> Optional[Dict[str, Any]]:
     """Our fee for a quote screen (refund / reissue), so the agent sees the full breakdown before confirming."""
     if not agency_id:
@@ -104,7 +104,7 @@ def fee_preview(event: str, booking_id: Optional[int], agency_id: Optional[int],
         with finance_transaction() as s:
             payer = billing_agency(s, agency(s, int(agency_id)))
             base = q4(D(amount or 0) * rate(s, currency or "BDT", "BDT"))
-            fee = fees.compute(s, event, int(payer["id"]), base, tickets=tickets,
+            fee = fees.compute(s, event, int(payer["id"]), base, booking_id, tickets=tickets,
                                cap=base if event in (fees.VOID, fees.REFUND) else None)
             return {"event": event, "amount": str(fee.amount), "currency": "BDT", "name": fee.name}
     except Exception as exc:

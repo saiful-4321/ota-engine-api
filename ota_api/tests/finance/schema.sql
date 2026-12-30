@@ -237,6 +237,7 @@ CREATE TABLE "fin_fee_schedules" (
     "name" TEXT NOT NULL,
     "event" TEXT NOT NULL,
     "agency_id" INTEGER,
+    "route_type" TEXT,
     "fee_type" TEXT NOT NULL DEFAULT 'flat',
     "value" NUMERIC NOT NULL DEFAULT '0.0000',
     "basis" TEXT NOT NULL DEFAULT 'per_ticket',
@@ -535,6 +536,7 @@ CREATE TABLE "at_bookings" (
     "created_at" TEXT,
     "updated_at" TEXT,
     "supplier_id" INTEGER,
+    "is_domestic" INTEGER DEFAULT '0',
     "booking_expiry" TEXT,
     "pnr_code" TEXT,
     "gds_source" TEXT,
@@ -557,7 +559,20 @@ CREATE TABLE "at_booking_passengers" (
 CREATE TABLE "at_booking_segments" (
     "id" INTEGER PRIMARY KEY AUTOINCREMENT,
     "booking_id" INTEGER,
+    "origin" TEXT,
+    "destination" TEXT,
     "departure_datetime" TEXT
+);
+
+CREATE TABLE "airports" (
+    "id" INTEGER PRIMARY KEY AUTOINCREMENT,
+    "iata_code" TEXT,
+    "country_id" INTEGER
+);
+
+CREATE TABLE "countries" (
+    "id" INTEGER PRIMARY KEY AUTOINCREMENT,
+    "iso2" TEXT
 );
 
 CREATE TABLE "at_flight_tickets" (
