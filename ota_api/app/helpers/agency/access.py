@@ -10,11 +10,13 @@ from typing import Optional
 from fastapi import Request
 
 from app.helpers.common import get_ota_db_session
-from app.helpers.flight.access import Caller, Directory, get_caller
+from app.helpers.flight.access import JOB_PERMISSIONS, Caller, Directory, get_caller
 
 VIEW, BOOK, CANCEL = "booking-view", "flight-book", "flight-cancel"
+ISSUE = JOB_PERMISSIONS["issue"]
 WALLET, DEPOSIT = "finance-view", "finance-limit-request"
 USERS, ADD_USER, CHANGE_USER = "user-list", "user-create", "user-update"
+SELLING_PRICE = "agency-selling-price"
 
 
 def agency_user(request: Request, permission: Optional[str] = None) -> Caller:

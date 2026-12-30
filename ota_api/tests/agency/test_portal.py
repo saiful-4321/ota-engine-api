@@ -16,6 +16,10 @@ from app.helpers.flight.access import Caller
 from tests.finance.finance_db import NET, FinanceTestCase
 
 MORE = """
+ALTER TABLE agencies ADD COLUMN can_self_issue INTEGER DEFAULT 0;
+ALTER TABLE agencies ADD COLUMN can_self_void INTEGER DEFAULT 0;
+ALTER TABLE agencies ADD COLUMN can_self_refund INTEGER DEFAULT 0;
+ALTER TABLE agencies ADD COLUMN can_self_reissue INTEGER DEFAULT 0;
 ALTER TABLE at_bookings ADD COLUMN airline_pnr TEXT;
 ALTER TABLE at_bookings ADD COLUMN journey_type TEXT;
 ALTER TABLE at_bookings ADD COLUMN base_fare NUMERIC DEFAULT 0;
@@ -163,6 +167,22 @@ class BookingsTest(PortalTestCase):
                          [("Advance income tax (AIT)", "21.75"), ("Your commission", "-50.00")])
         self.assertEqual(self.price_lines(7300, ait), [("AIT and other charges", "51.00")])     # other parts than we know
         self.assertEqual(self.price_lines(7249), [])
+
+    def test_a_sub_agency_sees_the_price_it_pays_and_not_its_main_agencys(self):
+        booking = self.hold(self.sub_agent)
+        self.execute("UPDATE at_bookings SET base_fare = 6000, tax_amount = 1000, total_amount = 7100 WHERE id = :id", id=booking)
+        for agency, tier, amount in ((self.global_travel, "platform", 7100), (self.sub_agent, "sub", 7455)):
+            self.insert("fin_booking_wallet_entries", booking_id=booking, agency_id=agency, wallet_id=self.wallet(agency)["id"],
+                        tier=tier, action="hold", event="booking", amount=amount, wallet_currency="BDT")
+        with mock.patch.object(bookings.issuing, "may_issue"), mock.patch.object(bookings.cancellation, "may_cancel"):
+            sub, main = bookings.details(self.caller(self.sub_agent), booking), bookings.details(self.me, booking)
+        self.assertEqual([str(b["total_amount"]) for b in (sub, main)], ["7455.00", "7100"])
+        self.assertEqual(sub["price_lines"], [{"label": "AIT and other charges", "amount": "455.00"}])
+        self.assertEqual(str(bookings.page(self.caller(self.sub_agent))["bookings"][0]["total_amount"]), "7455.00")
+
+    def test_the_price_lines_add_up_to_the_last_paisa(self):
+        lines = self.price_lines(7270.73, ("tax", "AIT", "customer", "debit", 1.75), ("markup", None, "customer", "debit", 20))
+        self.assertEqual(lines, [("Advance income tax (AIT)", "1.75"), ("Service charge", "19.98")])
 
     def test_a_flight_the_airline_moved_shows_its_old_times(self):
         flight = self.query("SELECT id FROM at_booking_segments WHERE booking_id = :b", b=self.booked)[0]["id"]

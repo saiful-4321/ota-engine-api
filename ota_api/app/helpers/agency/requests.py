@@ -36,7 +36,7 @@ def create(caller: Caller, booking_id: int, kind: str, tickets: List[str], note:
     with finance_transaction() as store:
         booking = bookings.find(store, caller, booking_id, lock=True)       # one request at a time per booking
         booking["tickets"] = bookings.tickets_of(store, [booking_id])
-        _assert_can_ask(store, booking, kind, tickets)
+        assert_can_ask(store, booking, kind, tickets)
         if _is_open(store, booking_id, kind):
             raise ValueError(f"A {kind} request for this booking is already open.")
         now = store.now()
@@ -77,6 +77,21 @@ def _move(caller: Caller, request_uuid: str, allowed: tuple, values: Dict[str, A
         return _one(store, "r.id = :id", id=request["id"])
 
 
+def close_issued(caller: Caller, booking_id: int) -> None:
+    """The agency issued the ticket itself, so our staff have nothing left to do for its issue request."""
+    with finance_transaction() as store:
+        states = ", ".join(f"'{s}'" for s in OPEN)
+        rows = store.rows(f"SELECT id, status FROM at_after_sales_requests WHERE booking_id = :id AND type = 'issue' "
+                          f"AND status IN ({states}){store.lock()}", id=booking_id)
+        for request in rows:
+            now = store.now()
+            store.update("at_after_sales_requests", request["id"],
+                         {"status": "done", "tell_staff": 0, "resolved_at": now, "updated_at": now})
+            audit.record(store, audit.UPDATED, REQUEST_MODEL, request["id"], "Closed: the agency issued the ticket itself",
+                         {"status": {"old": request["status"], "new": "done"}},
+                         Context.from_caller(caller, channel="agent_portal"))
+
+
 # ── What the agency sees ─────────────────────────────────────────────────────
 
 def page(caller: Caller, show: str = "open", kind: str = "", number: int = 1, size: int = 20) -> Dict[str, Any]:
@@ -108,7 +123,7 @@ def may_ask(store: Store, booking: Dict[str, Any]) -> Dict[str, Any]:
         tickets = live if kind != "void" else [t["ticket_number"] for t in _voidable(store, booking)] or live
         reason = None
         try:
-            _assert_can_ask(store, booking, kind, [] if kind == "issue" else tickets)
+            assert_can_ask(store, booking, kind, [] if kind == "issue" else tickets)
             if _is_open(store, booking["id"], kind):
                 reason = "Already asked: our team is on it."
         except ValueError as exc:
@@ -121,7 +136,7 @@ def may_ask(store: Store, booking: Dict[str, Any]) -> Dict[str, Any]:
 
 def void_deadline(booking: Dict[str, Any], tickets: List[str]) -> Optional[datetime.datetime]:
     """The cut-off (Dhaka time) on the day the first of these live tickets was issued."""
-    issued = [_time(t["issued_at"]) for t in booking["tickets"]
+    issued = [as_time(t["issued_at"]) for t in booking["tickets"]
               if t["is_live"] and t["ticket_number"] in tickets and t["issued_at"]]
     if not issued:
         return None
@@ -131,7 +146,7 @@ def void_deadline(booking: Dict[str, Any], tickets: List[str]) -> Optional[datet
 
 # ── Rules ────────────────────────────────────────────────────────────────────
 
-def _assert_can_ask(store: Store, booking: Dict[str, Any], kind: str, tickets: List[str]) -> None:
+def assert_can_ask(store: Store, booking: Dict[str, Any], kind: str, tickets: List[str]) -> None:
     from app.helpers.agency.bookings import ON_HOLD
     if kind not in TYPES:
         raise ValueError("Unknown request.")
@@ -179,6 +194,11 @@ def _is_open(store: Store, booking_id: int, kind: str) -> bool:
                              f"AND status IN ({states})", id=booking_id, kind=kind))
 
 
+def staff_are_issuing(store: Store, booking_id: int) -> bool:
+    return bool(store.scalar("SELECT COUNT(*) FROM at_after_sales_requests WHERE booking_id = :id AND type = 'issue' "
+                             "AND status = 'in_progress'", id=booking_id))
+
+
 def _one(store: Store, where: str, **params) -> Dict[str, Any]:
     return _shown(store.row(f"SELECT {_COLUMNS} {_FROM} WHERE {where}", **params))
 
@@ -190,5 +210,5 @@ def _shown(row: Dict[str, Any]) -> Dict[str, Any]:
             "is_open": row["status"] in OPEN}
 
 
-def _time(value: Any) -> datetime.datetime:
+def as_time(value: Any) -> datetime.datetime:
     return value if isinstance(value, datetime.datetime) else datetime.datetime.fromisoformat(str(value))

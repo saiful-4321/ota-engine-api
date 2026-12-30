@@ -11,7 +11,11 @@ agency and its sub agencies, by the token they signed in with.
   PUT  /agency/users/{id}/status            switch a colleague's sign in on or off
   GET  /agency/bookings                     bookings, with search and filters
   GET  /agency/bookings/{id}                one booking, its tickets and requests
+  POST /agency/bookings/{id}/issue          make the ticket and charge the wallet (agencies that issue themselves)
   POST /agency/bookings/{id}/requests       ask for an issue, void, refund or reissue
+  PUT  /agency/bookings/{id}/customer-price the price the agency gave its own customer for this booking
+  GET  /agency/selling-price                what the agency adds for its own customers
+  PUT  /agency/selling-price                change it
   GET  /agency/requests                     the agency's requests
   POST /agency/requests/{uuid}/accept       agree to the price of a reissue, or the amount of a refund
   POST /agency/requests/{uuid}/cancel       take a request back
@@ -30,10 +34,10 @@ from decimal import Decimal
 from typing import List, Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, File, Form, Query, Request, UploadFile
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, root_validator
 
-from app.helpers.agency import account, airports, bookings, cancellation, contact, notices, profile, requests, team, wallet
-from app.helpers.agency.access import ADD_USER, BOOK, CANCEL, CHANGE_USER, DEPOSIT, USERS, VIEW, WALLET, agency_user, has_permission
+from app.helpers.agency import account, airports, bookings, cancellation, contact, issuing, notices, profile, requests, selling_price, team, wallet
+from app.helpers.agency.access import ADD_USER, BOOK, CANCEL, CHANGE_USER, DEPOSIT, ISSUE, SELLING_PRICE, USERS, VIEW, WALLET, agency_user, has_permission
 from app.helpers.common import common_response
 from app.helpers.flight.responses import handle_errors
 
@@ -65,6 +69,31 @@ class SwitchedOn(BaseModel):
     active: bool
 
 
+class AgreedPrice(BaseModel):
+    agreed_price_bdt: Decimal = Field(gt=0, le=999999999)
+
+
+class CustomerPrice(BaseModel):
+    amount: Decimal = Field(gt=0, le=999999999, decimal_places=2)
+
+
+class Markup(BaseModel):
+    type: Literal["amount", "percent"]
+    value: Decimal = Field(ge=0, le=999999, decimal_places=2)
+
+    @root_validator(skip_on_failure=True)
+    def _check_percent(cls, values):
+        if values["type"] == "percent" and values["value"] > 100:
+            raise ValueError("A percent can't be more than 100")
+        return values
+
+
+class SellingPrice(BaseModel):
+    domestic: Markup
+    international: Markup
+    charge_infants: bool = False
+
+
 class TicketRequest(BaseModel):
     type: Literal["issue", "void", "refund", "reissue"]
     tickets: List[str] = Field(default_factory=list, max_items=9)
@@ -77,7 +106,7 @@ def show_profile(http_request: Request):
     caller = agency_user(http_request)
     rights = {"wallet": has_permission(caller, WALLET), "deposit": has_permission(caller, DEPOSIT),
               "users": has_permission(caller, USERS), "add_user": has_permission(caller, ADD_USER),
-              "change_user": has_permission(caller, CHANGE_USER)}
+              "change_user": has_permission(caller, CHANGE_USER), "selling_price": has_permission(caller, SELLING_PRICE)}
     return common_response(data={**profile.profile(caller), "rights": rights})
 
 
@@ -146,12 +175,42 @@ def cancel_booking(http_request: Request, booking_id: int):
     return common_response(message=f"Booking {pnr} is cancelled and the money held for it is free again.")
 
 
+@router.post("/bookings/{booking_id}/issue", summary="Issue the ticket of a booking on hold")
+@handle_errors
+def issue_booking(http_request: Request, booking_id: int, agreed: AgreedPrice):
+    issued = issuing.issue(agency_user(http_request, ISSUE), booking_id, agreed.agreed_price_bdt)
+    if issued["unfinished"]:
+        return common_response(message="Some passengers have their ticket. For the others we are checking with the airline. "
+                                       "Do not issue again.", data=issued)
+    return common_response(message=f"Ticket issued for booking {issued['pnr']}.", data=issued)
+
+
 @router.post("/bookings/{booking_id}/requests", summary="Ask for an issue, void, refund or reissue")
 @handle_errors
 def create_request(http_request: Request, booking_id: int, body: TicketRequest):
     caller = agency_user(http_request, BOOK)
     created = requests.create(caller, booking_id, body.type, body.tickets, body.note)
     return common_response(201, "Request sent. You will get a notice when our team answers.", {"request": created})
+
+
+@router.put("/bookings/{booking_id}/customer-price", summary="The price for the agency's own customer")
+@handle_errors
+def set_customer_price(http_request: Request, booking_id: int, price: CustomerPrice):
+    selling_price.change_booked(agency_user(http_request, BOOK), booking_id, price.amount)
+    return common_response(message="The customer price was saved. What you pay did not change.")
+
+
+@router.get("/selling-price", summary="What the agency adds for its own customers")
+@handle_errors
+def show_selling_price(http_request: Request):
+    return common_response(data=selling_price.show(agency_user(http_request)))
+
+
+@router.put("/selling-price", summary="Change what the agency adds for its own customers")
+@handle_errors
+def change_selling_price(http_request: Request, new: SellingPrice):
+    saved = selling_price.change(agency_user(http_request, SELLING_PRICE), new.dict())
+    return common_response(message="Your customer prices were saved.", data=saved)
 
 
 @router.get("/requests", summary="The agency's requests")
