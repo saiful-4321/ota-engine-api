@@ -12,6 +12,7 @@ from decimal import Decimal
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from app.helpers.agency import cancellation, requests
+from app.helpers.finance.money import BASE_CURRENCY
 from app.helpers.finance.store import Store, finance_transaction
 from app.helpers.flight.access import Caller
 
@@ -19,8 +20,10 @@ ON_HOLD = ("on_hold", "confirmed", "pending_ticketing")     # a PNR without a ti
 GROUPS = {"on_hold": ON_HOLD, "ticketed": ("ticketed", "reissued", "partial_refunded"),
           "closed": ("cancelled", "voided", "refunded", "expired", "failed")}
 
-_COLUMNS = ("b.id, b.code, b.booking_reference, b.pnr_code, b.airline_pnr, b.airline_code, b.journey_type, b.currency, "
-            "b.base_fare, b.tax_amount, b.total_amount, b.payment_status, b.is_refundable, b.contact_email, "
+# A booking's amounts are saved in BDT. Its own currency column is the supplier's (INR for some), so it is not shown.
+_COLUMNS = ("b.id, b.code, b.booking_reference, b.pnr_code, b.airline_pnr, b.airline_code, b.journey_type, "
+            f"'{BASE_CURRENCY}' AS currency, b.base_fare, b.tax_amount, b.total_amount, b.payment_status, "
+            "b.is_refundable, b.contact_email, "
             "b.contact_phone, b.booking_date, b.issued_at, b.ticketing_time_limit, b.agency_id, "
             "LOWER(COALESCE(NULLIF(b.booking_status, ''), b.status)) AS status, a.name AS agency_name, "
             "u.name AS booked_by")
