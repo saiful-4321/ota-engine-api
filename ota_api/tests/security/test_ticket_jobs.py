@@ -1,4 +1,7 @@
-"""Who may issue, void, refund or reissue a booking: an agency user needs the agency's right, our staff don't."""
+"""
+Who may issue, void, refund or reissue a booking: an agency user needs the agency's right and the permission of
+their own role, our staff don't.
+"""
 
 import unittest
 
@@ -9,13 +12,17 @@ NO_RIGHTS = {"can_self_issue": 0, "can_self_void": 0, "can_self_refund": 0, "can
 
 
 class Agencies:
-    """The agencies table, in memory."""
+    """The agencies table and the user's permissions, in memory."""
 
-    def __init__(self, *rows):
+    def __init__(self, *rows, permissions=("flight-ticket-issue", "flight-ticket-void", "flight-refund", "flight-reissue")):
         self.rows = {row["id"]: row for row in rows}
+        self.permissions = permissions
 
     def agency(self, agency_id):
         return self.rows.get(agency_id)
+
+    def has_permission(self, user_id, permission):
+        return permission in self.permissions
 
 
 def agency(agency_id, **rights):
@@ -40,6 +47,12 @@ class TicketJobTest(unittest.TestCase):
         for job in ("issue", "void", "refund", "reissue"):
             with self.assertRaisesRegex(PermissionError, "sends a request"):
                 self.check(AGENT, job, agency(5, can_self_issue=1) if job != "issue" else agency(5))
+
+    def test_a_user_whose_role_may_not_do_the_job_is_refused(self):
+        directory = Agencies(agency(5, **RIGHTS), permissions=("flight-ticket-void",))
+        authorize_job(AGENT, BOOKING, "void", directory)
+        with self.assertRaisesRegex(PermissionError, "Your role may not refund"):
+            authorize_job(AGENT, BOOKING, "refund", directory)
 
     def test_our_staff_do_any_job_for_an_agency_without_rights(self):
         for job in ("issue", "void", "refund", "reissue"):

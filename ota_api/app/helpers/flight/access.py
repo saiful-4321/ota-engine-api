@@ -34,6 +34,8 @@ STAFF_ROLES = frozenset({"administrator", "admin", "superadmin", "exec", "it", "
 
 ACT_FOR_AGENCY_PERMISSION = "booking-act-for-agency"
 FULL_PRICING_PERMISSION = "pricing-view-full-breakdown"   # staff: see our earnings in a fare breakdown
+JOB_PERMISSIONS = {"issue": "flight-ticket-issue", "void": "flight-ticket-void", "refund": "flight-refund",
+                   "reissue": "flight-reissue"}
 SUPER_ADMIN_ROLE = "Super Admin"
 USER_MODEL_TYPE = "App\\Models\\User"     # spatie model_type written by the Laravel backoffice
 
@@ -202,9 +204,9 @@ def authorize_job(caller: Caller, snapshot: Optional[Dict[str, Any]], job: str,
                   directory: Optional[Directory] = None) -> None:
     """
     Before an issue, void, refund or reissue of a booking (after authorize): an agency user needs the booking
-    agency's right to do the job itself (agencies.can_self_<job>); without it the agency sends a request and our
-    staff do it. Our staff and background jobs need no right. (An inactive agency's issue or reissue is refused
-    when its wallet is charged: finance.pricing.quote.)
+    agency's right to do the job itself (agencies.can_self_<job>), and the permission for it in their own role.
+    Without the right the agency sends a request and our staff do it. Our staff and background jobs need no right.
+    (An inactive agency's issue or reissue is refused when its wallet is charged: finance.pricing.quote.)
     """
     agency_id = _int_or_none((snapshot or {}).get("agency_id"))
     if caller.is_background or caller.is_our_staff or agency_id is None:
@@ -218,6 +220,8 @@ def authorize_job(caller: Caller, snapshot: Optional[Dict[str, Any]], job: str,
 
     if not (directory.agency(agency_id) or {}).get(f"can_self_{job}"):
         raise PermissionError(f"This agency may not {job} tickets itself: it sends a request to our team instead")
+    if not directory.has_permission(int(caller.user_id), JOB_PERMISSIONS[job]):
+        raise PermissionError(f"Your role may not {job} tickets. Ask your agency's admin")
 
 
 def may_read_outside_pnr(caller: Caller, snapshot: Optional[Dict[str, Any]]) -> bool:
