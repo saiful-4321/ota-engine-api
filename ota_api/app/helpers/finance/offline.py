@@ -188,10 +188,12 @@ def _refund(s: Store, e: Dict[str, Any], data: Dict[str, Any], ctx: Context) -> 
     _refuse_while_checked(s, int(e["booking_id"]), numbers)
     tax = _tax_part(data)
     _refuse_second_payment(s, e, tickets, bool(data.get("further_refund")))
+    airline_cancelled = bool(data.get("airline_cancelled"))
     result = _posted_once(booking.refund_tickets(int(e["booking_id"]), numbers, _amount(data, "amount"), BASE_CURRENCY,
-                                                 ctx, store=s, reference=e["reference"], tax=tax))
+                                                 ctx, store=s, reference=e["reference"], tax=tax,
+                                                 airline_cancelled=airline_cancelled))
     amounts = return_records.Refund(_amount(data, "amount"), kept=_amount(data, "airline_kept"), tax=tax or ZERO,
-                                    reference=e["reference"], reason=e.get("note"))
+                                    reference=e["reference"], reason=e.get("note"), airline_cancelled=airline_cancelled)
     return_records.save_refund(s, int(e["booking_id"]), tickets, amounts, e.get("created_by"), "offline entry")
     return {**result, "booking_id": e["booking_id"]}
 

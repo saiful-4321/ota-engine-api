@@ -321,6 +321,15 @@ class SubAgentTest(FinanceTestCase):
         self.assertEqual(self.accounts("sub"), {"2100": D("1000.0000"), "4900": D("-1000.0000")})
 
 
+    def test_a_sub_agent_also_gets_our_markup_back_when_the_airline_cancelled(self):
+        main = self.agency("Main", deposit=100000)
+        sub = self.agency("Sub", deposit=100000, parent=main)
+        booking_id = self.booking(sub)
+        booking.settle_issue(booking_id, sub, NET, "BDT", self.ctx)
+        booking.refund_tickets(booking_id, self.tickets(booking_id), GROSS, "BDT", self.ctx, airline_cancelled=True)
+        self.assertWallet(main, 100000 - 120)       # only the AIT stays
+        self.assertWallet(sub, 100000 - 120)
+
     def test_a_sub_agent_with_a_full_discount_pays_nothing_and_the_main_agency_is_charged(self):
         main = self.agency("Main", deposit=100000)
         sub = self.agency("Sub", deposit=100000, parent=main)

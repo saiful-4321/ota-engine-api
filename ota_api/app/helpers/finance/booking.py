@@ -156,10 +156,23 @@ def _part_of_fare_returned(pricing: Optional[Dict[str, Any]], tickets: List[Dict
     return (refund_bdt - tax_bdt) / fare_paid if fare_paid > 0 else ZERO
 
 
-def _commission_on_refund(pricing: Dict[str, Any], key: str, fare_returned: Decimal, earned: Decimal) -> Decimal:
-    """The part of a booked commission that belongs to the returned fare; never more than was earned."""
-    commission = D((pricing.get("amounts_bdt") or {}).get(key) or 0)
-    return q4(min(earned, commission * fare_returned))
+def _booked_part(pricing: Dict[str, Any], key: str, returned: Decimal, left: Decimal) -> Decimal:
+    """The part of a booked commission or markup that belongs to what came back; never more than is left of it."""
+    booked = D((pricing.get("amounts_bdt") or {}).get(key) or 0)
+    return q4(min(left, booked * returned))
+
+
+def _markup_to_return(pricing: Optional[Dict[str, Any]], refund_bdt: Decimal, left: Dict[Any, Decimal],
+                      still_paid: Decimal) -> Dict[Any, Decimal]:
+    """
+    Our markup per ticket that goes back when the airline cancelled the flight: all of it with a full refund, the same
+    part as the refund otherwise. `still_paid` is what the agency paid and the airline's refund doesn't return.
+    """
+    paid = D(((pricing or {}).get("amounts_bdt") or {}).get("total_gross") or 0)
+    if paid <= 0 or not left:
+        return {}
+    markup = _booked_part(pricing, "agent_markup", min(D(1), refund_bdt / paid), sum(left.values(), ZERO))
+    return dict(zip(left, split(max(ZERO, min(markup, still_paid)), list(left.values()))))
 
 
 def _commission_recall(pricing: Optional[Dict[str, Any]], fare_returned: Decimal, given: Decimal,
@@ -177,7 +190,7 @@ def _commission_recall(pricing: Optional[Dict[str, Any]], fare_returned: Decimal
     if mode == "full":
         recall = given
     else:
-        recall = _commission_on_refund(pricing, "agent_commission", fare_returned, given)
+        recall = _booked_part(pricing, "agent_commission", fare_returned, given)
     return q4(min(recall, refund_bdt))
 
 
@@ -848,13 +861,13 @@ def reverse_tickets(booking_id: int, ticket_numbers: Sequence[str], release_book
 # ── Refund ───────────────────────────────────────────────────────────────────
 
 def _credit_note_lines(refund_bdt: Decimal, tax_bdt: Optional[Decimal], recall: Decimal,
-                       to_review: Decimal) -> List[Dict[str, Any]]:
+                       to_review: Decimal, markup: Decimal) -> List[Dict[str, Any]]:
     """How the airline's refund became the amount on the credit note."""
     if tax_bdt is None:
         lines = [("Refund from the airline", refund_bdt)]
     else:
         lines = [("Fare from the airline", refund_bdt - tax_bdt), ("Taxes from the airline", tax_bdt)]
-    lines += [("Commission taken back", -recall), ("Above what was paid", -to_review)]
+    lines += [("Commission taken back", -recall), ("Above what was paid", -to_review), ("Service charge returned", markup)]
     return [{"item": item, "amount": str(amount)} for item, amount in lines if amount != 0]
 
 
@@ -885,7 +898,7 @@ def _post_refund_to_review(s: Store, b: Dict[str, Any], account: Optional[suppli
 
 def refund_tickets(booking_id: int, ticket_numbers: Sequence[str], net_refund: Any, refund_currency: str,
                    ctx: Context, store: Optional[Store] = None, reference: Optional[str] = None,
-                   tax: Any = None) -> Dict[str, Any]:
+                   tax: Any = None, airline_cancelled: bool = False) -> Dict[str, Any]:
     """
     Credits the supplier's refund for the tickets. The main agency gets the refund — first settling any
     pay-later receivable (1210), then crediting its wallet — never more than it was charged; then our
@@ -896,6 +909,8 @@ def refund_tickets(booking_id: int, ticket_numbers: Sequence[str], net_refund: A
     `tax` is the part of the refund that is taxes, None when the airline doesn't say: no commission is earned on
     taxes, so none is taken back from them. What the airline returns above all that goes to Suspense (`to_review`),
     for finance to decide.
+    `airline_cancelled`: the passenger didn't ask for this refund, so our markup goes back too and no refund fee is
+    taken. AIT stays as it is.
     """
     def run(s: Store) -> Dict[str, Any]:
         b = lock_booking(s, booking_id)
@@ -927,6 +942,7 @@ def refund_tickets(booking_id: int, ticket_numbers: Sequence[str], net_refund: A
         owed: Dict[Any, Dict[str, Any]] = defaultdict(lambda: {"wallet": ZERO, "receivable": ZERO})
         given: Dict[Any, Decimal] = defaultdict(lambda: ZERO)
         earned: Dict[Any, Decimal] = defaultdict(lambda: ZERO)
+        markup: Dict[Any, Decimal] = defaultdict(lambda: ZERO)
         platform_wallet = platform_agency = None
         # Net every line of a ticket first (a later payment may sit in another group), then keep what is positive
         for r in fare_only:
@@ -943,10 +959,13 @@ def refund_tickets(booking_id: int, ticket_numbers: Sequence[str], net_refund: A
                 given[r["ticket_id"]] += r["net"]
             elif r["account"] == COMMISSION_INCOME:
                 earned[r["ticket_id"]] -= r["net"]
+            elif r["account"] == MARKUP_INCOME:
+                markup[r["ticket_id"]] -= r["net"]
         for v in owed.values():
             v["wallet"], v["receivable"] = max(ZERO, v["wallet"]), max(ZERO, v["receivable"])
         given = {tid: amount for tid, amount in given.items() if amount > 0}
         earned = {tid: amount for tid, amount in earned.items() if amount > 0}
+        markup = {tid: amount for tid, amount in markup.items() if amount > 0 and tid in owed}
         total_given = sum(given.values(), ZERO)
         pricing = _pricing_of_tickets(s, booking_id, tickets)
         tax_bdt = None if tax is None else min(refund_bdt, q4(D(tax) * rate(s, refund_currency, BASE_CURRENCY)))
@@ -958,26 +977,38 @@ def refund_tickets(booking_id: int, ticket_numbers: Sequence[str], net_refund: A
                       t="App\\Modules\\Agent\\Models\\Agency", a=platform_agency)
             platform_wallet = int(w["id"]) if w else None
 
-        meta = {"supplier_refund": str(net_refund), "currency": refund_currency.upper(), "reference": reference}
+        meta = {"supplier_refund": str(net_refund), "currency": refund_currency.upper(), "reference": reference,
+                "airline_cancelled": airline_cancelled}
         total_owed = sum((v["wallet"] + v["receivable"] for v in owed.values()), ZERO)
         to_review = refund_bdt if _was_charged(s, tickets) else ZERO
+        markup_back: Dict[Any, Decimal] = {}
         if total_owed > 0 and platform_wallet:
-            amount = min(agency_refund, q4(total_owed))
+            from_airline = min(agency_refund, q4(total_owed))
             # What the cap keeps from the agency is commission it doesn't get to keep
-            recall = min(total_given, q4(refund_bdt - amount))
-            to_review = q4(refund_bdt - amount - recall)
+            recall = min(total_given, q4(refund_bdt - from_airline))
+            to_review = q4(refund_bdt - from_airline - recall)
+            if airline_cancelled:
+                markup_back = _markup_to_return(pricing, refund_bdt, markup, q4(total_owed) - from_airline)
+            markup_total = sum(markup_back.values(), ZERO)
+            amount = q4(from_airline + markup_total)
             ticket_ids = list(owed)
-            parts = split(amount, [owed[t]["wallet"] + owed[t]["receivable"] for t in ticket_ids])
+            airline_parts = split(from_airline, [owed[t]["wallet"] + owed[t]["receivable"] for t in ticket_ids])
             lines: List[Line] = []
             to_wallet = ZERO
-            for tid, part in zip(ticket_ids, parts):
+            for tid, airline_part in zip(ticket_ids, airline_parts):
+                markup_part = markup_back.get(tid, ZERO)
+                part = q4(airline_part + markup_part)
                 if part <= 0:
                     continue
                 to_receivable = min(part, owed[tid]["receivable"])
                 to_this_wallet = q4(part - to_receivable)
-                lines.append(Line(account.refund_account if account else SUPPLIER_PAYABLES, debit=part,
-                                  supplier_id=supplier_id, supplier_account_id=account.id if account else None,
-                                  ticket_id=tid, component="refund"))
+                if airline_part > 0:
+                    lines.append(Line(account.refund_account if account else SUPPLIER_PAYABLES, debit=airline_part,
+                                      supplier_id=supplier_id, supplier_account_id=account.id if account else None,
+                                      ticket_id=tid, component="refund"))
+                if markup_part > 0:
+                    lines.append(Line(MARKUP_INCOME, debit=markup_part, agency_id=platform_agency, ticket_id=tid,
+                                      component="markup_returned"))
                 if to_receivable > 0:
                     lines.append(Line(PAY_LATER_RECEIVABLE, credit=to_receivable, agency_id=platform_agency, ticket_id=tid,
                                       component="refund", memo="Settles the pay-later receivable"))
@@ -989,7 +1020,7 @@ def refund_tickets(booking_id: int, ticket_numbers: Sequence[str], net_refund: A
             if recall > 0:
                 lines.extend(_recall_lines(account, supplier_id, platform_agency, recall, given))
             if pricing and earned:
-                supplier_recall = _commission_on_refund(pricing, "supplier_commission", fare_returned,
+                supplier_recall = _booked_part(pricing, "supplier_commission", fare_returned,
                                                         sum(earned.values(), ZERO))
                 lines.extend(_supplier_recall_lines(account, supplier_id, supplier_recall, earned))
             posted = journal.post(s, Entry(
@@ -997,10 +1028,10 @@ def refund_tickets(booking_id: int, ticket_numbers: Sequence[str], net_refund: A
                 description=f"Refund — {b['pnr_code']}", source_type=BOOKING_MODEL, source_id=booking_id, context=ctx,
                 meta=meta,
                 document=Document("credit_note", platform_agency, amount, booking_id=booking_id,
-                                  lines=_credit_note_lines(refund_bdt, tax_bdt, recall, to_review))))
+                                  lines=_credit_note_lines(refund_bdt, tax_bdt, recall, to_review, markup_total))))
             tier_result = {"tier": TIER_PLATFORM, "agency_id": platform_agency, "amount": str(amount),
                            "to_wallet": str(to_wallet), "commission_recalled": str(recall),
-                           "entry_no": posted.entry_no, "credit_note": posted.doc_no}
+                           "markup_returned": str(markup_total), "entry_no": posted.entry_no, "credit_note": posted.doc_no}
             if to_wallet > 0:
                 tx_id = move(s, platform_wallet, to_wallet, TX_REFUND, f"Refund — {b['pnr_code']}", str(platform_agency),
                              ref_type=BOOKING_MODEL, ref_id=booking_id,
@@ -1008,10 +1039,11 @@ def refund_tickets(booking_id: int, ticket_numbers: Sequence[str], net_refund: A
                 _record(s, booking_id=booking_id, agency_id=platform_agency, wallet_id=platform_wallet, tier=TIER_PLATFORM,
                         action=CREDIT, amount=to_wallet, transaction_id=tx_id, journal_entry_id=posted.entry_id,
                         ticket_id=tickets[0]["id"] if len(tickets) == 1 else None, event="refund", ctx=ctx)
-                refund_fee = fees.compute(s, fees.REFUND, platform_agency, to_wallet, tickets=len(tickets), cap=to_wallet)
-                if _post_fee(s, event=fees.REFUND, b=b, agency_id=platform_agency, wallet_id=platform_wallet,
-                             fee=refund_fee, ticket_ids=[t["id"] for t in tickets], key=f"{key}:fee", ctx=ctx):
-                    tier_result["fee"] = str(refund_fee.amount)
+                if not airline_cancelled:
+                    refund_fee = fees.compute(s, fees.REFUND, platform_agency, to_wallet, tickets=len(tickets), cap=to_wallet)
+                    if _post_fee(s, event=fees.REFUND, b=b, agency_id=platform_agency, wallet_id=platform_wallet,
+                                 fee=refund_fee, ticket_ids=[t["id"] for t in tickets], key=f"{key}:fee", ctx=ctx):
+                        tier_result["fee"] = str(refund_fee.amount)
             result["status"] = "credited"
             result["tiers"].append(tier_result)
             _close_pay_later(s, booking_id, "refunded")
@@ -1024,7 +1056,7 @@ def refund_tickets(booking_id: int, ticket_numbers: Sequence[str], net_refund: A
         for (ledger, wallet_id), c in sorted(charged.items()):
             if ledger != LEDGER_SUB:
                 continue
-            amount = min(agency_refund, q4(c["net"]))
+            amount = min(agency_refund + sum(markup_back.values(), ZERO), q4(c["net"]))
             if amount <= 0:
                 continue
             ticket_ids = list(c["by_ticket"])

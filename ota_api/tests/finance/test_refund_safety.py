@@ -112,6 +112,41 @@ class RefundSafetyTest(FinanceTestCase):
                                  "Commission taken back": -1000})
         self.assertEqual(sum(lines.values()), float(note["total"]))
 
+    # ── The airline cancelled the flight ─────────────────────────────────
+    def refund_fee(self, amount):
+        self.insert("fin_fee_schedules", uuid="fee-1", name="Refund fee", event="refund", fee_type="flat", value=amount, is_active=1)
+
+    def test_our_markup_goes_back_and_no_fee_is_taken_when_the_airline_cancelled(self):
+        self.refund_fee(300)
+        self.offline_refund(GROSS, airline_cancelled=True)
+        self.assertWallet(self.agency_id, self.paid + 38500)            # all but the 120 AIT
+        self.offline_refund(GROSS, self.second, reference="RF-2")       # the passenger's own wish
+        self.assertWallet(self.agency_id, self.paid + 38500 + 38000 - 300)
+        self.assertEqual(float(self.accounts()["4200"]), -500)          # the second ticket's markup stays ours
+        self.assertTrue(integrity.verify()["ok"])
+
+    def test_half_a_refund_returns_half_the_markup_and_the_rest_later(self):
+        self.offline_refund(GROSS / 2, airline_cancelled=True)
+        self.assertWallet(self.agency_id, self.paid + 19000 + 250)
+        self.offline_refund(GROSS / 2, reference="RF-2", further_refund=True, airline_cancelled=True)
+        self.assertWallet(self.agency_id, self.paid + 38500)
+
+    def test_the_agency_never_gets_more_than_it_paid_also_with_the_markup(self):
+        self.offline_refund(45000, airline_cancelled=True)
+        self.assertWallet(self.agency_id, self.paid + NET)
+        self.assertEqual(float(self.accounts()["4200"]), -1000)         # the airline's money covered it: no markup used
+        self.assertTrue(integrity.verify()["ok"])
+
+    def test_the_record_and_the_credit_note_name_it(self):
+        self.offline_refund(GROSS, airline_cancelled=True)
+        self.offline_refund(GROSS, self.second, reference="RF-2")
+        self.assertEqual([r["refund_type"] for r in self.query("SELECT refund_type FROM at_refunds ORDER BY id")],
+                         ["INVOLUNTARY", "VOLUNTARY"])
+        note = self.query("SELECT total, lines FROM fin_documents WHERE doc_type = 'credit_note' ORDER BY id")[0]
+        lines = {line["item"]: float(line["amount"]) for line in json.loads(note["lines"])}
+        self.assertEqual(lines["Service charge returned"], 500)
+        self.assertEqual(sum(lines.values()), float(note["total"]))
+
     # ── Our records after an offline entry ───────────────────────────────
     def booking_status(self):
         return self.row("at_bookings", self.booking_id)["status"]

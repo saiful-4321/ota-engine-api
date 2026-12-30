@@ -23,6 +23,7 @@ class Refund:
     reference: Optional[str] = None
     reason: Optional[str] = None
     remarks: Optional[str] = None
+    airline_cancelled: bool = False
 
 
 def save_refund(s: Store, booking_id: int, tickets: List[Dict[str, Any]], refund: Refund, actor_id: Any,
@@ -30,7 +31,8 @@ def save_refund(s: Store, booking_id: int, tickets: List[Dict[str, Any]], refund
     """`tickets`: rows with id, ticket_number and total_amount. `source` is shown in the history (API, offline)."""
     now = s.now()
     refund_id = s.insert("at_refunds", {
-        "uuid": new_uuid(), "booking_id": booking_id, "type": "refund", "refund_type": "VOLUNTARY",
+        "uuid": new_uuid(), "booking_id": booking_id, "type": "refund",
+        "refund_type": "INVOLUNTARY" if refund.airline_cancelled else "VOLUNTARY",
         "status": "COMPLETED", "supplier_reference": refund.reference, "reason": refund.reason,
         "remarks": refund.remarks, "actioned_by": _number(actor_id), "processed_at": now, "created_at": now,
         "updated_at": now})
@@ -39,7 +41,7 @@ def save_refund(s: Store, booking_id: int, tickets: List[Dict[str, Any]], refund
     left = live_tickets(s, booking_id)
     _close(s, booking_id, "REFUND", "PARTIAL_REFUNDED" if left else "REFUNDED", tickets, actor_id, source,
            {"amount": str(refund.amount), "tax": str(refund.tax), "kept_by_airline": str(refund.kept),
-            "reference": refund.reference})
+            "reference": refund.reference, "airline_cancelled": refund.airline_cancelled})
 
 
 def save_void(s: Store, booking_id: int, tickets: List[Dict[str, Any]], actor_id: Any, source: str) -> None:

@@ -45,7 +45,7 @@ class RefundTest(FinanceTestCase):
         amount = GROSS * len(numbers)
         self.svc.quote_refund.return_value["amount"] = amount
         return SimpleNamespace(**{"pnr": "AAAAAA", "ticket_numbers": numbers, "waiver_code": None, "reason": "Asked",
-                                  "confirmed_refund_amount": amount, "confirmed_currency": "BDT", "cancel_itinerary": True, **more})
+                                  "confirmed_refund_amount": amount, "confirmed_currency": "BDT", "cancel_itinerary": True, "airline_cancelled": False, **more})
 
     def refund(self, *numbers, **more):
         with mock.patch.object(operations.Context, "from_caller", return_value=self.ctx):

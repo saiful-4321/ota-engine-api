@@ -41,7 +41,8 @@ def _void(p: Dict[str, Any]) -> Dict[str, Any]:
 
 def _refund(p: Dict[str, Any]) -> Dict[str, Any]:
     return booking.refund_tickets(p["booking_id"], p["tickets"], p["amount"], p["currency"], Context.from_dict(p.get("ctx")),
-                                  reference=p.get("reference"), tax=p.get("tax"))
+                                  reference=p.get("reference"), tax=p.get("tax"),
+                                  airline_cancelled=bool(p.get("airline_cancelled")))
 
 
 def _reissue(p: Dict[str, Any]) -> Dict[str, Any]:
@@ -70,13 +71,15 @@ def voided(booking_id: int, tickets: Sequence[str], release_holds: bool, ctx: Co
 
 
 def refunded(booking_id: int, tickets: Sequence[str], amount: Any, currency: str, ctx: Context,
-             reference: Optional[str] = None, tax: Any = None) -> Dict[str, Any]:
+             reference: Optional[str] = None, tax: Any = None, airline_cancelled: bool = False) -> Dict[str, Any]:
     """
     `reference`: the airline's refund number, needed for a second refund of the same tickets.
     `tax`: the part of `amount` that is taxes, None when the airline doesn't say.
+    `airline_cancelled`: our markup goes back too and no refund fee is taken.
     """
     payload = {"booking_id": booking_id, "tickets": list(tickets), "amount": str(amount), "currency": currency,
-               "ctx": ctx.to_dict(), "reference": reference, "tax": None if tax is None else str(tax)}
+               "ctx": ctx.to_dict(), "reference": reference, "tax": None if tax is None else str(tax),
+               "airline_cancelled": airline_cancelled}
     key = f"refund:{booking_id}:{','.join(sorted(tickets))}" + (f":{reference}" if reference else "")
     return _after("refund", key, payload, booking_id, lambda: _refund(payload))
 
@@ -114,7 +117,7 @@ class _PreviewOnly(Exception):
 
 
 def refund_preview(booking_id: int, agency_id: Optional[int], tickets: Sequence[str], amount: Any, currency: str,
-                   ctx: Context, tax: Any = None) -> Optional[Dict[str, Any]]:
+                   ctx: Context, tax: Any = None, airline_cancelled: bool = False) -> Optional[Dict[str, Any]]:
     """
     What a refund would pay this agency: the real posting, rolled back. None when it can't be worked out.
     `to_wallet` is after our fee; `settles_pay_later` pays off an unpaid ticket instead of reaching the wallet.
@@ -124,7 +127,8 @@ def refund_preview(booking_id: int, agency_id: Optional[int], tickets: Sequence[
     result: Dict[str, Any] = {}
     try:
         with finance_transaction() as s:
-            result = booking.refund_tickets(booking_id, tickets, amount or 0, currency, ctx, store=s, tax=tax)
+            result = booking.refund_tickets(booking_id, tickets, amount or 0, currency, ctx, store=s, tax=tax,
+                                            airline_cancelled=airline_cancelled)
             raise _PreviewOnly()
     except _PreviewOnly:
         pass
@@ -134,7 +138,8 @@ def refund_preview(booking_id: int, agency_id: Optional[int], tickets: Sequence[
     mine = next((t for t in result.get("tiers") or [] if str(t["agency_id"]) == str(agency_id)), {"amount": "0"})
     credited, fee = D(mine.get("to_wallet", mine["amount"])), D(mine.get("fee") or 0)
     return {"to_wallet": str(credited - fee), "settles_pay_later": str(D(mine["amount"]) - credited), "fee": str(fee),
-            "commission_taken_back": str(D(mine.get("commission_recalled") or 0)), "currency": "BDT"}
+            "commission_taken_back": str(D(mine.get("commission_recalled") or 0)),
+            "markup_returned": str(D(mine.get("markup_returned") or 0)), "currency": "BDT"}
 
 
 def is_unknown_outcome(exc: Exception) -> bool:
