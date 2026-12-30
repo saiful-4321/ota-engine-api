@@ -102,6 +102,8 @@ def format_refund_response(quote: Dict[str, Any], response: Dict[str, Any] = Non
         "refundable": quote.get("refundable"),
         "refund_amount": quote.get("amount"),
         "penalty": quote.get("penalty"),
+        # Fare and taxes paid, kept and coming back; None when the supplier gives one total only
+        "breakdown": quote.get("breakdown"),
         "currency": quote.get("currency"),
         "tickets": quote.get("tickets"),
         "reason": quote.get("reason"),

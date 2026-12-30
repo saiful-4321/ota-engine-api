@@ -20,13 +20,13 @@ from app.models.otadb.SupplierTransaction import SupplierTransaction
 from app.models.otadb.AtPricingSnapshot import AtPricingSnapshot
 from app.models.otadb.AtPricingComponent import AtPricingComponent
 from app.models.otadb.Payment import Payment
-from app.models.otadb.AtRefund import AtRefund
-from app.models.otadb.AtRefundItem import AtRefundItem
 from app.models.otadb.AtBookingStatusHistory import AtBookingStatusHistory
 from app.models.otadb.AtAuditEvent import AtAuditEvent
 from app.helpers.common import get_ota_db_session, write_log
-from app.helpers.finance.money import q4, split
-from app.helpers.finance.store import LOCAL_TZ, local_now
+from app.helpers.finance.money import D, q4
+from app.helpers.finance.pricing import rate as books_rate
+from app.helpers.finance.store import LOCAL_TZ, Store, local_now
+from app.helpers.flight import return_records
 from app.utils.currency import convert_to_bdt, normalize_rate, DEFAULT_CURRENCY
 from app.helpers.pricing.flight_fare import passenger_type
 from app.helpers.pricing.service import CHARGED_GROSS, booking_record, charged_net
@@ -1964,12 +1964,11 @@ def log_refund(
     amount: Any,
     penalty: Any,
     currency: Optional[str],
-    supplier_reference: Optional[str] = None,
+    tax: Any = 0,
     reason: Optional[str] = None,
     user_id: Optional[str] = None,
-    booking_status: Optional[str] = None,
 ) -> bool:
-    """Creates the refund record (amounts stored in BDT), marks the tickets REFUNDED and sets the booking's status."""
+    """Keeps an online refund in our records, in BDT (see return_records)."""
     db = next(get_ota_db_session())
     try:
         booking = _find_booking(db, pnr)
@@ -1977,59 +1976,17 @@ def log_refund(
             write_log(f"[REFUND] Booking not found for PNR {pnr}", source="flight.logger", type="warning")
             return False
 
-        rate = _get_conversion_rate(db, (currency or DEFAULT_CURRENCY).upper())
-        refund = AtRefund(
-            booking_id=booking.id,
-            type="refund",
-            refund_type="VOLUNTARY",
-            status="COMPLETED",
-            supplier_reference=supplier_reference,
-            reason=reason,
-            remarks=f"Supplier refund {currency} {amount} (penalty {penalty})",
-            actioned_by=int(user_id) if user_id and str(user_id).isdigit() else None,
-            completed_at=local_now(),
-            pcc=booking.pcc,
-        )
-        db.add(refund)
-        db.flush()
-
+        store, currency = Store(db), (currency or DEFAULT_CURRENCY).upper()
+        rate = books_rate(store, currency, DEFAULT_CURRENCY)        # the wallet was paid at this rate
+        in_bdt = [q4(D(value or 0) * rate) for value in (amount, penalty, tax)]
         tickets = db.query(AtFlightTicket).filter(
             AtFlightTicket.booking_id == booking.id,
             AtFlightTicket.ticket_number.in_(ticket_numbers),
         ).all()
-        # Each ticket's part follows its own fare: an infant's ticket gets an infant's part
-        fares = [Decimal(str(t.total_amount or 0)) for t in tickets]
-        weights = fares if fares and all(f > 0 for f in fares) else [Decimal(1)] * (len(tickets) or 1)
-        amount_bdt = convert_to_bdt(amount, currency or DEFAULT_CURRENCY, rate)
-        penalty_bdt = convert_to_bdt(penalty, currency or DEFAULT_CURRENCY, rate)
-        parts = zip(tickets or [None], split(q4(amount_bdt), weights), split(q4(penalty_bdt), weights))
-        for ticket, ticket_amount, ticket_penalty in parts:
-            db.add(AtRefundItem(
-                refund_id=refund.id,
-                ticket_id=ticket.id if ticket else None,
-                refund_amount=ticket_amount,
-                penalty_amount=ticket_penalty,
-            ))
-            if ticket:
-                ticket.status = "REFUNDED"
-                ticket.ticket_status = "REFUNDED"
-
-        old_status = booking.status
-        if booking_status and booking_status != old_status:
-            booking.status = booking_status
-            booking.booking_status = booking_status
-            db.add(AtBookingStatusHistory(booking_id=booking.id, old_status=old_status, new_status=booking_status,
-                                          remarks="REFUND via API"))
-
-        db.add(AtAuditEvent(
-            booking_id=booking.id,
-            event_type="REFUND",
-            new_value="REFUNDED",
-            details={"pnr": pnr, "tickets": ticket_numbers, "amount": str(amount),
-                     "penalty": str(penalty), "currency": currency},
-            actor_type="USER" if user_id else "SYSTEM",
-            actor_id=str(user_id) if user_id else None,
-        ))
+        rows = [{"id": t.id, "ticket_number": t.ticket_number, "total_amount": t.total_amount} for t in tickets]
+        refund = return_records.Refund(*in_bdt, reason=reason,
+                                       remarks=f"Supplier refund {currency} {amount} (kept by the airline {penalty})")
+        return_records.save_refund(store, booking.id, rows, refund, user_id, "API")
         db.commit()
         return True
     except Exception as exc:

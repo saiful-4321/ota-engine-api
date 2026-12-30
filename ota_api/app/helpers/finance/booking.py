@@ -47,10 +47,12 @@ with the journal entry id.
 
 import datetime
 import json
+import re
 from collections import defaultdict
 from decimal import Decimal
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from app.helpers.common import write_log
 from app.helpers.finance import fees, journal, suppliers
 from app.helpers.finance.journal import (
     AGENCY_DISCOUNTS, AGENCY_WALLETS, COMMISSION_INCOME, LEDGER_PLATFORM, LEDGER_SUB, MARKUP_INCOME, SUB_AGENT_SALES,
@@ -58,6 +60,7 @@ from app.helpers.finance.journal import (
 )
 
 PAY_LATER_RECEIVABLE = "1210"
+SUSPENSE = "2900"
 from app.helpers.finance import passenger_shares
 from app.helpers.finance.money import BASE_CURRENCY, D, ZERO, q4, s4, split
 from app.helpers.finance.pricing import TIER_PLATFORM, TIER_SUB, Tier, quote, rate
@@ -77,12 +80,20 @@ UNKNOWN_HOLD_HOURS = 24
 
 # ── Lookups ──────────────────────────────────────────────────────────────────
 
-def _booking(store: Store, booking_id: int) -> Dict[str, Any]:
-    row = store.row("SELECT id, pnr_code, agency_id, gds_source, supplier_id, pcc FROM at_bookings WHERE id = :id",
-                    id=booking_id)
+def _booking(store: Store, booking_id: int, lock: bool = False) -> Dict[str, Any]:
+    row = store.row("SELECT id, pnr_code, agency_id, gds_source, supplier_id, pcc FROM at_bookings WHERE id = :id"
+                    + (store.lock() if lock else ""), id=booking_id)
     if not row:
         raise WalletError(f"Booking {booking_id} does not exist", code="no_booking")
     return row
+
+
+def lock_booking(store: Store, booking_id: int) -> Dict[str, Any]:
+    """
+    Money going back or an extra charge: a second request for the same booking waits here until the first is
+    saved. Call it before any other read, or MySQL keeps showing the amounts from before the wait.
+    """
+    return _booking(store, booking_id, lock=True)
 
 
 def _supplier_id(store: Store, booking: Dict[str, Any]) -> Optional[int]:
@@ -130,21 +141,35 @@ def _pricing_of_tickets(store: Store, booking_id: int, tickets: List[Dict[str, A
     return {**pricing, "amounts_bdt": {**amounts, "total_gross": sum((fares[i] for i in shares.mine), ZERO)}}
 
 
-def _commission_on_refund(pricing: Dict[str, Any], key: str, refund_bdt: Decimal, earned: Decimal) -> Decimal:
-    """The part of a booked commission that belongs to the refunded fare; never more than was earned."""
-    amounts = pricing.get("amounts_bdt") or {}
-    gross = D(amounts.get("total_gross") or 0)
-    commission_rate = D(amounts.get(key) or 0) / gross if gross > 0 else ZERO
-    return q4(min(earned, refund_bdt * commission_rate))
+def _part_of_fare_returned(pricing: Optional[Dict[str, Any]], tickets: List[Dict[str, Any]], refund_bdt: Decimal,
+                           tax_bdt: Optional[Decimal]) -> Decimal:
+    """
+    How much of the fare came back, 0 to 1 (more when the airline returns more than was paid). Without the tax
+    part (None) fare and taxes are taken together, as one amount.
+    """
+    paid = D(((pricing or {}).get("amounts_bdt") or {}).get("total_gross") or 0)
+    if tax_bdt is None:
+        return refund_bdt / paid if paid > 0 else ZERO
+    totals = sum((D(t["total_amount"] or 0) for t in tickets), ZERO)
+    taxes = sum((D(t["tax_amount"] or 0) for t in tickets), ZERO)
+    fare_paid = paid * (totals - taxes) / totals if ZERO < taxes < totals else paid
+    return (refund_bdt - tax_bdt) / fare_paid if fare_paid > 0 else ZERO
 
 
-def _commission_recall(pricing: Optional[Dict[str, Any]], refund_bdt: Decimal, given: Decimal) -> Decimal:
+def _commission_on_refund(pricing: Dict[str, Any], key: str, fare_returned: Decimal, earned: Decimal) -> Decimal:
+    """The part of a booked commission that belongs to the returned fare; never more than was earned."""
+    commission = D((pricing.get("amounts_bdt") or {}).get(key) or 0)
+    return q4(min(earned, commission * fare_returned))
+
+
+def _commission_recall(pricing: Optional[Dict[str, Any]], fare_returned: Decimal, given: Decimal,
+                       refund_bdt: Decimal) -> Decimal:
     """
     The agent commission the agency gives back from a refund, by the booking's refund_commission_mode:
-    proportional (the commission rate on what the airline refunds), full, or none. Never more than the
-    commission given on the refunded tickets, nor more than the refund.
+    proportional (to the part of the fare that came back), full, or none. Never more than the commission given
+    on the refunded tickets, nor more than the refund. Nothing when only taxes came back.
     """
-    if not pricing or given <= 0:
+    if not pricing or given <= 0 or fare_returned <= 0:
         return ZERO
     mode = (pricing.get("policies") or {}).get("refund_commission_mode") or "proportional"
     if mode == "none":
@@ -152,7 +177,7 @@ def _commission_recall(pricing: Optional[Dict[str, Any]], refund_bdt: Decimal, g
     if mode == "full":
         recall = given
     else:
-        recall = _commission_on_refund(pricing, "agent_commission", refund_bdt, given)
+        recall = _commission_on_refund(pricing, "agent_commission", fare_returned, given)
     return q4(min(recall, refund_bdt))
 
 
@@ -249,8 +274,8 @@ def _tickets_by_number(store: Store, booking_id: int, numbers: Sequence[str]) ->
         return []
     params = {f"n{i}": n for i, n in enumerate(numbers)}
     placeholders = ", ".join(f":n{i}" for i in range(len(numbers)))
-    return store.rows(f"SELECT id, ticket_number, passenger_id, total_amount, original_ticket_id FROM at_flight_tickets "
-                      f"WHERE booking_id = :b AND ticket_number IN ({placeholders}) ORDER BY id", b=booking_id, **params)
+    return store.rows(f"SELECT id, ticket_number, passenger_id, tax_amount, total_amount, original_ticket_id "
+                      f"FROM at_flight_tickets WHERE booking_id = :b AND ticket_number IN ({placeholders}) ORDER BY id", b=booking_id, **params)
 
 
 def _ids_clause(name: str, ids: Sequence[int]) -> Tuple[str, Dict[str, Any]]:
@@ -292,6 +317,33 @@ def _refunded_ticket_ids(store: Store, ticket_ids: Sequence[int]) -> set:
         "SELECT DISTINCT l.ticket_id FROM fin_journal_lines l JOIN fin_journal_entries e ON e.id = l.entry_id "
         f"WHERE e.event_type = 'refund' AND l.ticket_id IN ({clause})", **params)
     return {int(r["ticket_id"]) for r in rows}
+
+
+def plain_reference(reference: Optional[str]) -> str:
+    """The airline's refund number without the ways of typing it: "RF-1", "rf 1" and "RF1" are one refund."""
+    return re.sub(r"[^A-Z0-9]", "", str(reference or "").upper())
+
+
+def earlier_refunds(store: Store, ticket_ids: Sequence[int]) -> List[Dict[str, Any]]:
+    """The refunds already posted for any of these tickets: entry_no, document number and airline reference."""
+    if not ticket_ids:
+        return []
+    clause, params = _ids_clause("t", ticket_ids)
+    rows = store.rows(
+        "SELECT DISTINCT e.id, e.entry_no, e.meta FROM fin_journal_lines l "
+        "JOIN fin_journal_entries e ON e.id = l.entry_id "
+        f"WHERE e.event_type = 'refund' AND e.ledger = '{LEDGER_PLATFORM}' AND l.ticket_id IN ({clause}) ORDER BY e.id",
+        **params)
+    for row in rows:
+        meta = row.pop("meta")
+        row["reference"] = (json.loads(meta) if isinstance(meta, (str, bytes)) else meta or {}).get("reference")
+    return rows
+
+
+def _refund_with_reference(store: Store, ticket_ids: Sequence[int], reference: str) -> Optional[Dict[str, Any]]:
+    if not reference:
+        return None
+    return next((r for r in earlier_refunds(store, ticket_ids) if plain_reference(r["reference"]) == reference), None)
 
 
 def _wallet_charged(nets: List[Dict[str, Any]]) -> Dict[Tuple[str, int], Dict[str, Any]]:
@@ -739,7 +791,7 @@ def reverse_tickets(booking_id: int, ticket_numbers: Sequence[str], release_book
     fare, issue fee and any pay-later receivable — then charges our void fee (capped at what was credited).
     """
     def run(s: Store) -> Dict[str, Any]:
-        b = _booking(s, booking_id)
+        b = lock_booking(s, booking_id)
         tickets = _tickets_by_number(s, booking_id, ticket_numbers)
         key = f"{event}:{booking_id}:" + ",".join(sorted(ticket_numbers))
         existing = journal.find(s, key)
@@ -795,23 +847,67 @@ def reverse_tickets(booking_id: int, ticket_numbers: Sequence[str], release_book
 
 # ── Refund ───────────────────────────────────────────────────────────────────
 
+def _credit_note_lines(refund_bdt: Decimal, tax_bdt: Optional[Decimal], recall: Decimal,
+                       to_review: Decimal) -> List[Dict[str, Any]]:
+    """How the airline's refund became the amount on the credit note."""
+    if tax_bdt is None:
+        lines = [("Refund from the airline", refund_bdt)]
+    else:
+        lines = [("Fare from the airline", refund_bdt - tax_bdt), ("Taxes from the airline", tax_bdt)]
+    lines += [("Commission taken back", -recall), ("Above what was paid", -to_review)]
+    return [{"item": item, "amount": str(amount)} for item, amount in lines if amount != 0]
+
+
+def _was_charged(store: Store, tickets: List[Dict[str, Any]]) -> bool:
+    """The books know these tickets, even when everything charged for them was already given back."""
+    if not tickets:
+        return False
+    clause, params = _ids_clause("t", [int(t["id"]) for t in tickets])
+    return bool(store.scalar(f"SELECT COUNT(*) FROM fin_journal_lines WHERE ticket_id IN ({clause})", **params))
+
+
+def _post_refund_to_review(s: Store, b: Dict[str, Any], account: Optional[suppliers.SupplierAccount],
+                           supplier_id: Optional[int], amount: Decimal, tickets: List[Dict[str, Any]], key: str,
+                           meta: Dict[str, Any], ctx: Context) -> None:
+    """The supplier owes us this money but no agency paid it: it waits in Suspense until finance decides."""
+    ticket_id = int(tickets[0]["id"]) if len(tickets) == 1 else None
+    memo = "The airline refunded more than the agency paid"
+    common = dict(ticket_id=ticket_id, component="refund_above_paid", memo=memo)
+    journal.post(s, Entry(
+        event_type="refund", idempotency_key=f"{key}:review", booking_id=b["id"], source_type=BOOKING_MODEL,
+        source_id=b["id"], context=ctx, meta=meta, description=f"Refund to review — {b['pnr_code']}",
+        lines=[Line(account.refund_account if account else SUPPLIER_PAYABLES, debit=amount, supplier_id=supplier_id,
+                    supplier_account_id=account.id if account else None, **common),
+               Line(SUSPENSE, credit=amount, **common)]))
+    write_log(f"Refund on {b['pnr_code']}: the airline returned BDT {amount} more than the agency paid. It waits in "
+              f"Suspense ({SUSPENSE}) for finance.", source="finance.booking", type="critical")
+
+
 def refund_tickets(booking_id: int, ticket_numbers: Sequence[str], net_refund: Any, refund_currency: str,
-                   ctx: Context, store: Optional[Store] = None, reference: Optional[str] = None) -> Dict[str, Any]:
+                   ctx: Context, store: Optional[Store] = None, reference: Optional[str] = None,
+                   tax: Any = None) -> Dict[str, Any]:
     """
     Credits the supplier's refund for the tickets. The main agency gets the refund — first settling any
     pay-later receivable (1210), then crediting its wallet — never more than it was charged; then our
     refund fee (capped at what was credited). Its sub agent gets the same fare amount back, never more than
     it paid — the main agency keeps its own markup on a voluntary refund (blueprint default).
     `reference` is the airline's refund number: a later refund of the same tickets (unused taxes returned
-    weeks after the fare) posts under its own reference; the same reference posts once.
+    weeks after the fare) posts under its own reference; the same reference posts once per ticket.
+    `tax` is the part of the refund that is taxes, None when the airline doesn't say: no commission is earned on
+    taxes, so none is taken back from them. What the airline returns above all that goes to Suspense (`to_review`),
+    for finance to decide.
     """
     def run(s: Store) -> Dict[str, Any]:
-        b = _booking(s, booking_id)
+        b = lock_booking(s, booking_id)
         tickets = _tickets_by_number(s, booking_id, ticket_numbers)
-        key = f"refund:{booking_id}:" + ",".join(sorted(ticket_numbers)) + (f":{reference}" if reference else "")
+        plain = plain_reference(reference)
+        key = f"refund:{booking_id}:" + ",".join(sorted(ticket_numbers)) + (f":{plain}" if plain else "")
         existing = journal.find(s, key)
         if existing:
             return {"status": "already_posted", "entry_no": existing.entry_no, "credit_note": existing.doc_no}
+        same_refund = _refund_with_reference(s, [int(t["id"]) for t in tickets], plain)
+        if same_refund:
+            return {"status": "already_posted", "entry_no": same_refund["entry_no"], "credit_note": None}
 
         refund_bdt = q4(D(net_refund) * rate(s, refund_currency, BASE_CURRENCY))
         nets = _ticket_nets(s, [int(t["id"]) for t in tickets])
@@ -853,18 +949,23 @@ def refund_tickets(booking_id: int, ticket_numbers: Sequence[str], net_refund: A
         earned = {tid: amount for tid, amount in earned.items() if amount > 0}
         total_given = sum(given.values(), ZERO)
         pricing = _pricing_of_tickets(s, booking_id, tickets)
-        recall = _commission_recall(pricing, refund_bdt, total_given)
+        tax_bdt = None if tax is None else min(refund_bdt, q4(D(tax) * rate(s, refund_currency, BASE_CURRENCY)))
+        fare_returned = _part_of_fare_returned(pricing, tickets, refund_bdt, tax_bdt)
+        recall = _commission_recall(pricing, fare_returned, total_given, refund_bdt)
         agency_refund = q4(refund_bdt - recall)
         if platform_wallet is None and platform_agency:
             w = s.row("SELECT id FROM fin_wallets WHERE payable_type = :t AND payable_id = :a AND deleted_at IS NULL",
                       t="App\\Modules\\Agent\\Models\\Agency", a=platform_agency)
             platform_wallet = int(w["id"]) if w else None
 
+        meta = {"supplier_refund": str(net_refund), "currency": refund_currency.upper(), "reference": reference}
         total_owed = sum((v["wallet"] + v["receivable"] for v in owed.values()), ZERO)
+        to_review = refund_bdt if _was_charged(s, tickets) else ZERO
         if total_owed > 0 and platform_wallet:
             amount = min(agency_refund, q4(total_owed))
             # What the cap keeps from the agency is commission it doesn't get to keep
             recall = min(total_given, q4(refund_bdt - amount))
+            to_review = q4(refund_bdt - amount - recall)
             ticket_ids = list(owed)
             parts = split(amount, [owed[t]["wallet"] + owed[t]["receivable"] for t in ticket_ids])
             lines: List[Line] = []
@@ -888,14 +989,15 @@ def refund_tickets(booking_id: int, ticket_numbers: Sequence[str], net_refund: A
             if recall > 0:
                 lines.extend(_recall_lines(account, supplier_id, platform_agency, recall, given))
             if pricing and earned:
-                supplier_recall = _commission_on_refund(pricing, "supplier_commission", refund_bdt,
+                supplier_recall = _commission_on_refund(pricing, "supplier_commission", fare_returned,
                                                         sum(earned.values(), ZERO))
                 lines.extend(_supplier_recall_lines(account, supplier_id, supplier_recall, earned))
             posted = journal.post(s, Entry(
                 event_type="refund", idempotency_key=key, lines=lines, booking_id=booking_id,
                 description=f"Refund — {b['pnr_code']}", source_type=BOOKING_MODEL, source_id=booking_id, context=ctx,
-                meta={"supplier_refund": str(net_refund), "currency": refund_currency.upper()},
-                document=Document("credit_note", platform_agency, amount, booking_id=booking_id)))
+                meta=meta,
+                document=Document("credit_note", platform_agency, amount, booking_id=booking_id,
+                                  lines=_credit_note_lines(refund_bdt, tax_bdt, recall, to_review))))
             tier_result = {"tier": TIER_PLATFORM, "agency_id": platform_agency, "amount": str(amount),
                            "to_wallet": str(to_wallet), "commission_recalled": str(recall),
                            "entry_no": posted.entry_no, "credit_note": posted.doc_no}
@@ -913,6 +1015,10 @@ def refund_tickets(booking_id: int, ticket_numbers: Sequence[str], net_refund: A
             result["status"] = "credited"
             result["tiers"].append(tier_result)
             _close_pay_later(s, booking_id, "refunded")
+
+        if to_review > 0:
+            _post_refund_to_review(s, b, account, supplier_id, to_review, tickets, key, meta, ctx)
+            result["to_review"] = str(to_review)
 
         # Sub ledger: the sub agent gets the same amount back, never more than it paid
         for (ledger, wallet_id), c in sorted(charged.items()):
@@ -989,7 +1095,7 @@ def charge_extra(booking_id: int, amount: Any, currency: str, old_ticket_numbers
     fare (`fare_difference`, in `currency`): the agency pays less, Dr 5100 agent commission.
     """
     def run(s: Store) -> Dict[str, Any]:
-        b = _booking(s, booking_id)
+        b = lock_booking(s, booking_id)
         key = f"reissue:{booking_id}:{reference}"
         existing = journal.find(s, key)
         if existing:

@@ -8,6 +8,7 @@ Checked with the answers of Verteil's staging system (December 2026); samples ar
 """
 
 import datetime
+from collections import defaultdict
 from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
@@ -468,15 +469,41 @@ def items_of(response: Dict[str, Any], passengers: Set[str]) -> List[str]:
     return found
 
 
+# A charge paid for an earlier reissue is listed among the taxes under this code. It is never given back.
+REISSUE_CHARGE = "XP"
+
+
+def _taxes_paid(old: Dict[str, Any]) -> List[Tuple[str, Decimal]]:
+    summaries = [t for fare in old.get("fareDetails") or [] for t in (fare.get("price") or {}).get("taxSummaries") or []]
+    return [(tax.get("taxCode") or "", money(tax.get("amount")) or Decimal(0))
+            for summary in summaries for tax in summary.get("breakdown") or []]
+
+
+def _refund_breakdown(paid: Decimal, back: Decimal, taxes: Dict[str, Decimal]) -> Optional[Dict[str, float]]:
+    """
+    Where the refund comes from. The airline states one total and its charges are taken from the fare first, so the
+    taxes count as returned until the charges are more than the fare. None when it lists no taxes.
+    """
+    if not taxes:
+        return None
+    kept = paid - back
+    reissue_charge = min(kept, taxes.get(REISSUE_CHARGE, Decimal(0)))
+    tax_paid = sum(taxes.values(), Decimal(0)) - taxes.get(REISSUE_CHARGE, Decimal(0))
+    tax_back = min(back, tax_paid)
+    parts = {"fare_paid": paid - sum(taxes.values(), Decimal(0)), "tax_paid": tax_paid, "reissue_charge": reissue_charge,
+             "cancel_fee": kept - reissue_charge, "tax_back": tax_back, "fare_back": back - tax_back}
+    return {name: float(amount) for name, amount in parts.items()}
+
+
 def return_offer(response: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """
     What the airline gives back, or None when it says no clear amount: {"offer_id", "items", "void", "amount", "penalty",
-    "currency"}. `items` must be checked: asked for one passenger, Singapore Airlines answers for the whole order.
+    "currency", "breakdown"}. `penalty` is all the airline keeps. `items` must be checked: asked for one passenger, Singapore Airlines answers for the whole order.
     """
     offer = next(iter((response.get("reshopOffers") or {}).values()), {})
     parts = offer.get("deleteOrderItems") or []
     covered = [old.get("orderItemRefId") for part in parts for old in part.get("existingOrderItems") or []]
-    back, paid, currencies = Decimal(0), Decimal(0), set()
+    back, paid, taxes, currencies = Decimal(0), Decimal(0), defaultdict(Decimal), set()
     for part in parts:
         difference = part.get("priceDifferential") or {}
         due = ((difference.get("diff") or {}).get("price") or {}).get("dueByAirlineAmount")
@@ -484,10 +511,13 @@ def return_offer(response: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         if money(due) is None or money(old) is None:
             return None
         back, paid = back + money(due), paid + money(old)
+        for code, tax in _taxes_paid(difference.get("old") or {}):
+            taxes[code] += tax
         currencies |= {due.get("currencyCode"), old.get("currencyCode")}
     if not offer.get("offerId") or not covered or len(currencies) != 1 or not 0 <= back <= paid:
         return None
     return {"offer_id": offer["offerId"], "items": covered, "amount": float(back), "penalty": float(paid - back), "currency": currencies.pop(),
+            "breakdown": _refund_breakdown(paid, back, taxes),
             "void": all((part.get("priceDifferential") or {}).get("differentialType") == "VOID" for part in parts)}
 
 

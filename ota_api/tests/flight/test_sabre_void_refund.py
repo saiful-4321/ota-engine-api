@@ -55,3 +55,24 @@ class SabreVoidRefundTest(unittest.TestCase):
         quote = self.quote({"number": TICKET, "isRefundable": True, "refundPenalties": both},
                            {"number": OTHER_TICKET, "isRefundable": True, "refundPenalties": both})
         self.assertEqual(quote["penalty"], 2000.0)
+
+    # ── Every chosen ticket needs its own answer ─────────────────────────
+    def priced(self, number, total="30000.0", currency="BDT", **more):
+        return {"number": number, "isRefundable": True, "refundTotals": {"total": total, "currencyCode": currency}, **more}
+
+    def test_two_priced_tickets_are_added(self):
+        quote = self.quote(self.priced(TICKET), self.priced(OTHER_TICKET, "5000.0"))
+        self.assertEqual((quote["refundable"], quote["amount"]), (True, 35000.0))
+
+    def test_a_ticket_without_a_price_stops_the_refund(self):
+        quote = self.quote(self.priced(TICKET), {"number": OTHER_TICKET, "isRefundable": True})
+        self.assertFalse(quote["refundable"])
+        self.assertIn(OTHER_TICKET, quote["reason"])
+
+    def test_a_ticket_sabre_says_nothing_about_stops_the_refund(self):
+        silent = self.priced(OTHER_TICKET)
+        del silent["isRefundable"]
+        self.assertFalse(self.quote(self.priced(TICKET), silent)["refundable"])
+
+    def test_two_currencies_are_never_added(self):
+        self.assertFalse(self.quote(self.priced(TICKET), self.priced(OTHER_TICKET, "300.0", "USD"))["refundable"])

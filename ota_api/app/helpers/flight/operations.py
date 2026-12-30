@@ -1141,6 +1141,11 @@ def _refuse_while_returning(booking_id: int, numbers: List[str]) -> None:
                                    f"Wait until the result is confirmed. Our staff can see it in Pending Outcomes.")
 
 
+def _tax_back(quote: Dict[str, Any]) -> Optional[float]:
+    """The taxes in a refund, None when the airline gives one total only."""
+    return (quote.get("breakdown") or {}).get("tax_back")
+
+
 def quote_refund(request: RefundQuoteRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
     snapshot = _booking(request.pnr, caller)
     numbers = [assert_live_ticket(snapshot, t, "refunded") for t in request.ticket_numbers]
@@ -1154,7 +1159,8 @@ def quote_refund(request: RefundQuoteRequest, query_supplier: Optional[str], cal
     body["our_fee"] = money_hooks.fee_preview("refund", booking_id, snapshot.get("agency_id"), live.get("amount"),
                                               live.get("currency") or "BDT", len(numbers))
     body["wallet_preview"] = money_hooks.refund_preview(booking_id, snapshot.get("agency_id"), numbers, live.get("amount"),
-                                                        live.get("currency") or "BDT", Context.from_caller(caller))
+                                                        live.get("currency") or "BDT", Context.from_caller(caller),
+                                                        tax=_tax_back(live))
     return body
 
 
@@ -1182,7 +1188,7 @@ def refund_ticket(request: RefundTicketRequest, query_supplier: Optional[str], c
     # 3. Refund
     ctx = Context.from_caller(caller)
     terms = {"amount": live["amount"], "penalty": live["penalty"], "currency": live["currency"] or "BDT",
-             "reason": request.reason, "cancel_itinerary": request.cancel_itinerary}
+             "breakdown": live.get("breakdown"), "reason": request.reason, "cancel_itinerary": request.cancel_itinerary}
     try:
         response = svc.refund_ticket(request, live)
     except Exception as exc:
@@ -1202,11 +1208,12 @@ def finish_refund(svc: Any, snapshot: Dict[str, Any], pnr: str, numbers: List[st
     The airline refunded the tickets: pay the wallet, record it, and release the seats after the last ticket.
     The wallet goes first: it posts once however often this runs, so a REFUNDED ticket is always a paid one.
     """
-    body["wallet"] = money_hooks.refunded(int(snapshot["booking_id"]), numbers, terms["amount"], terms["currency"], ctx)
+    body["wallet"] = money_hooks.refunded(int(snapshot["booking_id"]), numbers, terms["amount"], terms["currency"], ctx,
+                                          tax=_tax_back(terms))
     left = [t for t in snapshot.get("issued_tickets") or [] if t not in numbers]
     body["record_saved"] = log_refund(pnr, numbers, terms["amount"], terms["penalty"], terms["currency"],
-                                      reason=terms.get("reason"), user_id=user_id,
-                                      booking_status="PARTIAL_REFUNDED" if left else "REFUNDED")
+                                      tax=_tax_back(terms), reason=terms.get("reason"),
+                                      user_id=user_id)
     if left or not terms.get("cancel_itinerary") or snapshot.get("unflown_segments") == 0:
         return body
 

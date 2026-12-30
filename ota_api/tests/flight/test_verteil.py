@@ -3,6 +3,7 @@
 import copy
 import json
 import unittest
+from decimal import Decimal
 from pathlib import Path
 from unittest import mock
 
@@ -458,6 +459,19 @@ class GivingBackTest(VerteilCase):
         self.answers(http(ORDER), http(REFUND))
         with self.assertRaisesRegex(SupplierError, "Refund it instead"):
             self.service.void_ticket(VoidTicketRequest(pnr=PNR, ticket_number="1572141760519"))
+
+    def test_the_taxes_come_back_in_full_and_the_cancel_fee_is_taken_from_the_fare(self):
+        parts = self.refund(REFUND)["breakdown"]
+        self.assertEqual((parts["fare_paid"], parts["tax_paid"]), (60710, 41713))
+        self.assertEqual((parts["cancel_fee"], parts["fare_back"], parts["tax_back"]), (11615, 49095, 41713))
+
+    def test_the_charge_of_an_earlier_reissue_is_not_called_a_cancel_fee(self):
+        parts = verteil._refund_breakdown(Decimal(37155), Decimal(22290), {"BD": Decimal(10949), "XP": Decimal(5575)})
+        self.assertEqual((parts["reissue_charge"], parts["cancel_fee"], parts["tax_back"]), (5575, 9290, 10949))
+
+    def test_a_cancel_fee_above_the_fare_takes_some_of_the_taxes(self):
+        parts = verteil._refund_breakdown(Decimal(19187), Decimal(9847), {"BD": Decimal(11318)})
+        self.assertEqual((parts["fare_back"], parts["tax_back"], parts["cancel_fee"]), (0, 9847, 9340))
 
     def test_no_clear_amount_is_no_refund(self):
         unclear = copy.deepcopy(REFUND)

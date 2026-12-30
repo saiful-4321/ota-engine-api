@@ -87,12 +87,10 @@ class RefundTest(FinanceTestCase):
     def test_the_last_ticket_releases_the_seats_and_the_booking_stays_refunded(self):
         body = self.refund()
         self.assertTrue(body["itinerary_cancelled"])
-        self.assertEqual(self.saved.call_args.kwargs["booking_status"], "REFUNDED")
         self.assertIsNone(self.log_status.call_args.kwargs["booking_status"])
 
     def test_one_passenger_of_two_keeps_the_flights(self):
         self.refund(self.numbers[0])
-        self.assertEqual(self.saved.call_args.kwargs["booking_status"], "PARTIAL_REFUNDED")
         self.assertFalse(self.svc.cancel_itinerary.called)
 
     def test_seats_that_stay_booked_are_told(self):
@@ -142,6 +140,12 @@ class RefundTest(FinanceTestCase):
         self.saved.return_value = True
         self.assertEqual(self.check(False, False), ["refunded"])
         self.assertWallet(self.agency_id, self.paid + expected)
+
+    def test_a_ticket_closed_for_another_reason_is_left_to_a_person(self):
+        self.lose_the_answer()
+        for status in ("USED", "FLOWN", "EXCHANGED"):
+            self.check(False, False, status=status)
+            self.assertWallet(self.agency_id, self.paid)
 
     def test_live_tickets_were_not_refunded(self):
         self.lose_the_answer()

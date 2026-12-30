@@ -377,7 +377,7 @@ class VerteilFlightService(VerteilBaseService):
             self._refuse_more_than(refund.ticket_numbers, quote)
         return {"refundable": bool(quote), "tickets": list(refund.ticket_numbers), "context": {"quote": quote},
                 "reason": None if quote else "the airline gave no refund amount for these tickets",
-                **{key: (quote or {}).get(key) for key in ("amount", "penalty", "currency")}}
+                **{key: (quote or {}).get(key) for key in ("amount", "penalty", "currency", "breakdown")}}
 
     def refund_ticket(self, refund: RefundTicketRequest, quote: dict) -> dict:
         """Accepts the refund just quoted (operations compares its amount with the confirmed one first)."""

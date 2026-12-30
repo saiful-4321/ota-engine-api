@@ -567,6 +567,7 @@ CREATE TABLE "at_flight_tickets" (
     "ticket_number" TEXT,
     "status" TEXT,
     "total_amount" NUMERIC DEFAULT '0.0000',
+    "voided_at" TEXT,
     "original_ticket_id" INTEGER,
     "uuid" TEXT,
     "pnr" TEXT,
@@ -650,4 +651,25 @@ CREATE TABLE "at_flight_pending_outcomes" (
     "resolved_at" TEXT,
     "created_at" TEXT,
     "updated_at" TEXT
+);
+
+CREATE TABLE "at_refunds" (
+    "id" INTEGER PRIMARY KEY AUTOINCREMENT, "uuid" TEXT, "booking_id" INTEGER, "type" TEXT, "refund_type" TEXT,
+    "status" TEXT, "supplier_reference" TEXT, "reason" TEXT, "remarks" TEXT, "actioned_by" INTEGER,
+    "processed_at" TEXT, "created_at" TEXT, "updated_at" TEXT
+);
+
+CREATE TABLE "at_refund_items" (
+    "id" INTEGER PRIMARY KEY AUTOINCREMENT, "refund_id" INTEGER, "ticket_id" INTEGER, "refund_amount" NUMERIC,
+    "penalty_amount" NUMERIC, "tax_refund_amount" NUMERIC, "created_at" TEXT
+);
+
+CREATE TABLE "at_booking_status_history" (
+    "id" INTEGER PRIMARY KEY AUTOINCREMENT, "booking_id" INTEGER, "old_status" TEXT, "new_status" TEXT,
+    "remarks" TEXT, "created_at" TEXT
+);
+
+CREATE TABLE "at_audit_events" (
+    "id" INTEGER PRIMARY KEY AUTOINCREMENT, "booking_id" INTEGER, "event_type" TEXT, "old_value" TEXT,
+    "new_value" TEXT, "details" TEXT, "actor_type" TEXT, "actor_id" TEXT, "created_at" TEXT
 );

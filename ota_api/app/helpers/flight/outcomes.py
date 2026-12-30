@@ -390,6 +390,15 @@ def _resolve_void(row: Dict[str, Any], p: Dict[str, Any], svc: Any) -> Dict[str,
 
 # ── Refund ───────────────────────────────────────────────────────────────────
 
+def _may_be_refunded(status: Optional[str]) -> bool:
+    """
+    A used, exchanged or voided ticket is closed too, but nothing came back for it. Travelport gives no word at
+    all: there the ticket was live when we sent the refund, so a closed one counts as refunded.
+    """
+    word = str(status or "").upper()
+    return not word or ("REFUND" in word and "VOID" not in word)
+
+
 def _resolve_refund(row: Dict[str, Any], p: Dict[str, Any], svc: Any) -> Dict[str, Any]:
     from app.helpers.flight import operations
     from app.helpers.flight.logger import get_booking_snapshot
@@ -412,10 +421,11 @@ def _resolve_refund(row: Dict[str, Any], p: Dict[str, Any], svc: Any) -> Dict[st
                   source=_SOURCE, type="critical")
         return {"status": RELEASED, "reason": f"Ticket(s) {', '.join(open_ones)} still live: the refund did not happen. "
                                               f"Refund again."}
-    voided = [n for n in gone if "VOID" in str(found[n].get("status") or "").upper()]
-    if gone != numbers or voided:
+    closed_otherwise = [n for n in gone if not _may_be_refunded(found[n].get("status"))]
+    if gone != numbers or closed_otherwise:
         # The airline's amount is for all the tickets together, so a part of them can't be paid by the system
-        why = f"{', '.join(voided)} shown as voided" if voided else f"only {', '.join(gone) or 'none'} shown as refunded"
+        why = (", ".join(f"{n} shown as {found[n]['status']}" for n in closed_otherwise)
+               or f"only {', '.join(gone) or 'none'} shown as refunded")
         return {"status": MANUAL, "reason": f"The refund of {', '.join(numbers)} can't be confirmed: {why}. No money was given "
                                             f"back. Check at the ticketing desk, enter the refund under Offline Tickets, "
                                             f"then check again."}
