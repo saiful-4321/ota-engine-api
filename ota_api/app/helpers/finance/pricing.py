@@ -76,6 +76,20 @@ def rate(store: Store, from_currency: str, to_currency: str) -> Decimal:
     return (rows[t] / rows[f]).quantize(Decimal("0.000000000001"))
 
 
+def sale_rate(store: Store, currency: str) -> Optional[Decimal]:
+    """
+    1 unit of the currency in BDT for a new sale: the wallet's own rate. None when the currency has no rate or is
+    switched off in the back office, so nothing is sold at a guessed price.
+    """
+    code = (currency or "BDT").upper()
+    if code != "BDT" and not store.scalar("SELECT 1 FROM currencies WHERE code = :c AND status = 'Active'", c=code):
+        return None
+    try:
+        return rate(store, code, "BDT")
+    except WalletError:
+        return None
+
+
 def apply_rule(rule: Optional[Dict[str, Any]], platform_amount: Decimal, passengers: int) -> Decimal:
     """The sub agent's price under its main agency's rule (port of SubAgencyPricingRule::apply)."""
     if not rule or not rule.get("is_active"):
@@ -89,6 +103,21 @@ def apply_rule(rule: Optional[Dict[str, Any]], platform_amount: Decimal, passeng
         delta = q4(value)
     result = platform_amount - delta if rule["adjustment"] == "discount" else platform_amount + delta
     return max(ZERO, q4(result))
+
+
+def sub_agent_rule(store: Store, acting: Dict[str, Any], billing: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The price rule the main agency set for this sub agent; None when there is none, or it is another agency's."""
+    rule = store.row(
+        "SELECT parent_agency_id, adjustment, amount_type, value, flat_basis, is_active "
+        "FROM sub_agency_pricing_rules WHERE sub_agency_id = :id", id=acting["id"])
+    return rule if rule and int(rule["parent_agency_id"]) == int(billing["id"]) else None
+
+
+def sub_agent_fare(rule: Optional[Dict[str, Any]], fare: Decimal, bdt_rate: Decimal, passengers: int) -> Decimal:
+    """The sub agent's price in the fare's currency. A flat amount in the rule is BDT, so it is turned into that currency."""
+    if rule and rule["amount_type"] != "percentage":
+        rule = {**rule, "value": D(rule["value"]) / bdt_rate}
+    return apply_rule(rule, fare, passengers)
 
 
 def _tier(store: Store, tier: str, agency_row: Dict[str, Any], fare: Decimal, fare_currency: str,
@@ -121,10 +150,6 @@ def quote(store: Store, acting_agency_id: int, fare_amount: Any, fare_currency: 
     if acting.get("parent_agency_id") and int(billing["id"]) != int(acting["id"]):
         sub_fare = fare
         if apply_sub_rule:
-            rule = store.row(
-                "SELECT parent_agency_id, adjustment, amount_type, value, flat_basis, is_active "
-                "FROM sub_agency_pricing_rules WHERE sub_agency_id = :id", id=acting["id"])
-            if rule and int(rule["parent_agency_id"]) == int(billing["id"]):
-                sub_fare = apply_rule(rule, fare, passengers)
+            sub_fare = sub_agent_fare(sub_agent_rule(store, acting, billing), fare, rate(store, fare_currency, "BDT"), passengers)
         tiers.append(_tier(store, TIER_SUB, acting, sub_fare, fare_currency, already_issued))
     return tiers

@@ -9,16 +9,17 @@ from app.helpers.flight import operations
 
 class BookingAnswerTest(unittest.TestCase):
     def book(self, saved, hold=100, pnr="ABC123"):
-        request = SimpleNamespace(flight_segments=[], validating_carrier="BG", passengers=[1], price_info={})
+        request = SimpleNamespace(customer_price_bdt=None, flight_segments=[], validating_carrier="BG", passengers=[1], price_info={})
         stubs = {
             "require_agency": 5, "resolve_request_service": mock.Mock(supplier_code="S"), "_refuse_unbookable_ndc": None,
             "check_passengers": None, "refuse_closed_trip": None, "pricing_mode": "off", "_booking_hold": (hold, "BDT"),
             "_supplier_id": 1, "format_pnr_response": {"pnr": pnr}, "_refuse_closed_booked_trip": None,
-            "_verified_booking_price": ({"verified": True}, request), "_price_booked_fare": None, "log_booking": saved,
-            "get_booking_snapshot": {"booking_id": 7}, "write_log": None,
+            "record_booking": ({"verified": True}, saved),
+            "get_booking_snapshot": {"booking_id": 7, "pricing": None, "booked_fare_bdt": 100}, "write_log": None, "_held_bdt": 100.0,
         }
         with mock.patch.multiple(operations, **{name: mock.Mock(return_value=value) for name, value in stubs.items()}), \
                 mock.patch.object(operations.Context, "from_caller", return_value=None), \
+                mock.patch("app.helpers.flight.booking_lock.redis_helper"), \
                 mock.patch.object(operations, "lost_bookings") as self.lost, \
                 mock.patch.object(operations.money, "reserve", return_value="hold-1"), \
                 mock.patch.object(operations.money_hooks, "safely") as self.safely:

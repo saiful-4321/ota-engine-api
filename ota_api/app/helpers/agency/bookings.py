@@ -2,7 +2,7 @@
 app/helpers/agency/bookings.py
 
 An agency's own bookings, and its sub agencies', as the agent portal shows them. Read only. Money: what the
-agency pays (at_bookings.total_amount) and the airline's fare and taxes. What we earn, the supplier account and
+agency pays and the airline's fare and taxes. What we earn, the supplier account and
 the PCC are never in the answer.
 """
 
@@ -11,8 +11,9 @@ import json
 from decimal import Decimal
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from app.helpers.agency import cancellation, requests
-from app.helpers.finance.money import BASE_CURRENCY
+from app.helpers.agency import cancellation, issuing, requests, selling_price
+from app.helpers.finance.money import BASE_CURRENCY, q2
+from app.helpers.finance.pricing import TIER_PLATFORM
 from app.helpers.finance.store import Store, finance_transaction
 from app.helpers.flight.access import Caller
 
@@ -47,6 +48,7 @@ def page(caller: Caller, search: str = "", status: str = "", airline: str = "", 
         order = f"({_NEXT_FLIGHT}), b.id" if upcoming else _MOST_URGENT if status == "on_hold" else "b.id DESC"
         rows = store.rows(f"SELECT {_COLUMNS} {_FROM} WHERE {own}{where} ORDER BY {order} LIMIT :size OFFSET :skip",
                           **params, size=size, skip=(number - 1) * size)
+        _show_own_price(store, caller, rows)
         return {"bookings": _with_parts(store, rows), "total": int(total), "page": number, "per_page": size,
                 "counts": {"total": sum(counts.values()),
                            **{name: sum(counts.get(s, 0) for s in group) for name, group in GROUPS.items()}}}
@@ -91,11 +93,14 @@ def _filters(search: str, status: str, airline: str, upcoming: bool, now: dateti
 def details(caller: Caller, booking_id: int) -> Dict[str, Any]:
     with finance_transaction() as store:
         booking = _with_parts(store, [find(store, caller, booking_id)])[0]
+        _show_own_price(store, caller, [booking])
         booking["price_lines"] = _price_lines(store, booking)
         _add_flight_changes(store, booking)
         booking["requests"] = requests.of_booking(store, booking_id)
         booking["may_ask"] = requests.may_ask(store, booking)
         booking["may_cancel"] = cancellation.may_cancel(store, caller, booking)
+        booking["customer_price"] = selling_price.of_booking(store, caller, booking)
+        booking["may_issue"] = issuing.may_issue(store, caller, booking)
         return booking
 
 
@@ -109,6 +114,21 @@ def find(store: Store, caller: Caller, booking_id: int, lock: bool = False) -> D
     return row
 
 
+def _show_own_price(store: Store, caller: Caller, bookings: List[Dict[str, Any]]) -> None:
+    """
+    A sub agency pays its main agency's price: the amount held in its own wallet. The total saved on the booking is
+    what the main agency pays us, which a sub agency doesn't see.
+    """
+    names, params = in_list("booking", [b["id"] for b in bookings if b["agency_id"] == caller.agency_id])
+    held = store.rows(
+        f"SELECT booking_id, amount FROM fin_booking_wallet_entries WHERE booking_id IN ({names}) AND agency_id = :agency "
+        "AND tier <> :platform AND action = 'hold' AND event = 'booking' ORDER BY id",
+        **params, agency=caller.agency_id, platform=TIER_PLATFORM)
+    price = {row["booking_id"]: q2(row["amount"]) for row in held}       # the last one: a hold can be corrected
+    for booking in bookings:
+        booking["total_amount"] = price.get(booking["id"], booking["total_amount"])
+
+
 def _price_lines(store: Store, booking: Dict[str, Any]) -> List[Dict[str, Any]]:
     """What stands between the airline's fare with taxes and the price of the agency. One line when the parts don't add up."""
     rest = _money(booking["total_amount"]) - _money(booking["base_fare"]) - _money(booking["tax_amount"])
@@ -117,9 +137,12 @@ def _price_lines(store: Store, booking: Dict[str, Any]) -> List[Dict[str, Any]]:
         "WHERE c.pricing_snapshot_id = (SELECT MAX(s.id) FROM at_pricing_snapshots s WHERE s.booking_id = :id "
         "AND s.snapshot_type = 'booking') AND (c.scope = 'customer' OR c.component_type = 'fee') ORDER BY c.id", id=booking["id"])
     lines = [{"label": _PRICE_LABELS.get(p["code"] or p["type"], "Other charge"),
-              "amount": _money(p["amount"]) * (-1 if p["direction"] == "credit" else 1)} for p in parts]
-    if abs(sum(line["amount"] for line in lines) - rest) > Decimal("0.05"):
+              "amount": q2(p["amount"]) * (-1 if p["direction"] == "credit" else 1)} for p in parts]
+    rounding = rest - sum(line["amount"] for line in lines)
+    if abs(rounding) > Decimal("0.05"):
         lines = [{"label": "AIT and other charges" if rest > 0 else "Discount", "amount": rest}]
+    elif lines:
+        max(lines, key=lambda line: abs(line["amount"]))["amount"] += rounding       # so that the page adds up
     return [{**line, "amount": f"{line['amount']:.2f}"} for line in lines if line["amount"]]
 
 

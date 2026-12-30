@@ -22,15 +22,18 @@ import json
 from decimal import ROUND_DOWN, Decimal
 from typing import Any, Dict, List, Optional, Tuple
 
+from app.helpers.agency import selling_price
 from app.helpers.common import write_log
 from app.helpers.finance import booking as money
 from app.helpers.finance import hooks as money_hooks
 from app.helpers.finance import paylater as money_paylater
 from app.helpers.finance.journal import Context
+from app.helpers.finance.money import q2
 from app.helpers.finance.store import local_now
-from app.helpers.finance.wallets import WalletError
+from app.helpers.finance.wallets import InsufficientFundsError, WalletError
 from app.helpers.flight import lost_bookings, outcomes
-from app.helpers.flight.booking_lock import one_at_a_time, refuse_while_checking
+from app.helpers.flight.bdt import assert_agreed, assert_has_rate, bdt_rates, price_of
+from app.helpers.flight.booking_lock import one_at_a_time, only_one, refuse_while_checking
 from app.helpers.flight.access import Caller, authorize, authorize_job, may_read_outside_pnr, require_agency
 from app.helpers.flight.logger import (
     extract_price_info, get_booking_snapshot, log_booking, log_refund, log_reissue, log_ticket, log_ticket_status_change,
@@ -51,7 +54,6 @@ except ImportError:          # pragma: no cover - depends on deployment order
 from app.helpers.flight.passenger_fares import passenger_fares
 from app.helpers.flight.passenger_rules import check_passengers
 from app.helpers.flight.registry import resolve_request_service, resolve_supplier, resolve_booking_supplier
-from app.helpers.flight.search import bdt_rates
 from app.helpers.flight.ticket_rules import assert_live_ticket, assert_voidable, recorded_number, ticket_digits
 from app.helpers.flight_policy.service import refuse_closed_exchange, refuse_closed_issue, refuse_closed_trip
 from app.helpers.pricing.service import (
@@ -150,13 +152,28 @@ def price_flight(request: FlightPricingRequest, query_supplier: Optional[str], c
             # Live pricing: the agency's net fare at the fresh supplier price
             formatted["agent_pricing"] = price_quote(request.flight_segments, _fare_totals(quoted),
                                                      booking_pax(request.passengers), _supplier_id(svc), agency_id,
-                                                     full=caller.sees_full_pricing, fare_breakdown=quoted.get("fareBreakdown"))
+                                                     full=caller.sees_full_pricing, hints=_price_check_hints(request, quoted))
+        if isinstance(quoted, dict):
+            fare = _fare_totals(quoted)
+            formatted["bdt"] = price_of(fare["currency"], fare["total"], formatted.get("agent_pricing"), agency_id,
+                                        sum(booking_pax(request.passengers).values()))
     return formatted
+
+
+def _price_check_hints(request: FlightPricingRequest, quoted: Dict[str, Any]) -> Dict[str, Any]:
+    """What the booking will also tell about this fare, so the price check and the wallet hold match the same rules."""
+    return {
+        "fareBreakdown": quoted.get("fareBreakdown") or request.fare_breakdown,
+        "adultTaxes": request.adult_taxes,
+        "validatingCarrier": request.validating_carrier,
+        "fareType": request.fare_type,
+        "trip_type": request.trip_type,
+    }
 
 
 # ── Booking ──────────────────────────────────────────────────────────────────
 
-_PRICING_HINTS = ("fareBreakdown", "validatingCarrier", "fareType", "fare_type", "refundable")
+_PRICING_HINTS = ("fareBreakdown", "adultTaxes", "fareType", "fare_type", "refundable")
 
 
 def _verified_booking_price(svc: Any, request: FlightBookingRequest, response: Dict[str, Any]):
@@ -192,6 +209,7 @@ def _verified_booking_price(svc: Any, request: FlightBookingRequest, response: D
         "trip_type":  request.price_info.get("trip_type") or request.price_info.get("tripType"),
         # Descriptive only: the breakdown is used only if it adds up to the supplier's total
         **{k: request.price_info[k] for k in _PRICING_HINTS if request.price_info.get(k) is not None},
+        **({"validatingCarrier": request.price_info["validatingCarrier"]} if "validatingCarrier" in request.price_info else {}),
         **({"fareBreakdown": booked["fareBreakdown"]} if booked.get("fareBreakdown") else {}),      # the supplier's own comes first
     }})
     return price_check, log_request
@@ -241,9 +259,15 @@ def _booking_hold(svc: Any, request: FlightBookingRequest, agency_id: int, live:
     """
     fare = _client_total(request.price_info)
     currency = str(request.price_info.get("currency") or "BDT")
-    if not live or not fare or fare <= 0:
+    assert_has_rate(currency)
+    priced = None
+    if live and fare and fare > 0:
+        priced = price_booking(request, _fare_totals(request.price_info), _supplier_id(svc), agency_id)
+    if request.agreed_price_bdt is not None:
+        assert_agreed(request.agreed_price_bdt,
+                      price_of(currency, fare, priced and priced["breakdown"], agency_id, len(request.passengers)))
+    if priced is None:
         return fare, currency
-    priced = price_booking(request, _fare_totals(request.price_info), _supplier_id(svc), agency_id)
     return priced["amounts"]["net_fare"], priced["currency"]
 
 
@@ -331,13 +355,30 @@ def record_booking(svc: Any, request: FlightBookingRequest, response: Dict[str, 
                    user_id: Any) -> Tuple[Dict[str, Any], bool]:
     """Saves a PNR of the supplier as our booking, at the supplier's fare. Returns (price_check, saved)."""
     price_check, log_request = _verified_booking_price(svc, request, response)
-    priced = _price_booked_fare(svc, log_request, agency_id)
+    # Priced on the flights the airline says it booked: rules pay by airline and route, and the client's word can be wrong
+    booked = _as_booked(request.flight_segments, format_pnr_response(svc.integration_provider, response))
+    priced = _price_booked_fare(svc, log_request.copy(update={"flight_segments": booked or request.flight_segments}), agency_id)
     charged = CHARGED_NET if (pricing_mode() == MODE_LIVE and priced) else CHARGED_GROSS
     return price_check, log_booking(request=log_request, response=response, supplier_code=svc.supplier_code,
                                     user_id=user_id, agency_id=agency_id, priced=priced, charged=charged)
 
 
+def booked_price(snapshot: Dict[str, Any]) -> Tuple[Any, str]:
+    """What the agency pays for a booking as recorded: the net fare, or the supplier's fare when it was not priced."""
+    pricing = snapshot.get("pricing")
+    if charged_net(pricing):
+        return pricing["amounts"]["net_fare"], pricing["currency"]
+    return snapshot["booked_fare_bdt"], "BDT"
+
+
 def book(request: FlightBookingRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
+    """One booking at a time for the same people on the same flights: a page that gave up may still be booking them."""
+    with only_one(f"flight_book_lock:{lost_bookings.trip_key(request, require_agency(caller))}",
+                  "This booking is already being made. Look in your bookings in a few minutes before you try again."):
+        return _book(request, query_supplier, caller)
+
+
+def _book(request: FlightBookingRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
     """
     Creates the PNR and records it as a booking of the caller's agency, made by the acting user.
     The fare is held on the agency's wallet(s) first: an agency never gets a PNR it can't pay for.
@@ -356,8 +397,7 @@ def book(request: FlightBookingRequest, query_supplier: Optional[str], caller: C
 
     reservation = None
     if hold_amount and hold_amount > 0:
-        reservation = money.reserve(agency_id, hold_amount, hold_currency,
-                                    len(request.passengers), local_now() + datetime.timedelta(hours=1), ctx)
+        reservation = _hold_fare(caller, agency_id, hold_amount, hold_currency, len(request.passengers), ctx)
 
     def keep_for_staff(error: Any, pnr: Optional[str] = None) -> None:
         lost_bookings.keep(request, supplier_code=svc.supplier_code, supplier_id=_supplier_id(svc), agency_id=agency_id,
@@ -385,7 +425,8 @@ def book(request: FlightBookingRequest, query_supplier: Optional[str], caller: C
         keep_for_staff("The airline made this PNR, but it could not be saved in our records", pnr)
     elif reservation:
         if snapshot:
-            money_hooks.safely("Attach booking hold", money.attach, reservation, snapshot["booking_id"], pnr, None)
+            money_hooks.safely("Attach booking hold", money.attach, reservation, snapshot["booking_id"], pnr, None,
+                               booked=booked_price(snapshot), ctx=ctx)
         else:
             money_hooks.safely("Release booking hold", money.cancel_reservation, reservation, "No PNR was made", ctx)
 
@@ -395,12 +436,39 @@ def book(request: FlightBookingRequest, query_supplier: Optional[str], caller: C
         formatted["record_saved"] = record_saved
         formatted["booking_id"] = snapshot["booking_id"] if snapshot else None
         formatted["ticketable"] = price_check["verified"]
+        if snapshot and request.customer_price_bdt:
+            money_hooks.safely("Save the customer's price", selling_price.save_booked, int(snapshot["booking_id"]),
+                               request.customer_price_bdt)
+        # What the agency's wallet really holds, to tell the agent when the airline booked at another price
+        formatted["held_bdt"] = _held_bdt(snapshot, agency_id)
         if not price_check["verified"]:
             formatted["warning"] = (
                 "The supplier did not store a price for this booking, so it cannot be ticketed. "
                 "Reprice the PNR (/pnr/reprice) once all segments are confirmed, or cancel and rebook."
             )
     return formatted
+
+
+def _hold_fare(caller: Caller, agency_id: int, amount: Any, currency: str, passengers: int, ctx: Context) -> str:
+    """Holds the fare before the airline is asked. An agency user reads in plain words what is missing."""
+    try:
+        return money.reserve(agency_id, amount, currency, passengers, local_now() + datetime.timedelta(hours=1), ctx)
+    except InsufficientFundsError as exc:
+        if caller.is_our_staff or caller.is_staff or caller.agency_id is None:
+            raise
+        raise exc.for_agency(caller.agency_id, "book the flight again") from exc
+
+
+def _held_bdt(snapshot: Optional[Dict[str, Any]], agency_id: int) -> Optional[float]:
+    """None when it can't be read: the booking is made, so the answer must not fail on this."""
+    if not snapshot:
+        return None
+    try:
+        return float(money.held_for(int(snapshot["booking_id"]), agency_id))
+    except Exception as exc:
+        write_log(f"[Book] Could not read the hold of booking {snapshot['booking_id']}: {exc}",
+                  source="flight.operations.book", type="error")
+        return None
 
 
 def pnr_details(request: PNRDetailsRequest, query_supplier: Optional[str], caller: Caller) -> Dict[str, Any]:
@@ -540,9 +608,16 @@ def queue_pnr(request: QueueRequest, query_supplier: Optional[str], caller: Call
 # ── Ticketing ────────────────────────────────────────────────────────────────
 
 def _guard_issue_price(svc: Any, request: TicketingRequest, snapshot: Optional[Dict[str, Any]],
-                       quote: Dict[str, Any]) -> None:
-    """Live fare vs confirmed_total, else vs the booked fare on record (in BDT), else confirmation required."""
+                       quote: Dict[str, Any], caller: Caller) -> None:
+    """
+    Live fare vs the BDT price the agency agreed to, else vs confirmed_total, else vs the booked fare on record
+    (in BDT), else confirmation required.
+    """
     tolerance = supplier_tolerance(svc)
+    if request.agreed_price_bdt is not None:
+        price = _agency_issue_price(snapshot, quote, caller)
+        assert_charge_confirmed(price, "BDT", request.agreed_price_bdt, tolerance, quote_extra={"agency_price": str(q2(price))})
+        return
     public_quote = {**_public_quote(quote), "agent_price": _agent_price(snapshot, quote.get("amount"), quote.get("currency"))}
     if request.confirmed_total is not None:
         assert_charge_confirmed(quote["amount"], quote["currency"], request.confirmed_total, tolerance,
@@ -552,6 +627,19 @@ def _guard_issue_price(svc: Any, request: TicketingRequest, snapshot: Optional[D
                                 snapshot["booked_fare_bdt"], tolerance, quote_extra=public_quote)
     else:
         assert_charge_confirmed(quote["amount"], quote["currency"], None, quote_extra=public_quote)
+
+
+def _agency_issue_price(snapshot: Optional[Dict[str, Any]], quote: Dict[str, Any], caller: Caller) -> Decimal:
+    """What the caller's agency would pay now for this ticket, with our fee."""
+    booking_id, agency_id = _payer(snapshot, caller)
+    costs = money.issue_cost(booking_id, agency_id, *_issue_charge(snapshot, quote["amount"], quote["currency"] or "BDT"))
+    mine = money.cost_of(costs, caller.agency_id)
+    return mine["amount"] + mine["fee"]
+
+
+def booked_issue_charge(snapshot: Dict[str, Any]) -> Tuple[Any, str]:
+    """What the agency pays at issue when the airline's fare is still the booked one."""
+    return _issue_charge(snapshot, snapshot["booked_fare_bdt"], "BDT")
 
 
 def _passengers_without_ticket(booking_id: int) -> int:
@@ -590,8 +678,9 @@ def issue_ticket(request: TicketingRequest, query_supplier: Optional[str], calle
         validating_carrier=request.validating_carrier,
     )
     try:
-        _guard_issue_price(svc, request, snapshot, quote)
-    except PriceChangedError:
+        assert_has_rate(quote["currency"])
+        _guard_issue_price(svc, request, snapshot, quote, caller)
+    except Exception:
         svc.release_quote(quote)
         raise
 
@@ -917,7 +1006,8 @@ def quote_exchange(request: ExchangeQuoteRequest, query_supplier: Optional[str],
     tickets = _quoted_tickets(svc, snapshot)
     if isinstance(body, dict):
         body["exchange"]["exchanges_all_travellers"] = all_travellers
-        body["exchange"]["bdt_rate"] = bdt_rates([quote]).get(quote["currency"])      # 1 unit = X BDT, to show the price in BDT
+        rate = bdt_rates([quote["currency"]]).get(quote["currency"])
+        body["exchange"]["bdt_rate"] = float(rate) if rate is not None else None      # 1 unit = X BDT, to show the price in BDT
         if snapshot:
             body["our_fee"] = money_hooks.fee_preview("reissue", snapshot.get("booking_id"), snapshot.get("agency_id"),
                                                       quote.get("amount"), quote.get("currency") or "BDT",

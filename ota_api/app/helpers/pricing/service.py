@@ -19,7 +19,7 @@ import config
 from app.helpers.pricing.config_store import pricing_config
 from app.helpers.pricing.evaluator import PricingEvaluator
 from app.helpers.pricing.flight_fare import (
-    booking_flight, booking_pax, fare_from_flight, infer_trip_type, pax_counts, search_from_flight,
+    booking_flight, booking_pax, fare_from_flight, pax_counts, search_from_flight, trip_type_of,
 )
 
 logger = logging.getLogger("pricing")
@@ -222,7 +222,8 @@ def _price_fare(segments: List[Dict[str, Any]], booked: Dict[str, Any], pax: Dic
                 supplier_id: Any, agency_id: Any) -> PricedFare:
     """
     Prices a supplier's fare for the agency. `booked`: total, base, tax, tax_breakdown, currency.
-    `hints`: what the client knows of the fare (trip_type, fareBreakdown, validatingCarrier, fareType).
+    `hints`: what the client knows of the fare from the search (trip_type, fareBreakdown, adultTaxes, validatingCarrier,
+    fareType).
     Raises PricingRefused when there is no pricing config.
     """
     try:
@@ -231,7 +232,7 @@ def _price_fare(segments: List[Dict[str, Any]], booked: Dict[str, Any], pax: Dic
         raise PricingRefused("Fares can't be priced right now (no pricing configuration). Please try again shortly.") from exc
 
     flight = booking_flight(segments, booked, hints, supplier_id)
-    trip_type = hints.get("trip_type") or hints.get("tripType") or infer_trip_type(segments)
+    trip_type = trip_type_of(segments, hints.get("trip_type") or hints.get("tripType"))
     fare = fare_from_flight(flight, pax)
     search = search_from_flight(flight, trip_type, agency_id)
     return PricedFare(evaluator.evaluate(fare, search), packet, {"fare": fare, "search": search})
@@ -240,7 +241,8 @@ def _price_fare(segments: List[Dict[str, Any]], booked: Dict[str, Any], pax: Dic
 def price_booking(request: Any, booked: Dict[str, Any], supplier_id: Any, agency_id: Any) -> Dict[str, Any]:
     """The pricing to keep on a booking; raises PricingRefused when the fare can't be sold."""
     hints = dict(request.price_info or {})
-    hints["validatingCarrier"] = request.validating_carrier or hints.get("validatingCarrier")
+    if "validatingCarrier" not in hints:       # when sent, it is as the search had it: empty when the supplier didn't say
+        hints["validatingCarrier"] = request.validating_carrier
     priced = _price_fare(request.flight_segments, booked, booking_pax(request.passengers), hints, supplier_id, agency_id)
     if not priced.result.get("success"):
         raise PricingRefused(priced.result.get("message") or NOT_PRICED["message"])
@@ -279,10 +281,13 @@ def reissue_commission_rate(data: Dict[str, Any]) -> Decimal:
 
 
 def price_quote(segments: List[Dict[str, Any]], quoted: Dict[str, Any], pax: Dict[str, int], supplier_id: Any,
-                agency_id: Any, full: bool = False, fare_breakdown: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
-    """Re-price: the priced view of the supplier's fresh fare (`full` for permitted staff). Never raises."""
+                agency_id: Any, full: bool = False, hints: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """
+    Re-price: the priced view of the supplier's fresh fare (`full` for permitted staff). Never raises. `hints`: as in
+    _price_fare; without them a rule on the trip type, plating airline or fare type can't match as it did in the search.
+    """
     try:
-        priced = _price_fare(segments, quoted, pax, {"fareBreakdown": fare_breakdown}, supplier_id, agency_id)
+        priced = _price_fare(segments, quoted, pax, hints or {}, supplier_id, agency_id)
         return agent_view(priced.result, priced.packet.get("version"), full)
     except Exception as exc:
         logger.warning("pricing: re-price not priced: %s", exc)

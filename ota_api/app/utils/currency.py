@@ -7,9 +7,6 @@ DEFAULT_CURRENCY: str = "BDT"
 # Precision used for stored amounts (2 decimal places)
 _AMOUNT_QUANT = Decimal("0.01")
 
-# Precision used for stored conversion rates (6 decimal places)
-_RATE_QUANT = Decimal("0.000001")
-
 
 def convert_to_bdt(
     amount: Union[float, Decimal, str, None],
@@ -39,13 +36,3 @@ def convert_to_bdt(
     dec_rate = Decimal(str(rate))
     bdt = dec_amount * dec_rate
     return bdt.quantize(_AMOUNT_QUANT, rounding=ROUND_HALF_UP)
-
-
-def normalize_rate(
-    rate: Union[float, Decimal, str, None],
-    source_currency: str,
-) -> Decimal:
-    if (source_currency or "").upper() == DEFAULT_CURRENCY or rate is None:
-        return Decimal("1.000000")
-
-    return Decimal(str(rate)).quantize(_RATE_QUANT, rounding=ROUND_HALF_UP)

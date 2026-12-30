@@ -72,8 +72,10 @@ class LostBookingTest(FinanceTestCase):
             self.book(SupplierError("no answer", outcome_unknown=True), request)
         return self.query("SELECT * FROM at_flight_pending_outcomes ORDER BY id DESC")[0]
 
-    def find(self, case, details, snapshots=(None, {"booking_id": 77}), saved=True):
+    def find(self, case, details, snapshots=(None, {"booking_id": 77, "pricing": None, "booked_fare_bdt": NET}), saved=True):
         self.supplier.get_pnr_details = mock.Mock(return_value=details)
+        if saved and not self.query("SELECT id FROM at_bookings WHERE id = 77"):
+            self.insert("at_bookings", id=77, agency_id=self.agency_id)
         with mock.patch.object(lost_bookings, "get_booking_snapshot", side_effect=list(snapshots)), \
                 mock.patch.object(operations, "record_booking", return_value=({"verified": True}, saved)) as self.record:
             return lost_bookings.save_found(PNRDetailsRequest(pnr="FOUND1"), case["id"], "3")
@@ -112,6 +114,21 @@ class LostBookingTest(FinanceTestCase):
         self.supplier.create_pnr.assert_not_called()
         self.lose(asked(passenger("SALMA", "BEGUM")))       # someone else may still book
         self.assertWallet(self.agency_id, DEPOSIT, on_hold=2 * NET)
+
+    def test_a_live_booking_of_the_same_people_on_the_same_flights_is_not_made_again(self):
+        booking_id = self.insert("at_bookings", agency_id=self.agency_id, pnr_code="LIVE01", status="CONFIRMED")
+        self.insert("at_booking_passengers", booking_id=booking_id, first_name="Karim", last_name="Rahman")
+        self.insert("at_booking_segments", booking_id=booking_id, departure_datetime="2027-01-25 10:00:00", airline_code="BG",
+                    flight_number="0435", origin="DAC", destination="CXB")
+        refuse = lambda request, agency_id=self.agency_id: lost_bookings.refuse_second_booking(request, agency_id)
+
+        with self.assertRaisesRegex(BookingBusyError, "LIVE01"):
+            refuse(asked())
+        refuse(asked(passenger("SALMA", "BEGUM")))                    # someone else
+        refuse(asked(passenger(), passenger("SALMA", "BEGUM")))       # with someone else
+        refuse(asked(), agency_id=self.agency())                      # another agency learns nothing
+        self.execute("UPDATE at_bookings SET status = 'CANCELLED' WHERE id = :id", id=booking_id)
+        refuse(asked())
 
     # ── Staff find the PNR ───────────────────────────────────────────────
     def test_the_found_pnr_becomes_the_booking_and_gets_the_hold(self):

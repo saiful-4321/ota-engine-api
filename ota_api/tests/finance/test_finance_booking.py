@@ -8,8 +8,9 @@ from app.helpers.finance import booking, journal, postings
 from app.helpers.finance.journal import Entry, Line
 from app.helpers.finance.money import D
 from app.helpers.finance.store import finance_transaction
+from app.helpers.finance.wallets import InsufficientFundsError
 
-from tests.finance.finance_db import GROSS, NET, FinanceTestCase
+from tests.finance.finance_db import GROSS, NET, FinanceTestCase, money
 
 DEPOSIT = 200000
 
@@ -72,6 +73,41 @@ class TicketMoneyTest(FinanceTestCase):
         booking.cancel_reservation(key, "Cancelled", self.ctx)
         self.assertWallet(self.agency_id, DEPOSIT)
 
+    def test_the_hold_becomes_the_price_the_airline_booked_at(self):
+        for booked in (NET - 16.15, NET + 16.15):
+            with self.subTest(booked):
+                agency_id = self.agency(deposit=DEPOSIT)
+                key = booking.reserve(agency_id, NET, "BDT", 1, None, self.ctx)
+                booking_id = self.booking(agency_id, tickets=0)
+                booking.attach(key, booking_id, "PNR", None, booked=(booked, "BDT"), ctx=self.ctx)
+                self.assertWallet(agency_id, DEPOSIT, on_hold=booked)
+                self.assertEqual(booking.held_for(booking_id, agency_id), money(booked))
+                booking.release_holds(booking_id, "cancel", None, self.ctx)
+                self.assertWallet(agency_id, DEPOSIT)
+
+    def test_a_price_the_wallet_cannot_hold_leaves_the_first_hold(self):
+        agency_id = self.agency(deposit=NET)
+        key = booking.reserve(agency_id, NET, "BDT", 1, None, self.ctx)
+        booking_id = self.booking(agency_id, tickets=0)
+        booking.attach(key, booking_id, "PNR", None, booked=(NET + 100, "BDT"), ctx=self.ctx)
+        self.assertWallet(agency_id, NET, on_hold=NET)
+        self.assertEqual(booking.held_for(booking_id, agency_id), money(NET))
+
+    def test_a_correction_that_fails_still_links_the_hold(self):
+        key = booking.reserve(self.agency_id, NET, "BDT", 1, None, self.ctx)
+        booking_id = self.booking(self.agency_id, tickets=0)
+        booking.attach(key, booking_id, "PNR", None, booked=(NET, "XYZ"), ctx=self.ctx)
+        self.assertEqual(booking.held_for(booking_id, self.agency_id), money(NET))
+
+    def test_both_tiers_get_the_booked_price(self):
+        sub = self.agency(deposit=DEPOSIT, parent=self.agency_id)
+        self.insert("sub_agency_pricing_rules", parent_agency_id=self.agency_id, sub_agency_id=sub, adjustment="markup",
+                    amount_type="percentage", value=5, flat_basis="per_booking", is_active=1)
+        key = booking.reserve(sub, 1000, "BDT", 1, None, self.ctx)
+        booking.attach(key, self.booking(sub, tickets=0), "PNR", None, booked=(900, "BDT"), ctx=self.ctx)
+        self.assertWallet(self.agency_id, DEPOSIT, on_hold=900)
+        self.assertWallet(sub, DEPOSIT, on_hold=945)
+
     def test_a_booking_needs_enough_available_money(self):
         poor = self.agency(deposit=10000, credit_limit=28619)
         self.assertRefused("insufficient_funds", booking.reserve, poor, NET, "BDT", 1, None, self.ctx)
@@ -79,6 +115,25 @@ class TicketMoneyTest(FinanceTestCase):
         self.execute("UPDATE fin_wallets SET credit_limit = 28620 WHERE payable_id = :a", a=poor)
         booking.reserve(poor, NET, "BDT", 1, None, self.ctx)
         self.assertWallet(poor, 10000, on_hold=NET)
+
+    def _refusal_read_by(self, reader, payer):
+        with self.assertRaises(InsufficientFundsError) as caught:
+            booking.reserve(payer, 1000, "BDT", 1, None, self.ctx)
+        return caught.exception.for_agency(reader, "book the flight again")
+
+    def test_an_agency_reads_what_is_missing_in_its_own_wallet(self):
+        poor = self.agency(deposit=900)
+        refusal = self._refusal_read_by(poor, poor)
+        self.assertEqual(str(refusal), "Your wallet is short by BDT 100.00. Report a deposit, then book the flight again.")
+        self.assertEqual((refusal.http_status, refusal.details), (402, {"short": "100.00"}))
+
+    def test_a_sub_agency_never_reads_the_balance_of_its_main_agency(self):
+        main = self.agency(deposit=321)
+        sub = self.agency(deposit=DEPOSIT, parent=main)
+        refusal = self._refusal_read_by(sub, sub)
+        self.assertNotIn("321", str(refusal))
+        self.assertIn("other agency", str(refusal))
+        self.assertEqual(refusal.details, {})
 
     def test_held_money_cannot_be_used_for_another_booking(self):
         agency_id = self.agency(deposit=NET * 2 - 1)

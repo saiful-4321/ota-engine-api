@@ -13,7 +13,7 @@ from decimal import Decimal
 from typing import Any, Dict, Optional
 
 from app.helpers.finance import audit
-from app.helpers.finance.money import D, ZERO, q4, s4
+from app.helpers.finance.money import D, ZERO, q2, q4, s4
 from app.helpers.finance.store import Store, new_uuid
 
 AGENCY_MODEL = "App\\Modules\\Agent\\Models\\Agency"
@@ -32,11 +32,29 @@ class WalletError(Exception):
 
 
 class InsufficientFundsError(WalletError):
-    def __init__(self, agency_name: str, available: Decimal, required: Decimal, currency: str):
+    def __init__(self, agency_name: str, available: Decimal, required: Decimal, currency: str,
+                 agency_id: Optional[int] = None):
         super().__init__(
             f"{agency_name} does not have enough funds: available {available} {currency}, required {required} {currency}.",
             code="insufficient_funds", http_status=402,
             details={"available": str(available), "required": str(required), "currency": currency})
+        self.agency_id = agency_id
+        self.short = required - available
+
+    def for_agency(self, reader_id: int, next_step: str) -> WalletError:
+        """The same refusal for a user of an agency. The balance of another agency is never shown."""
+        if self.agency_id != reader_id:
+            return WalletError(OTHER_WALLET_SHORT, code=self.code, http_status=self.http_status)
+        return WalletError(wallet_short(self.short, next_step), code=self.code, http_status=self.http_status,
+                           details={"short": f"{q2(self.short):.2f}"})
+
+
+OTHER_WALLET_SHORT = ("The other agency of this booking doesn't have enough money in its wallet for this ticket. "
+                      "Please call them.")
+
+
+def wallet_short(short: Decimal, next_step: str) -> str:
+    return f"Your wallet is short by BDT {q2(short):,.2f}. Report a deposit, then {next_step}."
 
 
 @dataclass
@@ -121,7 +139,7 @@ def place_hold(store: Store, wallet_id: int, amount: Decimal, reason: str, agenc
     if w.frozen:
         raise WalletError(f"{agency_name}'s wallet is frozen.", code="wallet_frozen")
     if w.available < amount:
-        raise InsufficientFundsError(agency_name, w.available, amount, w.currency)
+        raise InsufficientFundsError(agency_name, w.available, amount, w.currency, w.agency_id)
     store.update("fin_wallets", w.id, {"balance_on_hold": s4(w.on_hold + amount), "updated_at": store.now()})
     now = store.now()
     hold_id = store.insert("fin_wallet_holds", {
@@ -199,7 +217,7 @@ def change_balance(store: Store, wallet_id: int, amount: Decimal, tx_type: str, 
         if w.frozen:
             raise WalletError(f"{agency_name}'s wallet is frozen.", code="wallet_frozen")
         if w.available < -amount:
-            raise InsufficientFundsError(agency_name, w.available, -amount, w.currency)
+            raise InsufficientFundsError(agency_name, w.available, -amount, w.currency, w.agency_id)
     new_balance = q4(w.balance + amount)
     now = store.now()
     store.update("fin_wallets", w.id, {"balance": s4(new_balance), "updated_at": now})

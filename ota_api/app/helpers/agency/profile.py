@@ -2,7 +2,7 @@
 
 from typing import Any, Dict
 
-from app.helpers.agency import contact, notices
+from app.helpers.agency import contact, notices, selling_price
 from app.helpers.finance.store import Store, finance_transaction
 from app.helpers.finance.wallets import for_agency
 from app.helpers.flight.access import Caller
@@ -21,7 +21,8 @@ def profile(caller: Caller) -> Dict[str, Any]:
         user["signs_in_with_code"] = bool(user.pop("is_2fa_enabled"))
         rights = {job: bool(agency.pop(f"can_self_{job}")) for job in JOBS}
         return {"user": user, "agency": {**agency, "does_itself": rights}, "wallet": _wallet(store, caller.agency_id),
-                "unread_notices": notices.unread(store, caller), "our_team": contact.our_team(store)}
+                "unread_notices": notices.unread(store, caller), "our_team": contact.our_team(store),
+                "selling_price": selling_price.of_agency(store, caller.agency_id)}
 
 
 def _wallet(store: Store, agency_id: int) -> Dict[str, Any]:

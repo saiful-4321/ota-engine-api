@@ -38,10 +38,10 @@ def cancel(caller: Caller, booking_id: int) -> str:
 
 
 def _refusal(store: Store, booking: Dict[str, Any]) -> Optional[str]:
+    from app.helpers.agency import requests
     from app.helpers.agency.bookings import ON_HOLD
     if booking["status"] not in ON_HOLD or not booking["pnr_code"] or any(t["is_live"] for t in booking["tickets"]):
         return "Only a booking on hold, without a ticket, can be cancelled here."
-    if store.scalar("SELECT COUNT(*) FROM at_after_sales_requests WHERE booking_id = :id AND type = 'issue' "
-                    "AND status = 'in_progress'", id=booking["id"]):
+    if requests.staff_are_issuing(store, booking["id"]):
         return "Our team is issuing this ticket now. Please call us if it must stop."
     return None

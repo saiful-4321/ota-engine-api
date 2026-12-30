@@ -192,6 +192,13 @@ class FlightPricingRequest(BaseModel):
     passengers: List[PricingRequestPassenger] = Field(..., min_items=1, description="List of passenger counts and types")
     currency: Optional[str] = Field("BDT", description="Currency code for revalidation (e.g., USD, BDT)")
     supplier: Optional[str] = Field(None, description="Supplier code returned in search results (`supplier_code`). Falls back to the segment's `supplier_code`.")
+    # As the booking will send them, so both are priced by the same rules
+    validating_carrier: Optional[str] = Field(None, description="The fare's validating airline, from search")
+    fare_type: Optional[str] = Field(None, description="`fareType` from search")
+    trip_type: Optional[str] = Field(None, description="one_way, round_trip or multi_city")
+    fare_breakdown: Optional[List[Dict[str, Any]]] = Field(
+        None, description="`fareBreakdown` from search. Used when the supplier's fresh price has none and the total is the same.")
+    adult_taxes: Optional[List[Dict[str, Any]]] = Field(None, description="`taxBreakdown` from search: one adult's tax codes and amounts")
 
 class AtBookingPassenger(BaseModel):
     title: Optional[str] = None
@@ -260,6 +267,11 @@ class FlightBookingRequest(BaseModel):
     validating_carrier: Optional[str] = Field(None, description="Optional airline code to use as validating carrier for pricing")
     supplier: Optional[str] = Field(None, description="Supplier code returned in search results (`supplier_code`). Falls back to the segment's `supplier_code`.")
     is_ndc: bool = Field(False, description="The offer is an NDC fare (`isNdc` from search). Sabre NDC offers cannot be booked yet.")
+    agreed_price_bdt: Optional[float] = Field(None, gt=0, description=(
+        "The total the agent agreed to, in BDT (`bdt.net_fare` from /price). When the wallet would hold more, nothing is "
+        "booked and the answer is HTTP 409 with the new price."))
+    customer_price_bdt: Optional[float] = Field(None, gt=0, le=999999999, description=(
+        "What the agency asks its own customer, in BDT. Only kept with the booking: it never changes the hold or the charge."))
 
     @root_validator(skip_on_failure=True)
     def _check_party(cls, values):
@@ -285,6 +297,9 @@ class TicketingRequest(BaseModel):
         ),
     )
     confirmed_currency: Optional[str] = Field(None, description="Currency of confirmed_total")
+    agreed_price_bdt: Optional[float] = Field(None, gt=0, description=(
+        "The total in BDT the agency agreed to pay, with our fee. Compared with its price at the airline's fare of now; "
+        "used instead of confirmed_total and never sent to the airline."))
     country_code: Optional[str] = Field("BD", description="Two-letter country code for ticketing (default is BD for Bangladesh)")
     printer_id: Optional[str] = Field(None, description="Optional specific printer LNIATA or ID")
     validating_carrier: Optional[str] = Field(None, description="Optional two-letter airline code to use as validating carrier")

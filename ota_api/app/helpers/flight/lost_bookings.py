@@ -8,10 +8,12 @@ and could not save it). No supplier can be asked by passenger name, so a person 
   save_found() staff found the PNR: it is read from the airline, compared with what was asked, and saved
   not_made()   there is no booking at the airline: the hold is given back
 
-While a case is open the same passengers can't be booked on the same flights again (refuse_second_booking).
+While a case is open, or a booking is live, the same passengers can't be booked on the same flights again
+(refuse_second_booking).
 The passengers' documents are kept only until the case is closed.
 """
 
+import hashlib
 import json
 import re
 from typing import Any, Dict, List, Optional
@@ -20,7 +22,7 @@ from app.helpers.common import write_log
 from app.helpers.finance import booking as money
 from app.helpers.finance import hooks as money_hooks
 from app.helpers.finance.journal import Context
-from app.helpers.finance.store import finance_transaction
+from app.helpers.finance.store import Store, finance_transaction
 from app.helpers.flight import outcomes
 from app.helpers.flight.booking_lock import one_at_a_time
 from app.helpers.flight.logger import _extract_segment_fields, get_booking_snapshot
@@ -64,12 +66,54 @@ def refuse_second_booking(request: FlightBookingRequest, agency_id: int) -> None
         rows = s.rows(f"SELECT payload FROM {outcomes.TABLE} WHERE operation = :op AND agency_id = :a "
                       "AND status IN (:unknown, :manual)",
                       op=outcomes.LOST_BOOKING, a=agency_id, unknown=outcomes.UNKNOWN, manual=outcomes.MANUAL)
+        live = _live_booking_of(s, request, agency_id)
+    if live:
+        raise BookingBusyError(f"These passengers are already booked on these flights: PNR {live}. Look in your bookings. "
+                               f"To book them again, cancel that booking first.")
     asked = (sorted(_asked_passengers(request)), _asked_flights(request))
     for row in rows:
         case = json.loads(row["payload"] or "{}")
         if (sorted(case.get("passengers") or []), case.get("flights")) == asked:
             raise BookingBusyError("The airline gave no clear answer to your last booking of these passengers on these "
                                    "flights. Our team is checking it. Do not book again until you hear from us.")
+
+
+def trip_key(request: FlightBookingRequest, agency_id: int) -> str:
+    """The same people on the same flights for the same agency."""
+    trip = [agency_id, sorted(_asked_passengers(request)), _asked_flights(request)]
+    return hashlib.sha256(json.dumps(trip).encode()).hexdigest()
+
+
+def _live_booking_of(s: Store, request: FlightBookingRequest, agency_id: int) -> Optional[str]:
+    """The PNR of the agency's live booking of these people on these flights, or None."""
+    flights = _asked_flights(request)
+    if not flights or not flights[0]["departure"]:
+        return None
+    rows = s.rows(
+        "SELECT DISTINCT b.id, b.pnr_code FROM at_bookings b JOIN at_booking_segments g ON g.booking_id = b.id "
+        "WHERE b.agency_id = :a AND g.departure_datetime LIKE :day AND UPPER(b.status) NOT IN "
+        "('CANCELLED', 'VOIDED', 'REFUNDED', 'EXPIRED', 'FAILED')", a=agency_id, day=flights[0]["departure"][:10] + "%")
+    people = sorted(_letters(name) for name in _asked_passengers(request))
+    for row in rows:
+        if _people_on(s, row["id"]) == people and _flights_on(s, row["id"]) == _flight_keys(flights):
+            return row["pnr_code"]
+    return None
+
+
+def _people_on(s: Store, booking_id: int) -> List[str]:
+    rows = s.rows("SELECT first_name, last_name FROM at_booking_passengers WHERE booking_id = :b", b=booking_id)
+    return sorted(_letters(f"{row['last_name']}{row['first_name']}") for row in rows)
+
+
+def _flights_on(s: Store, booking_id: int) -> List[tuple]:
+    rows = s.rows("SELECT flight_number AS number, origin, destination, departure_datetime AS departure FROM at_booking_segments "
+                  "WHERE booking_id = :b AND COALESCE(segment_status, '') NOT IN ('EXCHANGED', 'CANCELLED')", b=booking_id)
+    return _flight_keys(rows)
+
+
+def _flight_keys(flights: List[Dict[str, Any]]) -> List[tuple]:
+    return sorted((_number(f["number"]), str(f["origin"]).upper(), str(f["destination"]).upper(), str(f["departure"])[:10])
+                  for f in flights)
 
 
 # ── Keeping a case ───────────────────────────────────────────────────────────
@@ -149,7 +193,7 @@ def _difference(request: FlightBookingRequest, booking: Dict[str, Any]) -> Optio
 @one_at_a_time
 def save_found(found: PNRDetailsRequest, outcome_id: int, actor_id: Any = None) -> Dict[str, Any]:
     """Saves the PNR staff found at the airline as the booking the agency asked for, and gives it the hold."""
-    from app.helpers.flight.operations import record_booking      # operations imports this module
+    from app.helpers.flight.operations import booked_price, record_booking      # operations imports this module
 
     row = _open_case(outcome_id)
     case = json.loads(row["payload"] or "{}")
@@ -174,7 +218,8 @@ def save_found(found: PNRDetailsRequest, outcome_id: int, actor_id: Any = None) 
         raise ValueError(f"PNR {found.pnr} could not be saved in our records. The case stays open.")
     booking_id = int(snapshot["booking_id"])
     if case.get("reservation"):
-        money_hooks.safely("Attach booking hold", money.attach, case["reservation"], booking_id, found.pnr, None)
+        money_hooks.safely("Attach booking hold", money.attach, case["reservation"], booking_id, found.pnr, None,
+                           booked=booked_price(snapshot), ctx=ctx)
     _close(row, case, BOOKED, {"status": BOOKED, "by": actor_id, "price_verified": price_check["verified"]},
            pnr=found.pnr, booking_id=booking_id)
     write_log(f"Lost booking {row['id']} found as PNR {found.pnr} by {actor_id}", source=_SOURCE, type="info")
