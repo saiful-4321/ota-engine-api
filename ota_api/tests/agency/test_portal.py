@@ -8,6 +8,7 @@ from unittest import mock
 
 from sqlalchemy import text
 
+from app.controllers.v1.AgencyController import TicketRequest
 from app.helpers.agency import access, bookings, cancellation, contact, notices, profile, requests, wallet
 from app.helpers.finance import booking as ticket_money, postings
 from app.helpers.finance.store import finance_transaction
@@ -140,6 +141,11 @@ class BookingsTest(PortalTestCase):
             self.execute("UPDATE at_bookings SET created_by = :u WHERE id = :id", u=user, id=self.booked)
             self.assertEqual(bookings.page(self.me)["bookings"][0]["booked_by"], name)
 
+    def test_prices_are_in_bdt_even_when_the_supplier_sells_in_inr(self):
+        self.execute("UPDATE at_bookings SET currency = 'INR' WHERE id = :id", id=self.booked)
+        self.assertEqual(bookings.page(self.me)["bookings"][0]["currency"], "BDT")
+        self.assertEqual(bookings.details(self.me, self.booked)["currency"], "BDT")
+
     def price_lines(self, total, *parts):
         self.execute("UPDATE at_bookings SET base_fare = 6024, tax_amount = 1225, total_amount = :t WHERE id = :id", t=total, id=self.booked)
         self.execute("DELETE FROM at_pricing_components")
@@ -263,6 +269,12 @@ class RequestsTest(PortalTestCase):
             self.ask("issue", [], hold)
         self.execute("UPDATE agencies SET status = 'Active'")
         self.assertEqual(self.ask("issue", [], hold)["status"], "pending")
+
+    def test_a_request_takes_full_ticket_numbers_and_at_most_nine(self):
+        number = "1570032097634"
+        self.assertEqual(TicketRequest(type="refund", tickets=[number]).tickets, [number])
+        with self.assertRaises(ValueError):
+            TicketRequest(type="refund", tickets=[number] * 10)
 
     def test_a_reissue_price_is_accepted_once_and_staff_are_told(self):
         made = self.ask("reissue")

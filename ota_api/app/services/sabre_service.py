@@ -354,6 +354,10 @@ def _to_float(val: Any) -> float:
         return 0.0
 
 
+def _as_dict(val: Any) -> dict:
+    return val if isinstance(val, dict) else {}
+
+
 def _as_list(val: Any) -> list:
     if val is None:
         return []
@@ -1531,39 +1535,33 @@ class SabreFlightService(SabreBaseService):
         payload = {"tickets": [{"number": t} for t in params.ticket_numbers]}
         res = self._post(SabreEndpoints.CHECK_FLIGHT_TICKETS, payload, "Refund quote")
 
-        tickets, amount, penalty, currency = [], 0.0, 0.0, None
-        refundable = True
-        for node in _find_all(res, "refundTotals"):
-            if not isinstance(node, dict):
-                continue
-            amount += _to_float(node.get("total"))
-            currency = currency or node.get("currencyCode")
-        for ticket_penalties in _find_all(res, "refundPenalties"):
-            node = _refund_penalty(ticket_penalties)
-            penalty += _to_float(node.get("amount") or node.get("total"))
-            currency = currency or node.get("currencyCode")
-        flags = _find_all(res, "isRefundable")
-        if not flags or not all(bool(f) for f in flags):
-            refundable = False
-        for t in _find_all(res, "number"):
-            if isinstance(t, str) and t.isdigit() and len(t) == 13 and t not in tickets:
-                tickets.append(t)
+        listed = {str(t["number"]): t for t in _as_list(res.get("tickets")) if isinstance(t, dict) and t.get("number")}
+        answers = {number: listed.get(number) or {} for number in params.ticket_numbers}
+        totals = {number: _as_dict(t.get("refundTotals")) for number, t in answers.items()}
+        penalties = [_refund_penalty(t.get("refundPenalties")) for t in answers.values()]
+        amount = sum(_to_float(t.get("total")) for t in totals.values())
+        penalty = sum(_to_float(p.get("amount") or p.get("total")) for p in penalties)
+        currencies = sorted({n["currencyCode"] for n in [*totals.values(), *penalties] if n.get("currencyCode")})
 
         # Sabre explains blockers as warnings, e.g. "49005: Automated Refunds not active"
         warnings = [e.get("description") for e in _as_list(res.get("errors")) if isinstance(e, dict) and e.get("description")]
-        priced = bool(_find_all(res, "refundTotals"))
+        not_refundable = [number for number, t in answers.items() if t.get("isRefundable") is not True]
+        not_priced = [number for number, total in totals.items() if total.get("total") is None]
         reason = None
-        if not refundable:
-            reason = "Ticket is not refundable per the fare rules"
-        elif not priced:
-            reason = "Sabre did not price the refund" + (f": {'; '.join(warnings)}" if warnings else "")
+        if not_refundable:
+            reason = f"Ticket {', '.join(not_refundable)} is not refundable per the fare rules"
+        elif not_priced:
+            reason = (f"Sabre did not price the refund of {', '.join(not_priced)}"
+                      + (f": {'; '.join(warnings)}" if warnings else ""))
+        elif len(currencies) > 1:
+            reason = f"Sabre priced the refund in more than one currency ({', '.join(currencies)}). Refund each ticket alone"
 
         return {
-            "refundable": refundable and priced,
+            "refundable": reason is None,
             "amount": round(amount, 2),
             "penalty": round(penalty, 2),
-            "currency": currency,
-            "tickets": tickets or list(params.ticket_numbers),
+            "currency": currencies[0] if currencies else None,
+            "tickets": list(params.ticket_numbers),
             "reason": reason,
             "warnings": warnings,
             "raw_response": res,

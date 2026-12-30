@@ -26,26 +26,29 @@ def evaluated(commission_on_reissue, agent_commission=5000):
                            "child": {"count": 0, "base_fare": 0, "tax_fare": 0}}}
 
 
+def recall(booked, refund, given):
+    fare_returned = booking._part_of_fare_returned(booked, [], Decimal(refund), None)
+    return booking._commission_recall(booked, fare_returned, Decimal(given), Decimal(refund))
+
+
 class CommissionRecallTest(unittest.TestCase):
     def test_proportional_takes_back_the_commission_rate_on_the_refund(self):
-        recall = booking._commission_recall(pricing(), Decimal("60000"), Decimal("5000"))
-        self.assertEqual(recall, Decimal("2500"))      # 60,000 × 5,000 / 120,000
+        self.assertEqual(recall(pricing(), "60000", "5000"), Decimal("2500"))      # 60,000 × 5,000 / 120,000
 
     def test_proportional_never_takes_more_than_was_given(self):
-        recall = booking._commission_recall(pricing(), Decimal("120000"), Decimal("2500"))
-        self.assertEqual(recall, Decimal("2500"))      # only these tickets' commission
+        self.assertEqual(recall(pricing(), "120000", "2500"), Decimal("2500"))      # only these tickets' commission
 
     def test_full_takes_back_all_of_it(self):
-        self.assertEqual(booking._commission_recall(pricing("full"), Decimal("60000"), Decimal("5000")), Decimal("5000"))
+        self.assertEqual(recall(pricing("full"), "60000", "5000"), Decimal("5000"))
 
     def test_full_never_takes_more_than_the_refund(self):
-        self.assertEqual(booking._commission_recall(pricing("full"), Decimal("1000"), Decimal("5000")), Decimal("1000"))
+        self.assertEqual(recall(pricing("full"), "1000", "5000"), Decimal("1000"))
 
     def test_none_leaves_the_commission_with_the_agency(self):
-        self.assertEqual(booking._commission_recall(pricing("none"), Decimal("60000"), Decimal("5000")), Decimal("0"))
+        self.assertEqual(recall(pricing("none"), "60000", "5000"), Decimal("0"))
 
     def test_a_gross_charged_booking_has_nothing_to_take_back(self):
-        self.assertEqual(booking._commission_recall(None, Decimal("60000"), Decimal("5000")), Decimal("0"))
+        self.assertEqual(recall(None, "60000", "5000"), Decimal("0"))
 
     def test_recall_lines_balance_and_reverse_the_commission(self):
         lines = booking._recall_lines(None, 3, 7, Decimal("2500"), {11: Decimal("3000"), 12: Decimal("2000")})

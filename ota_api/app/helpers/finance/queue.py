@@ -84,5 +84,13 @@ def _finish(item_id: int, result: Dict[str, Any], session_factory) -> None:
                                                 "next_attempt_at": None, "updated_at": s.now()})
 
 
+def tickets_waiting_for(store: Store, event_type: str, booking_id: int) -> set:
+    """Ticket numbers of a booking whose posting of this kind is still to be made (pending or failed)."""
+    rows = store.rows("SELECT payload FROM fin_posting_queue WHERE event_type = :e AND booking_id = :b "
+                      "AND status IN ('pending', 'failed')", e=event_type, b=booking_id)
+    payloads = [r["payload"] if isinstance(r["payload"], dict) else json.loads(r["payload"]) for r in rows]
+    return {number for p in payloads for number in p.get("tickets") or []}
+
+
 def open_count(store: Store) -> int:
     return int(store.scalar("SELECT COUNT(*) FROM fin_posting_queue WHERE status IN ('pending', 'failed')") or 0)

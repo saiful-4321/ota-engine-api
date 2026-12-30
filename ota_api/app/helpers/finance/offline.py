@@ -1,10 +1,11 @@
 """
-Offline entries: a ticket, refund or reissue the team did outside the system (on the airline's site or a GDS
+Offline entries: a ticket, refund, void or reissue the team did outside the system (on the airline's site or a GDS
 terminal). Staff type the numbers in the back office (fin_offline_entries), a checker approves, and this posts
 them through the same code as an online one, so the invoice, wallet, commission, markup and AIT come out the same.
 
   issue    makes the booking, passengers and tickets (gds_source OFFLINE), then settle_issue()
-  refund   refund_tickets() on tickets already in the system, then marks them REFUNDED
+  refund   refund_tickets() on tickets already in the system, then keeps the refund like an online one
+  void     reverse_tickets(): everything charged goes back, less our void fee
   reissue  adds the new tickets in place of the old (EXCHANGED), then charge_extra()
 
 All amounts are BDT. Each entry posts once: a second approval of the same row finds `posted_at` and stops.
@@ -15,16 +16,17 @@ import re
 import uuid
 from typing import Any, Dict, List, Optional
 
-from app.helpers.finance import approvals, booking
+from app.helpers.finance import approvals, booking, queue
 from app.helpers.finance.journal import Context
 from app.helpers.finance.money import BASE_CURRENCY, D, ZERO, q4, s4
 from app.helpers.finance.store import Store, in_transaction, new_uuid
 from app.helpers.finance.wallets import WalletError
-from app.helpers.flight import outcomes
+from app.helpers.flight import outcomes, return_records
 
 EVENT = "offline_entry"
 MODEL = "App\\Modules\\Finance\\Models\\FinOfflineEntry"
 SOURCE = "OFFLINE"
+ALREADY_POSTED = "This refund or reissue is already in the books."
 TICKET_KEYS = ("ticket_number", "old", "new")
 
 
@@ -138,7 +140,7 @@ def _issue(s: Store, e: Dict[str, Any], data: Dict[str, Any], ctx: Context) -> D
 def _tickets(s: Store, booking_id: int, numbers: List[str], statuses=("ISSUED",)) -> List[Dict[str, Any]]:
     found = []
     for number in numbers:
-        row = s.row("SELECT id, passenger_id, status FROM at_flight_tickets WHERE booking_id = :b AND ticket_number = :n",
+        row = s.row("SELECT id, passenger_id, status, total_amount FROM at_flight_tickets WHERE booking_id = :b AND ticket_number = :n",
                     b=booking_id, n=number)
         if not row or str(row["status"]).upper() not in statuses:
             _refuse(f"Ticket {number} is not a {' or '.join(statuses).lower()} ticket of this booking.", "wrong_ticket")
@@ -153,23 +155,65 @@ def _set_status(s: Store, ticket_id: int, status: str) -> None:
 def _posted_once(result: Dict[str, Any]) -> Dict[str, Any]:
     """The same airline reference already posted (online or offline): roll back instead of adding it twice."""
     if result.get("status") == "already_posted":
-        _refuse("This refund or reissue is already in the books.", "already_posted")
+        _refuse(ALREADY_POSTED, "already_posted")
     return result
+
+
+def _refuse_while_checked(s: Store, booking_id: int, numbers: List[str]) -> None:
+    for number in numbers:
+        if outcomes.return_is_open(booking_id, number, (outcomes.UNKNOWN,), s):
+            _refuse(f"The online void or refund of ticket {number} is still being checked with the airline. Wait for the "
+                    f"result in Pending Outcomes, or the same refund could be paid twice.", "being_checked")
+
+
+def _refuse_second_payment(s: Store, e: Dict[str, Any], tickets: List[Dict[str, Any]], further: bool) -> None:
+    """The refund typed here may already be paid, or be waiting to be paid, from the online side."""
+    numbers = {t["ticket_number"] for t in tickets}
+    waiting = numbers & queue.tickets_waiting_for(s, "refund", int(e["booking_id"]))
+    if waiting:
+        _refuse(f"The online refund of ticket {', '.join(sorted(waiting))} is waiting in the Posting Queue. Post that one "
+                f"instead, or the agency is paid twice.", "refund_waiting")
+    before = booking.earlier_refunds(s, [int(t["id"]) for t in tickets])
+    if any(booking.plain_reference(r["reference"]) == booking.plain_reference(e["reference"]) for r in before):
+        _refuse(ALREADY_POSTED, "already_posted")
+    if before and not further:
+        _refuse(f"These tickets already have a refund ({', '.join(r['entry_no'] for r in before)}). If the airline sent "
+                f"more money, send the entry again and tick \"This is a further refund\".", "refunded_before")
 
 
 def _refund(s: Store, e: Dict[str, Any], data: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
     numbers = list(data.get("tickets") or [])
     # A refunded ticket can get a second refund later (unused taxes), under its own airline reference
     tickets = _tickets(s, int(e["booking_id"]), numbers, statuses=("ISSUED", "REFUNDED"))
-    for number in numbers:
-        if outcomes.return_is_open(int(e["booking_id"]), number, (outcomes.UNKNOWN,), s):
-            _refuse(f"The online void or refund of ticket {number} is still being checked with the airline. Wait for the "
-                    f"result in Pending Outcomes, or the same refund could be paid twice.", "being_checked")
+    _refuse_while_checked(s, int(e["booking_id"]), numbers)
+    tax = _tax_part(data)
+    _refuse_second_payment(s, e, tickets, bool(data.get("further_refund")))
     result = _posted_once(booking.refund_tickets(int(e["booking_id"]), numbers, _amount(data, "amount"), BASE_CURRENCY,
-                                                 ctx, store=s, reference=e["reference"]))
-    for t in tickets:
-        _set_status(s, int(t["id"]), "REFUNDED")
+                                                 ctx, store=s, reference=e["reference"], tax=tax))
+    amounts = return_records.Refund(_amount(data, "amount"), kept=_amount(data, "airline_kept"), tax=tax or ZERO,
+                                    reference=e["reference"], reason=e.get("note"))
+    return_records.save_refund(s, int(e["booking_id"]), tickets, amounts, e.get("created_by"), "offline entry")
     return {**result, "booking_id": e["booking_id"]}
+
+
+def _tax_part(data: Dict[str, Any]) -> Any:
+    """The taxes in the refund, or None when staff left it empty: the airline gave one total."""
+    if data.get("tax") in (None, ""):
+        return None
+    tax = _amount(data, "tax")
+    if tax > _amount(data, "amount"):
+        _refuse("The tax part is more than the refund.", "tax_too_high")
+    return tax
+
+
+def _void(s: Store, e: Dict[str, Any], data: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
+    """The airline voided the tickets outside: everything charged for them goes back, less our void fee."""
+    booking_id, numbers = int(e["booking_id"]), list(data.get("tickets") or [])
+    tickets = _tickets(s, booking_id, numbers)
+    _refuse_while_checked(s, booking_id, numbers)
+    result = _posted_once(booking.reverse_tickets(booking_id, numbers, False, ctx, store=s))
+    return_records.save_void(s, booking_id, tickets, e["created_by"], "offline entry")
+    return {**result, "booking_id": booking_id}
 
 
 def _reissue(s: Store, e: Dict[str, Any], data: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
@@ -190,16 +234,18 @@ def _reissue(s: Store, e: Dict[str, Any], data: Dict[str, Any], ctx: Context) ->
     return {**result, "booking_id": booking_id}
 
 
-KINDS = {"issue": _issue, "refund": _refund, "reissue": _reissue}
+KINDS = {"issue": _issue, "refund": _refund, "void": _void, "reissue": _reissue}
 
 
 def post(entry_id: int, approval_request_id: Optional[int], ctx: Context, store: Optional[Store] = None) -> Dict[str, Any]:
     """Posts an approved offline entry, once."""
     def run(s: Store) -> Dict[str, Any]:
-        approvals.require(s, approval_request_id, EVENT, "An offline entry needs its approval.", target=(MODEL, entry_id))
         e = s.row("SELECT * FROM fin_offline_entries WHERE id = :id" + s.lock(), id=entry_id)
         if not e:
             raise WalletError(f"Offline entry {entry_id} does not exist", code="no_offline_entry", http_status=404)
+        if e["booking_id"]:
+            booking.lock_booking(s, int(e["booking_id"]))
+        approvals.require(s, approval_request_id, EVENT, "An offline entry needs its approval.", target=(MODEL, entry_id))
         if e["posted_at"]:
             return {"status": "already_posted", "booking_id": e["booking_id"]}
         if e["kind"] not in KINDS:

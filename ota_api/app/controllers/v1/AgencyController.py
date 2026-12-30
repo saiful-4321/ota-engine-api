@@ -13,7 +13,7 @@ agency and its sub agencies, by the token they signed in with.
   GET  /agency/bookings/{id}                one booking, its tickets and requests
   POST /agency/bookings/{id}/requests       ask for an issue, void, refund or reissue
   GET  /agency/requests                     the agency's requests
-  POST /agency/requests/{uuid}/accept       agree to the price of a reissue
+  POST /agency/requests/{uuid}/accept       agree to the price of a reissue, or the amount of a refund
   POST /agency/requests/{uuid}/cancel       take a request back
   GET  /agency/wallet/statement             the wallet's movements
   GET  /agency/wallet/bank-accounts         our accounts the agency can pay into
@@ -67,7 +67,7 @@ class SwitchedOn(BaseModel):
 
 class TicketRequest(BaseModel):
     type: Literal["issue", "void", "refund", "reissue"]
-    tickets: List[str] = Field(default_factory=list, max_length=9)
+    tickets: List[str] = Field(default_factory=list, max_items=9)
     note: Optional[str] = Field(default=None, max_length=500)
 
 
@@ -162,11 +162,11 @@ def list_requests(http_request: Request, show: Literal["open", "closed"] = "open
     return common_response(data=requests.page(agency_user(http_request, VIEW), show, type, page, per_page))
 
 
-@router.post("/requests/{request_uuid}/accept", summary="Agree to the price of a reissue")
+@router.post("/requests/{request_uuid}/accept", summary="Agree to the price of a reissue, or the amount of a refund")
 @handle_errors
 def accept_request(http_request: Request, request_uuid: str):
     accepted = requests.accept(agency_user(http_request, BOOK), request_uuid)
-    return common_response(message="Price accepted. Our team will reissue it.", data={"request": accepted})
+    return common_response(message=f"Accepted. Our team will do the {accepted['type']} now.", data={"request": accepted})
 
 
 @router.post("/requests/{request_uuid}/cancel", summary="Take a request back")

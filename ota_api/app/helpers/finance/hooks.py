@@ -41,7 +41,7 @@ def _void(p: Dict[str, Any]) -> Dict[str, Any]:
 
 def _refund(p: Dict[str, Any]) -> Dict[str, Any]:
     return booking.refund_tickets(p["booking_id"], p["tickets"], p["amount"], p["currency"], Context.from_dict(p.get("ctx")),
-                                  reference=p.get("reference"))
+                                  reference=p.get("reference"), tax=p.get("tax"))
 
 
 def _reissue(p: Dict[str, Any]) -> Dict[str, Any]:
@@ -70,10 +70,13 @@ def voided(booking_id: int, tickets: Sequence[str], release_holds: bool, ctx: Co
 
 
 def refunded(booking_id: int, tickets: Sequence[str], amount: Any, currency: str, ctx: Context,
-             reference: Optional[str] = None) -> Dict[str, Any]:
-    """`reference`: the airline's refund number, needed for a second refund of the same tickets."""
+             reference: Optional[str] = None, tax: Any = None) -> Dict[str, Any]:
+    """
+    `reference`: the airline's refund number, needed for a second refund of the same tickets.
+    `tax`: the part of `amount` that is taxes, None when the airline doesn't say.
+    """
     payload = {"booking_id": booking_id, "tickets": list(tickets), "amount": str(amount), "currency": currency,
-               "ctx": ctx.to_dict(), "reference": reference}
+               "ctx": ctx.to_dict(), "reference": reference, "tax": None if tax is None else str(tax)}
     key = f"refund:{booking_id}:{','.join(sorted(tickets))}" + (f":{reference}" if reference else "")
     return _after("refund", key, payload, booking_id, lambda: _refund(payload))
 
@@ -111,7 +114,7 @@ class _PreviewOnly(Exception):
 
 
 def refund_preview(booking_id: int, agency_id: Optional[int], tickets: Sequence[str], amount: Any, currency: str,
-                   ctx: Context) -> Optional[Dict[str, Any]]:
+                   ctx: Context, tax: Any = None) -> Optional[Dict[str, Any]]:
     """
     What a refund would pay this agency: the real posting, rolled back. None when it can't be worked out.
     `to_wallet` is after our fee; `settles_pay_later` pays off an unpaid ticket instead of reaching the wallet.
@@ -121,7 +124,7 @@ def refund_preview(booking_id: int, agency_id: Optional[int], tickets: Sequence[
     result: Dict[str, Any] = {}
     try:
         with finance_transaction() as s:
-            result = booking.refund_tickets(booking_id, tickets, amount or 0, currency, ctx, store=s)
+            result = booking.refund_tickets(booking_id, tickets, amount or 0, currency, ctx, store=s, tax=tax)
             raise _PreviewOnly()
     except _PreviewOnly:
         pass
