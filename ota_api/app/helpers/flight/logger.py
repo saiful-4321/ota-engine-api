@@ -24,10 +24,10 @@ from app.models.otadb.AtBookingStatusHistory import AtBookingStatusHistory
 from app.models.otadb.AtAuditEvent import AtAuditEvent
 from app.helpers.common import get_ota_db_session, write_log
 from app.helpers.finance.money import D, q4
-from app.helpers.finance.pricing import rate as books_rate
+from app.helpers.finance.pricing import rate as books_rate, sale_rate
 from app.helpers.finance.store import LOCAL_TZ, Store, local_now
 from app.helpers.flight import return_records
-from app.utils.currency import convert_to_bdt, normalize_rate, DEFAULT_CURRENCY
+from app.utils.currency import convert_to_bdt, DEFAULT_CURRENCY
 from app.helpers.pricing.flight_fare import passenger_type
 from app.helpers.pricing.service import CHARGED_GROSS, booking_record, charged_net
 from app.utils.flight import departures, exchange_segments
@@ -153,21 +153,13 @@ def extract_price_info(pi: Dict[str, Any]) -> Dict[str, Any]:
 
 def _get_conversion_rate(db, search_currency: str) -> Decimal:
     """
-    BDT per 1 unit of `search_currency` (what convert_to_bdt multiplies by, and what conversion_rate
-    columns store: "1 <currency> = X BDT").
-
-    The currencies table stores the opposite — units of the currency per 1 BDT (USD 0.008333 ≈
-    1/120) — so the stored rate is inverted here.
+    BDT per 1 unit of `search_currency`: the rate the wallet hold uses, so a booking is recorded and charged at the
+    amount that was held. (The conversion_rate columns keep six decimals of it.)
     """
-    if search_currency == "BDT":
-        return Decimal("1.000000")
     try:
-        result = db.execute(
-            text("SELECT exchange_rate FROM currencies WHERE code = :code AND status = 'Active'"),
-            {"code": search_currency}
-        ).fetchone()
-        if result and result[0] and Decimal(str(result[0])) > 0:
-            return normalize_rate(Decimal(1) / Decimal(str(result[0])), search_currency)
+        rate = sale_rate(Store(db), search_currency)
+        if rate is not None:
+            return rate
         write_log(f"No active exchange rate for {search_currency}: amounts are recorded unconverted. "
                   f"Set its rate under Configuration → Travel Data → Currencies.",
                   source="flight.logger._get_conversion_rate", type="error")

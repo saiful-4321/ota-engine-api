@@ -25,7 +25,7 @@ class IssueChargeTest(unittest.TestCase):
         """The (amount, currency) issue_ticket asks the wallet for."""
         svc = mock.Mock(config=None)
         svc.quote_issue.return_value = {"amount": live, "currency": "BDT"}
-        request = SimpleNamespace(pnr="ABC123", validating_carrier=None, confirmed_total=confirmed_total,
+        request = SimpleNamespace(pnr="ABC123", validating_carrier=None, agreed_price_bdt=None, confirmed_total=confirmed_total,
                                   confirmed_currency="BDT", pay_later=False)
         snapshot = {"pricing": record, "booked_fare_bdt": Decimal("0")}
         with mock.patch.object(operations, "_booking", return_value=snapshot), \

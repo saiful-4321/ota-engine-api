@@ -62,11 +62,12 @@ from app.helpers.finance.journal import (
 PAY_LATER_RECEIVABLE = "1210"
 SUSPENSE = "2900"
 from app.helpers.finance import passenger_shares
-from app.helpers.finance.money import BASE_CURRENCY, D, ZERO, q4, s4, split
+from app.helpers.finance.money import BASE_CURRENCY, D, ZERO, q2, q4, s4, split
 from app.helpers.finance.pricing import TIER_PLATFORM, TIER_SUB, Tier, quote, rate
 from app.helpers.finance.store import Store, agency_name, in_transaction, new_uuid
 from app.helpers.finance.wallets import (
-    TX_FEE, TX_PAYMENT, TX_REFUND, WalletError, extend_hold, move, place_hold, release_hold,
+    TX_FEE, TX_PAYMENT, TX_REFUND, WalletError, extend_hold, lock as lock_wallet, move, place_hold,
+    release_hold,
 )
 from app.services.monitoring.activities import money_moved
 
@@ -443,8 +444,11 @@ def reserve(acting_agency_id: int, fare_amount: Any, fare_currency: str, passeng
 
 
 def attach(reservation_key: str, booking_id: int, pnr: Optional[str], expires_at: Optional[datetime.datetime],
-           store: Optional[Store] = None) -> None:
-    """Links a reservation's holds to the booking the supplier created."""
+           store: Optional[Store] = None, booked: Optional[Tuple[Any, str]] = None, ctx: Optional[Context] = None) -> None:
+    """
+    Links a reservation's holds to the booking the supplier created. `booked`: the price recorded on the booking
+    (amount, currency). When the airline booked at another price than was held, the holds are set to it here as well.
+    """
     def run(s: Store) -> None:
         expires = expires_at
         if expires is None:
@@ -458,7 +462,52 @@ def attach(reservation_key: str, booking_id: int, pnr: Optional[str], expires_at
                 s.update("fin_wallet_holds", e["wallet_hold_id"], {
                     "reference_type": BOOKING_MODEL, "reference_id": str(booking_id),
                     "reason": f"Booking hold ({pnr or booking_id})", "expires_at": expires, "updated_at": s.now()})
-    in_transaction(store, run)
+        if booked and D(booked[0]) > 0:
+            _try_to_hold_booked_price(s, booking_id, booked[0], booked[1], ctx or Context())
+    in_transaction(store, run, ctx)
+
+
+def _try_to_hold_booked_price(s: Store, booking_id: int, amount: Any, currency: str, ctx: Context) -> None:
+    """When it fails, only the correction is undone: the hold must stay linked to its booking."""
+    try:
+        with s.db.begin_nested():
+            _hold_booked_price(s, booking_id, amount, currency, ctx)
+    except Exception as exc:
+        write_log(f"The hold of booking {booking_id} was not set to its booked price: {exc}", source="finance.booking", type="error")
+
+
+def _hold_booked_price(s: Store, booking_id: int, amount: Any, currency: str, ctx: Context) -> None:
+    """Every hold of the booking becomes what its agency pays at this price."""
+    agency_id = int(s.scalar("SELECT agency_id FROM at_bookings WHERE id = :b", b=booking_id))
+    # already_issued: the airline has made the booking, so a wallet frozen meanwhile must not stop the correction
+    prices = {t.tier: t for t in quote(s, agency_id, amount, currency, _pax_count(s, booking_id), already_issued=True)}
+    wrong = [e for e in _open_hold_entries(s, booking_id=booking_id, event="booking")
+             if e["tier"] in prices and q2(e["amount"]) != q2(prices[e["tier"]].amount)]
+    if any(_cannot_hold(s, e, prices[e["tier"]].amount) for e in wrong):
+        write_log(f"Booking {booking_id} costs more than was held and the wallet can't hold it. The old hold stays; "
+                  f"the issue asks for the rest.", source="finance.booking", type="warning")
+        return
+    for e in wrong:
+        price = prices[e["tier"]]
+        _release_entry(s, e, "price_change", "The airline booked at another price", ctx)
+        hold_id = place_hold(s, price.wallet.id, price.amount, f"Booking hold ({booking_id}), airline's price",
+                             price.agency_name, BOOKING_MODEL, booking_id, expires_at=e["expires_at"])
+        _record(s, booking_id=booking_id, key=e["reservation_key"], agency_id=price.agency_id, wallet_id=price.wallet.id,
+                tier=price.tier, action=HOLD, amount=price.amount, fare_amount=price.fare_amount,
+                fare_currency=price.fare_currency, rate_value=price.rate, hold_id=hold_id, event="booking", ctx=ctx)
+
+
+def _cannot_hold(s: Store, entry: Dict[str, Any], amount: Decimal) -> bool:
+    """The money already held for the booking counts too."""
+    return lock_wallet(s, int(entry["wallet_id"])).available + D(entry["amount"]) < amount
+
+
+def held_for(booking_id: int, agency_id: int, store: Optional[Store] = None) -> Decimal:
+    """What is on hold in this agency's own wallet for the booking."""
+    def run(s: Store) -> Decimal:
+        return sum((D(e["amount"]) for e in _open_hold_entries(s, booking_id=booking_id, event="booking")
+                    if int(e["agency_id"]) == agency_id), ZERO)
+    return in_transaction(store, run)
 
 
 def cancel_reservation(reservation_key: str, why: str, ctx: Context, store: Optional[Store] = None) -> None:
@@ -571,11 +620,9 @@ def prepare_issue(booking_id: int, acting_agency_id: int, fare_amount: Any, fare
         held: Dict[int, Any] = defaultdict(lambda: ZERO)
         for e in _open_hold_entries(s, booking_id=booking_id):
             held[int(e["wallet_id"])] += D(e["amount"])
-        pax = _pax_count(s, booking_id)
-        tiers = quote(s, acting_agency_id, fare_amount, fare_currency, pax)
+        tiers, issue_fee = _issue_tiers(s, booking_id, acting_agency_id, fare_amount, fare_currency)
         platform = next(t for t in tiers if t.tier == TIER_PLATFORM)
         suppliers.assert_can_issue(s, suppliers.require_for_booking(s, b), platform.amount, f"PNR {b['pnr_code']}")
-        issue_fee = fees.compute(s, fees.ISSUE, platform.agency_id, platform.amount, booking_id, tickets=pax)
         out = []
         for t in tiers:
             _assert_base_currency(t)
@@ -590,6 +637,40 @@ def prepare_issue(booking_id: int, acting_agency_id: int, fare_amount: Any, fare
                         "currency": t.wallet.currency, "newly_held": str(shortfall)})
         return out
     return in_transaction(store, run, ctx)
+
+
+def _issue_tiers(s: Store, booking_id: int, acting_agency_id: int, fare_amount: Any, fare_currency: str) -> Tuple[List[Tier], Any]:
+    """What each agency pays when the whole booking is issued, and our issue fee (paid by the main agency)."""
+    pax = _pax_count(s, booking_id)
+    tiers = quote(s, acting_agency_id, fare_amount, fare_currency, pax)
+    platform = next(t for t in tiers if t.tier == TIER_PLATFORM)
+    return tiers, fees.compute(s, fees.ISSUE, platform.agency_id, platform.amount, booking_id, tickets=pax)
+
+
+def issue_cost(booking_id: int, acting_agency_id: int, fare_amount: Any, fare_currency: str,
+               store: Optional[Store] = None) -> List[Dict[str, Any]]:
+    """
+    What prepare_issue would take, without taking it. Per agency: amount, fee, wallet balance, and `short`: the money
+    missing after what is already on hold for this booking.
+    """
+    def run(s: Store) -> List[Dict[str, Any]]:
+        held: Dict[int, Any] = defaultdict(lambda: ZERO)
+        for e in _open_hold_entries(s, booking_id=booking_id):
+            held[int(e["wallet_id"])] += D(e["amount"])
+        tiers, issue_fee = _issue_tiers(s, booking_id, acting_agency_id, fare_amount, fare_currency)
+        costs = []
+        for t in tiers:
+            fee = issue_fee.amount if t.tier == TIER_PLATFORM else ZERO
+            to_hold = max(ZERO, q4(t.amount + fee - held[t.wallet.id]))
+            costs.append({"agency_id": t.agency_id, "amount": t.amount, "fee": fee, "balance": t.wallet.balance,
+                          "short": max(ZERO, q4(to_hold - t.wallet.available)) if to_hold else ZERO})
+        return costs
+    return in_transaction(store, run)
+
+
+def cost_of(costs: List[Dict[str, Any]], agency_id: Optional[int]) -> Dict[str, Any]:
+    """The part of this agency. Our staff see the main agency's: the one we charge."""
+    return next((cost for cost in costs if cost["agency_id"] == agency_id), costs[0])
 
 
 def hold_missing_tickets(booking_id: int, acting_agency_id: int, fare_amount: Any, fare_currency: str, ctx: Context,

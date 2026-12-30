@@ -472,6 +472,19 @@ CREATE TABLE "sub_agency_pricing_rules" (
     "is_active" INTEGER DEFAULT '1'
 );
 
+CREATE TABLE "agency_selling_prices" (
+    "id" INTEGER PRIMARY KEY AUTOINCREMENT,
+    "agency_id" INTEGER UNIQUE,
+    "domestic_type" TEXT,
+    "domestic_value" NUMERIC DEFAULT '0.00',
+    "international_type" TEXT,
+    "international_value" NUMERIC DEFAULT '0.00',
+    "charge_infants" INTEGER DEFAULT '0',
+    "updated_by" INTEGER,
+    "created_at" TEXT,
+    "updated_at" TEXT
+);
+
 CREATE TABLE "agencies" (
     "id" INTEGER PRIMARY KEY AUTOINCREMENT,
     "name" TEXT,
@@ -490,7 +503,8 @@ CREATE TABLE "agency_tiers" (
 CREATE TABLE "currencies" (
     "id" INTEGER PRIMARY KEY AUTOINCREMENT,
     "code" TEXT,
-    "exchange_rate" NUMERIC DEFAULT '1.000000'
+    "exchange_rate" NUMERIC DEFAULT '1.000000',
+    "status" TEXT DEFAULT 'Active'
 );
 
 CREATE TABLE "suppliers" (
@@ -542,7 +556,8 @@ CREATE TABLE "at_bookings" (
     "gds_source" TEXT,
     "pcc" TEXT,
     "ticketing_time_limit" TEXT,
-    "agency_id" INTEGER
+    "agency_id" INTEGER,
+    "customer_price" NUMERIC
 );
 
 CREATE TABLE "at_booking_passengers" (
@@ -559,9 +574,12 @@ CREATE TABLE "at_booking_passengers" (
 CREATE TABLE "at_booking_segments" (
     "id" INTEGER PRIMARY KEY AUTOINCREMENT,
     "booking_id" INTEGER,
+    "departure_datetime" TEXT,
+    "airline_code" TEXT,
+    "flight_number" TEXT,
     "origin" TEXT,
     "destination" TEXT,
-    "departure_datetime" TEXT
+    "segment_status" TEXT
 );
 
 CREATE TABLE "airports" (

@@ -17,7 +17,8 @@ from app.helpers.common import write_log
 from app.utils.request_utils import get_client_ip
 from app.utils.flight.errors import SupplierError
 from app.helpers.flight.access import Caller, require_agency
-from app.helpers.flight.logger import log_search_request, to_bdt
+from app.helpers.flight.bdt import add_to_flights, bdt_rates
+from app.helpers.flight.logger import log_search_request
 from app.helpers.flight.registry import (
     ALL_SUPPLIERS, get_active_flight_suppliers, is_provider_key, resolve_supplier,
 )
@@ -92,17 +93,6 @@ def tag_flight_with_supplier(flight: Dict[str, Any], sup_cfg: Any) -> None:
 
 # ── Fan-out ──────────────────────────────────────────────────────────────────
 
-def bdt_rates(prices: List[Dict[str, Any]]) -> Dict[str, float]:
-    """One BDT rate per currency: suppliers do not all price in the same one."""
-    rates: Dict[str, float] = {}
-    for currency in {price.get("currency") for price in prices}:
-        try:
-            rates[currency] = float(to_bdt(1, currency))
-        except Exception as exc:
-            write_log(f"[Search] No BDT rate for {currency}, sorted as it is: {exc}", source="flight.search", type="warning")
-    return rates
-
-
 def _price_key(flight: Dict[str, Any]) -> float:
     price = flight.get("price")
     for val in (flight.get("numericPrice"), price.get("total") if isinstance(price, dict) else None):
@@ -112,6 +102,12 @@ def _price_key(flight: Dict[str, Any]) -> float:
         except (TypeError, ValueError):
             continue
     return float("inf")
+
+
+def _bdt_price(flight: Dict[str, Any], rates: Dict[str, float]) -> float:
+    """For sorting. A fare without a BDT price can't be booked, so it comes last."""
+    rate = rates.get(str(flight.get("currency") or "BDT").upper())
+    return _price_key(flight) * rate if rate else float("inf")
 
 
 def _search_one(svc: Any, request: FlightSearchRequest) -> Dict[str, Any]:
@@ -210,8 +206,8 @@ def _fan_out(request: FlightSearchRequest, supplier: str) -> Dict[str, Any]:
             raise first_error
         raise SupplierError(f"All suppliers failed: {errors_by_supplier}")
 
-    rates = bdt_rates(merged_flights)
-    merged_flights.sort(key=lambda flight: _price_key(flight) * rates.get(flight.get("currency"), 1))
+    rates = {code: float(rate) for code, rate in bdt_rates(flight.get("currency") for flight in merged_flights).items()}
+    merged_flights.sort(key=lambda flight: _bdt_price(flight, rates))
 
     return {
         "status":  "success" if merged_flights else "no_results",
@@ -225,7 +221,8 @@ def _fan_out(request: FlightSearchRequest, supplier: str) -> Dict[str, Any]:
             "suppliers_failed":          errors_by_supplier,
             "per_supplier":              supplier_metadata,
             "supplier_response_time_ms": supplier_ms,
-            # 1 unit = X BDT, to show every fare in BDT. The fares themselves stay in the supplier's currency.
+            # 1 unit = X BDT (the wallet's rate), to show every fare in BDT. The fares themselves stay in the
+            # supplier's currency. A currency without a rate is left out.
             "bdt_rates":                 rates,
         },
         "filters": build_search_filters(merged_flights),
@@ -275,9 +272,10 @@ def _keep(formatted: Dict[str, Any], flights: List[Dict[str, Any]]) -> int:
 
 
 def _price_results(flights: List[Dict[str, Any]], request: FlightSearchRequest, caller: Caller) -> None:
-    """Each flight gets the agency's net fare and its breakdown (unless pricing is switched off)."""
+    """Each flight gets the agency's net fare and its breakdown (unless pricing is switched off), and its price in BDT."""
     if flights and pricing_mode() == MODE_LIVE:
         attach_search_prices(flights, request, caller.agency_id, full=caller.sees_full_pricing)
+    add_to_flights(flights, caller.agency_id, request.adults + request.children + request.infants)
 
 
 def run_flight_search(

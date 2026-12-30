@@ -95,7 +95,7 @@ class IssueTest(unittest.TestCase):
         svc = mock.Mock(config=None)
         svc.quote_issue.return_value = {"amount": 40000, "currency": "BDT"}
         svc.issue_ticket.side_effect = Stop
-        request = SimpleNamespace(pnr="ABC123", validating_carrier=None, confirmed_total=40000,
+        request = SimpleNamespace(pnr="ABC123", validating_carrier=None, agreed_price_bdt=None, confirmed_total=40000,
                                   confirmed_currency="BDT", pay_later=False)
         with mock.patch.multiple(operations, _booking=mock.Mock(return_value={"pricing": record(line("adult", 2800))}),
                                  resolve_request_service=mock.Mock(return_value=svc),

@@ -8,6 +8,7 @@ Without a breakdown the totals are split evenly over the adults.
 """
 import re
 import threading
+from itertools import groupby
 from typing import Any, Callable, Dict, List, Optional
 
 PAX_TYPE_CODES = {"ADT": "adult", "CNN": "child", "CHD": "child", "C": "child", "INF": "infant", "INS": "infant"}
@@ -233,6 +234,29 @@ def _breakdown_adds_up(rows: List[Dict[str, Any]], total: float) -> bool:
     return abs(summed - total) <= BREAKDOWN_TOLERANCE
 
 
+def _leg_number(segment: Dict[str, Any]) -> Optional[int]:
+    number = str(segment.get("leg") if segment.get("leg") is not None else "")
+    return int(number) if number.isdigit() else None
+
+
+def legs_of(segments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    The flights put back into the legs the search gave them (`leg`), so a return of 1 flight out and 2 back stays that.
+    Clients that don't send every leg number get one leg, and the evaluator works the legs out as before.
+    """
+    if any(_leg_number(segment) is None for segment in segments):
+        return [{"segments": segments}]
+    return [{"segments": list(flights)} for _, flights in groupby(segments, key=_leg_number)]
+
+
+def _search_taxes(hints: Dict[str, Any], booked: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The tax codes the search gave for one adult. From the client, so not used when they are more than the tax itself."""
+    taxes = [row for row in hints.get("adultTaxes") or [] if isinstance(row, dict)]
+    amounts = [_number(row.get("amount")) for row in taxes]
+    fits = all(amount >= 0 for amount in amounts) and sum(amounts) <= _number(booked.get("tax")) + BREAKDOWN_TOLERANCE
+    return taxes if fits else []
+
+
 def booking_flight(segments: List[Dict[str, Any]], booked: Dict[str, Any], hints: Dict[str, Any],
                    supplier_id: Any) -> Dict[str, Any]:
     """
@@ -242,10 +266,10 @@ def booking_flight(segments: List[Dict[str, Any]], booked: Dict[str, Any], hints
     total = _number(booked.get("total"))
     breakdown = [r for r in hints.get("fareBreakdown") or [] if isinstance(r, dict)]
     flight = {
-        "legs": [{"segments": segments}],
+        "legs": legs_of(segments),
         "baseFare": booked.get("base"),
         "taxes": booked.get("tax"),
-        "taxBreakdown": booked.get("tax_breakdown") or [],
+        "taxBreakdown": _search_taxes(hints, booked) or booked.get("tax_breakdown") or [],
         "currency": booked.get("currency"),
         "supplier_id": supplier_id,
         "validatingCarrier": hints.get("validatingCarrier"),
@@ -254,6 +278,25 @@ def booking_flight(segments: List[Dict[str, Any]], booked: Dict[str, Any], hints
     if _breakdown_adds_up(breakdown, total):
         flight["fareBreakdown"] = breakdown
     return flight
+
+
+def trip_type_of(segments: List[Dict[str, Any]], asked: Optional[str]) -> str:
+    """
+    The trip type the search was made with, as long as these flights can be such a trip: rules pay by it, and it comes
+    from the client. Otherwise what the flights themselves say.
+    """
+    asked = str(asked or "").strip().lower().replace("-", "_")
+    legs = len(legs_of(segments))
+    comes_home = infer_trip_type(segments) == "round_trip"
+    numbered = all(_leg_number(segment) is not None for segment in segments)
+
+    if asked == "one_way" and legs <= 1 and not comes_home:
+        return asked
+    if asked in ("round_trip", "multi_city") and (legs > 1 or (len(segments) > 1 and not numbered)):
+        return asked
+    if legs > 1 and not (legs == 2 and comes_home):
+        return "multi_city"
+    return "round_trip" if comes_home else "one_way"
 
 
 def infer_trip_type(segments: List[Dict[str, Any]]) -> str:
