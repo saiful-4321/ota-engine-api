@@ -85,7 +85,8 @@ def _new_booking(s: Store, e: Dict[str, Any], data: Dict[str, Any], gross: Any) 
         "uuid": new_uuid(), "code": f"BK-{uuid.uuid4().hex[:10].upper()}",
         "booking_reference": f"OF{uuid.uuid4().hex[:8].upper()}", "agency_id": e["agency_id"],
         "supplier_id": e["supplier_id"], "pnr_code": e["pnr"], "pnr": e["pnr"], "gds_source": SOURCE,
-        "pcc": data.get("pcc"), "airline_code": data.get("airline_code"), "status": "TICKETED",
+        "pcc": data.get("pcc"), "airline_code": data.get("airline_code"),
+        "is_domestic": 1 if data.get("is_domestic") else 0, "status": "TICKETED",
         "booking_status": "TICKETED", "currency": BASE_CURRENCY, "total_amount": s4(gross), "booking_date": now,
         "issued_at": now, "created_by": e["created_by"], "created_at": now, "updated_at": now})
 

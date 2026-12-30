@@ -3,7 +3,8 @@ from app.helpers.agency import airports
 from tests.agency.test_portal import PortalTestCase
 
 TABLES = """
-CREATE TABLE IF NOT EXISTS countries (id INTEGER PRIMARY KEY, name TEXT);
+DROP TABLE IF EXISTS countries;
+CREATE TABLE countries (id INTEGER PRIMARY KEY, name TEXT);
 CREATE TABLE IF NOT EXISTS cities (id INTEGER PRIMARY KEY, name TEXT);
 DROP TABLE IF EXISTS airports;
 CREATE TABLE airports (id INTEGER PRIMARY KEY, iata_code TEXT, name TEXT, city_id INTEGER, country_id INTEGER,

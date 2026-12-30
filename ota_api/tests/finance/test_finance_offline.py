@@ -50,6 +50,11 @@ class OfflineEntryTest(FinanceTestCase):
         self.assertEqual((made["pnr_code"], made["gds_source"], made["status"]), ("OFF123", "OFFLINE", "TICKETED"))
         self.assertEqual(D(self.ticket("1571111111111")["total_amount"]), D(40000))
 
+    def test_a_domestic_ticket_is_kept_as_domestic(self):
+        entry = self.entry("issue", {"tickets": [TICKET], "is_domestic": True, **EARNINGS}, pnr="OFF124")
+        booking_id = int(self.post(entry)["booking_id"])
+        self.assertEqual(self.row("at_bookings", booking_id)["is_domestic"], 1)
+
     def test_an_entry_posts_once(self):
         entry_id = self.entry("issue", {"tickets": [TICKET], **EARNINGS}, pnr="OFF123")
         self.post(entry_id)

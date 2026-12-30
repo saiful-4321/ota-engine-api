@@ -575,7 +575,7 @@ def prepare_issue(booking_id: int, acting_agency_id: int, fare_amount: Any, fare
         tiers = quote(s, acting_agency_id, fare_amount, fare_currency, pax)
         platform = next(t for t in tiers if t.tier == TIER_PLATFORM)
         suppliers.assert_can_issue(s, suppliers.require_for_booking(s, b), platform.amount, f"PNR {b['pnr_code']}")
-        issue_fee = fees.compute(s, fees.ISSUE, platform.agency_id, platform.amount, tickets=pax)
+        issue_fee = fees.compute(s, fees.ISSUE, platform.agency_id, platform.amount, booking_id, tickets=pax)
         out = []
         for t in tiers:
             _assert_base_currency(t)
@@ -686,7 +686,8 @@ def settle_issue(booking_id: int, acting_agency_id: int, fare_amount: Any, fare_
         for e in _open_hold_entries(s, booking_id=booking_id):
             _release_entry(s, e, "ticket_issue", "Released into ticket payment", ctx)
 
-        issue_fee = fees.compute(s, fees.ISSUE, platform_agency, sum(share(platform.amount), ZERO), tickets=len(tickets))
+        issue_fee = fees.compute(s, fees.ISSUE, platform_agency, sum(share(platform.amount), ZERO), booking_id,
+                                 tickets=len(tickets))
 
         for t in tiers:
             _assert_base_currency(t)
@@ -845,7 +846,7 @@ def reverse_tickets(booking_id: int, ticket_numbers: Sequence[str], release_book
                 tier_result = {"tier": tier, "agency_id": c["agency_id"], "amount": str(c["net"]),
                                "entry_no": posted.entry_no, "credit_note": posted.doc_no}
                 if tier == TIER_PLATFORM and event == "void":
-                    void_fee = fees.compute(s, fees.VOID, c["agency_id"], c["net"], tickets=len(tickets), cap=c["net"])
+                    void_fee = fees.compute(s, fees.VOID, c["agency_id"], c["net"], booking_id, tickets=len(tickets), cap=c["net"])
                     if _post_fee(s, event=fees.VOID, b=b, agency_id=c["agency_id"], wallet_id=wallet_id, fee=void_fee,
                                  ticket_ids=[t["id"] for t in tickets], key=f"{key}:fee", ctx=ctx):
                         tier_result["fee"] = str(void_fee.amount)
@@ -1040,7 +1041,8 @@ def refund_tickets(booking_id: int, ticket_numbers: Sequence[str], net_refund: A
                         action=CREDIT, amount=to_wallet, transaction_id=tx_id, journal_entry_id=posted.entry_id,
                         ticket_id=tickets[0]["id"] if len(tickets) == 1 else None, event="refund", ctx=ctx)
                 if not airline_cancelled:
-                    refund_fee = fees.compute(s, fees.REFUND, platform_agency, to_wallet, tickets=len(tickets), cap=to_wallet)
+                    refund_fee = fees.compute(s, fees.REFUND, platform_agency, to_wallet, booking_id, tickets=len(tickets),
+                                              cap=to_wallet)
                     if _post_fee(s, event=fees.REFUND, b=b, agency_id=platform_agency, wallet_id=platform_wallet,
                                  fee=refund_fee, ticket_ids=[t["id"] for t in tickets], key=f"{key}:fee", ctx=ctx):
                         tier_result["fee"] = str(refund_fee.amount)
@@ -1096,7 +1098,7 @@ def prepare_extra(booking_id: int, amount: Any, currency: str, ctx: Context, tic
             raise WalletError("This booking is not linked to an agency, so its wallet can't be charged.", code="no_agency")
         tiers = quote(s, int(b["agency_id"]), max(D(amount), ZERO), currency, _pax_count(s, booking_id), apply_sub_rule=False)
         platform = next(t for t in tiers if t.tier == TIER_PLATFORM)
-        reissue_fee = fees.compute(s, fees.REISSUE, platform.agency_id, platform.amount,
+        reissue_fee = fees.compute(s, fees.REISSUE, platform.agency_id, platform.amount, booking_id,
                                    tickets=tickets or _pax_count(s, booking_id))
         if q4(amount) <= 0 and reissue_fee.amount <= 0:
             return
@@ -1225,7 +1227,7 @@ def charge_extra(booking_id: int, amount: Any, currency: str, old_ticket_numbers
                 tier_result["agent_commission"] = str(given)
             result["tiers"].append(tier_result)
 
-        reissue_fee = fees.compute(s, fees.REISSUE, platform_agency, platform.amount, tickets=len(targets) or 1)
+        reissue_fee = fees.compute(s, fees.REISSUE, platform_agency, platform.amount, booking_id, tickets=len(targets) or 1)
         if _post_fee(s, event=fees.REISSUE, b=b, agency_id=platform_agency, wallet_id=platform.wallet.id, fee=reissue_fee,
                      ticket_ids=[t["id"] for t in targets], key=f"{key}:fee", ctx=ctx):
             result["fee"] = str(reissue_fee.amount)
