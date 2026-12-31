@@ -28,6 +28,7 @@ agency and its sub agencies, by the token they signed in with.
   POST /agency/notices/{id}/read            mark one as read
   POST /agency/notices/read-all             mark all as read
   GET  /agency/airports                     airports whose code, city or name matches a text
+  GET  /agency/airports/positions           where airports are, by their codes: ?codes=DAC,DOH
 """
 
 import datetime
@@ -307,3 +308,10 @@ def read_notice(http_request: Request, notice_id: int):
 def find_airports(http_request: Request, q: str = Query("", max_length=60)):
     agency_user(http_request)
     return common_response(200, "Airports", airports.find(q))
+
+
+@router.get("/airports/positions", summary="Where airports are, to draw a route")
+@handle_errors
+def airport_positions(http_request: Request, codes: str = Query(..., regex=r"^[A-Z]{3}(,[A-Z]{3}){0,59}\Z")):
+    agency_user(http_request)
+    return common_response(200, "Airport positions", airports.positions(sorted(set(codes.split(",")))))
