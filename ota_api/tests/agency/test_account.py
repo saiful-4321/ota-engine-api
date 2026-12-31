@@ -4,15 +4,19 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+from pydantic import ValidationError
+
+from app.controllers.v1.AgencyController import ThemeChoice
 from app.helpers import password_policy
-from app.helpers.agency import account
+from app.helpers.agency import account, contact, notices, profile, selling_price
 from app.utils.password_utils import hash_password, verify_password
 from tests.agency.test_portal import PortalTestCase
 
 USERS = """
 DROP TABLE users;
 CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, username TEXT, phone TEXT, password TEXT, first_login INTEGER,
-  logged_in_web INTEGER, logged_in_mobile INTEGER, total_logged_in INTEGER, updated_at TEXT);
+  logged_in_web INTEGER, logged_in_mobile INTEGER, total_logged_in INTEGER, updated_at TEXT, portal_theme TEXT,
+  email TEXT, is_2fa_enabled INTEGER DEFAULT 0);
 CREATE TABLE change_password_logs (id INTEGER PRIMARY KEY, username TEXT, password TEXT, changed_by TEXT, created_at TEXT, updated_at TEXT);
 """
 
@@ -45,6 +49,31 @@ class AccountTest(PortalTestCase):
     def test_a_phone_of_another_account_is_refused(self):
         with self.assertRaisesRegex(ValueError, "already uses"):
             account.update(self.me, "Karim", "01700000010")
+
+    def test_the_chosen_theme_is_kept_for_this_user_only(self):
+        account.choose_theme(self.me, "glass.dark")
+        self.assertEqual("glass.dark", self.user()["portal_theme"])
+        self.assertIsNone(self.user(10)["portal_theme"])
+
+    def test_the_profile_tells_the_portal_which_theme_was_chosen(self):
+        with mock.patch.object(profile, "_wallet"), mock.patch.object(notices, "unread"), mock.patch.object(contact, "our_team"), \
+                mock.patch.object(selling_price, "of_agency"), mock.patch.object(profile.Store, "row", autospec=True, side_effect=self.row_of_user_or_agency):
+            self.assertIsNone(profile.profile(self.me)["user"]["portal_theme"])
+            account.choose_theme(self.me, "glass.dark")
+            self.assertEqual("glass.dark", profile.profile(self.me)["user"]["portal_theme"])
+
+    def row_of_user_or_agency(self, store, sql, **values):
+        """The test database has no cities and countries."""
+        if "FROM agencies" in sql:
+            return {f"can_self_{job}": 0 for job in profile.JOBS}
+        return self.query(sql, **values)[0]
+
+    def test_a_theme_that_is_not_a_name_a_mode_and_maybe_a_photo_is_refused(self):
+        for bad in ("", "glass", "Glass.dark", "glass.dark\n", "glass.dark.beach.x", "<b>.dark", "../x.dark", "a" * 40 + ".dark"):
+            with self.subTest(bad), self.assertRaises(ValidationError):
+                ThemeChoice(theme=bad)
+        for good in ("globe-2.dark", "glass.dark.beach"):
+            self.assertEqual(good, ThemeChoice(theme=good).theme)
 
     def test_the_password_changes_and_other_sign_ins_end(self):
         account.change_password(self.me, "Old@12345", "New@12345", "token-1")
