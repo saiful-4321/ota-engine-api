@@ -1,7 +1,7 @@
 """
 app/helpers/agency/account.py
 
-What the signed-in user may change about themselves: name, phone and password. The email stays with our team,
+What the signed-in user may change about themselves: name, phone, password and the look of the portal. The email stays with our team,
 because the sign-in codes go there.
 """
 
@@ -26,6 +26,12 @@ def update(caller: Caller, name: str, phone: str) -> None:
             raise ValueError("Another account already uses this phone number.")
         store.execute("UPDATE users SET name = :name, phone = :phone, updated_at = :now WHERE id = :id",
                       name=name, phone=phone, now=store.now(), id=user)
+
+
+def choose_theme(caller: Caller, theme: str) -> None:
+    """The portal knows which themes exist; here it is only kept with the user."""
+    with finance_transaction() as store:
+        store.execute("UPDATE users SET portal_theme = :theme WHERE id = :id", theme=theme, id=int(caller.user_id))
 
 
 def change_password(caller: Caller, current: str, new: str, token: str) -> None:

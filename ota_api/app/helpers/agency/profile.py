@@ -12,7 +12,8 @@ JOBS = ("issue", "void", "refund", "reissue")
 
 def profile(caller: Caller) -> Dict[str, Any]:
     with finance_transaction() as store:
-        user = store.row("SELECT id, name, username, email, phone, is_2fa_enabled FROM users WHERE id = :id", id=int(caller.user_id))
+        user = store.row("SELECT id, name, username, email, phone, portal_theme, is_2fa_enabled FROM users WHERE id = :id",
+                         id=int(caller.user_id))
         agency = store.row(
             "SELECT a.id, a.name, a.code, a.email, a.phone, a.address, a.website, a.logo, a.status, a.can_self_issue, "
             "a.can_self_void, a.can_self_refund, a.can_self_reissue, c.name AS city, n.name AS country FROM agencies a "

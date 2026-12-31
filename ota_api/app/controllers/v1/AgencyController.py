@@ -5,6 +5,7 @@ agency and its sub agencies, by the token they signed in with.
   GET  /agency/profile                      the user, the agency, its rights and wallet
   PUT  /agency/profile                      change the user's own name and phone
   PUT  /agency/password                     change the user's own password
+  PUT  /agency/theme                        keep the look of the portal the user chose
   GET  /agency/users                        the agency's people and the roles the user may give
   POST /agency/users                        add a colleague; they get an email to set their password
   PUT  /agency/users/{id}                   change a colleague's name, phone and role
@@ -27,6 +28,7 @@ agency and its sub agencies, by the token they signed in with.
   POST /agency/notices/{id}/read            mark one as read
   POST /agency/notices/read-all             mark all as read
   GET  /agency/airports                     airports whose code, city or name matches a text
+  GET  /agency/airports/positions           where airports are, by their codes: ?codes=DAC,DOH
 """
 
 import datetime
@@ -52,6 +54,10 @@ class ProfileChange(BaseModel):
 class PasswordChange(BaseModel):
     current_password: str = Field(min_length=1, max_length=72)
     password: str = Field(min_length=8, max_length=72)
+
+
+class ThemeChoice(BaseModel):
+    theme: str = Field(max_length=40, regex=r"^[a-z0-9-]+(\.[a-z0-9-]+){1,2}\Z", description="Theme, mode and maybe a photo: glass.dark.beach")
 
 
 class Colleague(BaseModel):
@@ -123,6 +129,13 @@ def change_password(http_request: Request, change: PasswordChange):
     token = http_request.headers.get("Authorization", "").removeprefix("Bearer ").strip()
     account.change_password(agency_user(http_request), change.current_password, change.password, token)
     return common_response(message="Your password was changed.")
+
+
+@router.put("/theme", summary="Keep the look of the portal the user chose")
+@handle_errors
+def choose_theme(http_request: Request, choice: ThemeChoice):
+    account.choose_theme(agency_user(http_request), choice.theme)
+    return common_response(message="Your theme was saved.")
 
 
 @router.get("/users", summary="The agency's people")
@@ -295,3 +308,10 @@ def read_notice(http_request: Request, notice_id: int):
 def find_airports(http_request: Request, q: str = Query("", max_length=60)):
     agency_user(http_request)
     return common_response(200, "Airports", airports.find(q))
+
+
+@router.get("/airports/positions", summary="Where airports are, to draw a route")
+@handle_errors
+def airport_positions(http_request: Request, codes: str = Query(..., regex=r"^[A-Z]{3}(,[A-Z]{3}){0,59}\Z")):
+    agency_user(http_request)
+    return common_response(200, "Airport positions", airports.positions(sorted(set(codes.split(",")))))
