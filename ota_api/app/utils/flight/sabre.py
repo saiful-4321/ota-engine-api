@@ -738,6 +738,11 @@ def format_pnr_response(sabre_response: Dict[str, Any]) -> Dict[str, Any]:
                 user_msg = "The flight number is invalid or not available in the reservation system."
             elif "ITINERARY REQUIRED TO COMPLETE TRANSACTION" in msg_upper:
                 user_msg = "Could not secure seat availability for this flight. It may be fully booked."
+            elif "UC SEG STATUS" in msg_upper:    # UC: the airline was asked for the seats and said no
+                user_msg = ("The airline did not confirm the seats at this fare. "
+                            "Please search again and choose another fare or flight.")
+            elif "PNR HAS NOT BEEN CREATED SUCCESSFULLY" in msg_upper:
+                user_msg = "The reservation could not be completed successfully."
             
             # Check for GDS-internal technical substrings to ignore
             ignore = False
@@ -746,6 +751,7 @@ def format_pnr_response(sabre_response: Dict[str, Any]) -> Dict[str, Any]:
                 "UNABLE TO RECOVER FROM ENDTRANSACTIONLLSRQ ERROR",
                 "PLEASE SEE BELOW MESSAGES",
                 "UNABLE TO END THE TRANSACTION",
+                "UNABLE TO PERFORM AIR BOOKING STEP",
                 "SEE REMAINING MESSAGES FOR DETAILS",
                 "BUSINESS_ERROR",
                 "ERR.SP.BUSINESS_ERROR"

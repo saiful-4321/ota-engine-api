@@ -6,7 +6,7 @@ from unittest import mock
 
 from app.helpers.flight.registry import SabreFlightService
 from app.models.flight_schemas import FlightBookingRequest
-from app.utils.flight.sabre import format_bfm_response
+from app.utils.flight.sabre import format_bfm_response, format_pnr_response
 
 SEARCH = Path(__file__).parent / "data" / "sabre_open_jaw.json"     # Dhaka to Jeddah, Madinah to Dhaka (sandbox)
 
@@ -52,6 +52,14 @@ class SabreFamilyTest(unittest.TestCase):
         for part in ("AdvancePassenger", "SecureFlight"):
             people = [entry["PersonName"] for entry in info[part]]
             self.assertEqual([("1.1", "M"), ("2.1", "M"), ("3.1", "M"), ("1.1", "MI")], [(p["NameNumber"], p["Gender"]) for p in people])
+
+    def test_seats_the_airline_refuses_are_told_in_plain_words(self):
+        said = lambda words: [{"SystemSpecificResults": [{"Message": [{"content": words}]}]}]
+        answer = format_pnr_response({"CreatePassengerNameRecordRS": {"ApplicationResults": {
+            "status": "Incomplete", "Warning": said("EnhancedAirBookRQ: \x87CODE - UC SEG STATUS NOT ALLOWED-0003\x87"),
+            "Error": said("Unable to perform air booking step")}}})
+        self.assertEqual("The airline did not confirm the seats at this fare. Please search again and choose another fare or flight.",
+                         answer["message"])
 
 
 if __name__ == "__main__":
