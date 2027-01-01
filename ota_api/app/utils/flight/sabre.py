@@ -318,6 +318,9 @@ def format_bfm_response(sabre_response: Dict[str, Any]) -> Dict[str, Any]:
                     fc_desc = fare_comp_descs.get(fc.get("ref"), {})
                     brand   = fc_desc.get("brand") or fc.get("brand") or {}
                     for seg in fc.get("segments", []):
+                        # "surface" is a part without a flight (arrive in Jeddah, leave from Madinah)
+                        if "surface" in seg:
+                            continue
                         s = seg.get("segment", {})
                         fare_segments.append({
                             "cabin_code":      s.get("cabinCode"),
@@ -735,8 +738,6 @@ def format_pnr_response(sabre_response: Dict[str, Any]) -> Dict[str, Any]:
                 user_msg = "The flight number is invalid or not available in the reservation system."
             elif "ITINERARY REQUIRED TO COMPLETE TRANSACTION" in msg_upper:
                 user_msg = "Could not secure seat availability for this flight. It may be fully booked."
-            elif "PNR HAS NOT BEEN CREATED SUCCESSFULLY" in msg_upper:
-                user_msg = "The reservation could not be completed successfully."
             
             # Check for GDS-internal technical substrings to ignore
             ignore = False
