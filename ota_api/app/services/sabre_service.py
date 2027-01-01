@@ -534,6 +534,20 @@ def _sabre_ptc(ptc: Optional[str]) -> str:
     return "CNN" if ptc == "CHD" else ptc
 
 
+def _age_reference(ptc: str, date_of_birth: str, flight_date: str) -> Optional[str]:
+    """
+    The age on the first flight as Sabre wants it beside the name: months for an infant (I01 to I23), years
+    for a child (C02 to C11), nothing for an adult. Without it Sabre refuses the whole booking.
+    """
+    born, flies = (datetime.date.fromisoformat(str(day)[:10]) for day in (date_of_birth, flight_date))
+    months = (flies.year - born.year) * 12 + flies.month - born.month - (flies.day < born.day)
+    if ptc == "INF":
+        return f"I{min(max(months, 1), 23):02d}"
+    if ptc == "CNN":
+        return f"C{min(max(months // 12, 2), 11):02d}"
+    return None
+
+
 def _offer_classes(offer: dict) -> list:
     """The booking class of each flight in an offer, e.g. ["Q", "Q"]."""
     fares = [fare for item in _as_list(offer.get("items")) for fare in _as_list(item.get("fares"))]
@@ -845,8 +859,9 @@ class SabreFlightService(SabreBaseService):
         """
         Calls Sabre's Create Passenger Name Record API to lock in the booking reservation.
 
-        Infants (INF) are added as lap infants: flagged on the name, excluded from
-        NumberInParty, and linked to an adult with an INFT SSR.
+        Infants (INF) are added as lap infants: flagged on the name with their age, excluded from
+        NumberInParty, and linked to an adult with an INFT SSR. Their passport goes under that adult too,
+        because Sabre takes no passport under the name of an infant. A child needs a CHLD SSR with the birthday.
         """
         person_names = []
         contact_numbers = []
@@ -857,17 +872,25 @@ class SabreFlightService(SabreBaseService):
         adult_name_numbers = [
             f"{i+1}.1" for i, p in enumerate(booking_params.passengers) if _sabre_ptc(p.passenger_type) == "ADT"
         ]
+        first_flight_date = _parse_sabre_segment(booking_params.flight_segments[0])["departure_datetime"]
         infant_idx = 0
         for i, passenger in enumerate(booking_params.passengers):
             name_number = f"{i+1}.1"
             ptc = _sabre_ptc(passenger.passenger_type)
             is_infant = ptc == "INF"
+            birthday = datetime.date.fromisoformat(passenger.date_of_birth).strftime("%d%b%y").upper()
             first = passenger.first_name.upper()
             last = passenger.last_name.upper()
 
             name = {"NameNumber": name_number, "GivenName": first, "Surname": last, "PassengerType": ptc}
+            age = _age_reference(ptc, passenger.date_of_birth, first_flight_date)
+            if age:
+                name["NameReference"] = age
             if is_infant:
                 name["Infant"] = True
+                # 1st infant → 1st adult, ... The schema guarantees infants <= adults.
+                adult_of_infant = adult_name_numbers[infant_idx]
+                infant_idx += 1
             person_names.append(name)
 
             if passenger.phone:
@@ -878,7 +901,7 @@ class SabreFlightService(SabreBaseService):
                 gender += "I"   # MI / FI — infant gender codes for DOCS / Secure Flight
 
             sf_name = {
-                "NameNumber": name_number,
+                "NameNumber": adult_of_infant if is_infant else name_number,
                 "GivenName": first,
                 "Surname": last,
                 "DateOfBirth": passenger.date_of_birth,
@@ -900,16 +923,19 @@ class SabreFlightService(SabreBaseService):
                 })
 
             if is_infant:
-                # Link the infant to an adult (1st infant → 1st adult, ...). Schema guarantees infants <= adults.
-                parent = adult_name_numbers[infant_idx] if infant_idx < len(adult_name_numbers) else "1.1"
-                dob = datetime.date.fromisoformat(passenger.date_of_birth).strftime("%d%b%y").upper()
                 services.append({
                     "SSR_Code": "INFT",
-                    "PersonName": {"NameNumber": parent},
-                    "Text": f"{last}/{first}/{dob}",
+                    "PersonName": {"NameNumber": adult_of_infant},
+                    "Text": f"{last}/{first}/{birthday}",
                     "SegmentNumber": "A",
                 })
-                infant_idx += 1
+            elif ptc == "CNN":
+                services.append({
+                    "SSR_Code": "CHLD",
+                    "PersonName": {"NameNumber": name_number},
+                    "Text": birthday,
+                    "SegmentNumber": "A",
+                })
 
         seated = sum(1 for p in booking_params.passengers if _sabre_ptc(p.passenger_type) != "INF")
 
