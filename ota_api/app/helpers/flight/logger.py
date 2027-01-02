@@ -16,10 +16,8 @@ from app.models.otadb.AtFlightTicket import AtFlightTicket
 from app.models.otadb.AtFlightReissue import AtFlightReissue
 from app.models.otadb.AtTicketCoupon import AtTicketCoupon
 from app.models.otadb.Supplier import Supplier
-from app.models.otadb.SupplierTransaction import SupplierTransaction
 from app.models.otadb.AtPricingSnapshot import AtPricingSnapshot
 from app.models.otadb.AtPricingComponent import AtPricingComponent
-from app.models.otadb.Payment import Payment
 from app.models.otadb.AtBookingStatusHistory import AtBookingStatusHistory
 from app.models.otadb.AtAuditEvent import AtAuditEvent
 from app.helpers.common import get_ota_db_session, write_log
@@ -1157,51 +1155,7 @@ def log_ticket(
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# 4. LOG SUPPLIER CALL
-# ═══════════════════════════════════════════════════════════════════════════
-
-def log_supplier_call(
-    supplier_code: str,
-    endpoint: str,
-    request_payload: Any,
-    response_payload: Any,
-    response_time_ms: int,
-    status_code: int,
-    booking_id: Optional[int] = None,
-    supplier_booking_ref: Optional[str] = None,
-    pcc: Optional[str] = None,
-    gds_source: Optional[str] = None,
-    error_message: Optional[str] = None,
-) -> None:
-    """
-    Logs raw supplier API calls for debugging and auditing.
-    All supplier-specific data is isolated here.
-    """
-    db = next(get_ota_db_session())
-    try:
-        supplier = db.query(Supplier).filter(Supplier.code == supplier_code).first()
-        entry = SupplierTransaction(
-            supplier_id          = supplier.id if supplier else None,
-            booking_id           = booking_id,
-            operation            = endpoint[:50],
-            supplier_booking_ref = supplier_booking_ref,
-            pcc                  = pcc,
-            gds_source           = gds_source,
-            http_status_code     = status_code,
-            response_time_ms     = response_time_ms,
-            error_message        = error_message,
-        )
-        db.add(entry)
-        db.commit()
-    except Exception as exc:
-        db.rollback()
-        write_log(exc, source="flight.logger.log_supplier_call", type="warning")
-    finally:
-        db.close()
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# 5. UPDATE BOOKING STATUS
+# 4. UPDATE BOOKING STATUS
 # ═══════════════════════════════════════════════════════════════════════════
 
 def update_booking_status(
@@ -1475,7 +1429,7 @@ def _match_tickets_to_passengers(
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# 6. POST-BOOKING HELPERS (price reference, ticket status, refunds)
+# 5. POST-BOOKING HELPERS (price reference, ticket status, refunds)
 # ═══════════════════════════════════════════════════════════════════════════
 
 def _find_booking(db, pnr: str) -> Optional[AtBooking]:

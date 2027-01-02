@@ -1,6 +1,5 @@
 from .APILog import APILog
 from .ActivityLog import ActivityLog
-from .Announcement import Announcement
 from .AppVersion import AppVersion
 from .AtBooking import AtBooking
 from .AtBookingJourney import AtBookingJourney
@@ -12,10 +11,8 @@ from .ChangePasswordLogs import ChangePasswordLogs
 from .ExportDownloadManager import ExportDownloadManager
 from .IPWhitelist import IPWhitelist
 from .LoginActivity import LoginActivity
-from .NotificationPanel import NotificationPanel
 from .Otp import Otp
 from .PasswordPolicySettings import PasswordPolicySettings
-from .Payment import Payment
 from .AtPricingSnapshot import AtPricingSnapshot
 from .AtPricingComponent import AtPricingComponent
 from .AtRefund import AtRefund
@@ -27,21 +24,14 @@ from .SearchRequest import SearchRequest
 from .Supplier import Supplier
 from .SupplierConfiguration import SupplierConfiguration
 from .SupplierServiceLink import SupplierServiceLink
-from .SupplierTransaction import SupplierTransaction
 from .AtFlightTicket import AtFlightTicket
 from .User import User
-from .UserAnnouncementList import UserAnnouncementList
-from .UserNotificationSettings import UserNotificationSettings
-from .UserNotifications import UserNotifications
-from .UserRating import UserRating
-from .UserSetting import UserSetting
 from .UserToken import UserToken
 from .AtFlightReissue import AtFlightReissue
 
 __all__ = [
     "APILog",
     "ActivityLog",
-    "Announcement",
     "AppVersion",
     "AtBooking",
     "AtBookingJourney",
@@ -53,10 +43,8 @@ __all__ = [
     "ExportDownloadManager",
     "IPWhitelist",
     "LoginActivity",
-    "NotificationPanel",
     "Otp",
     "PasswordPolicySettings",
-    "Payment",
     "AtPricingSnapshot",
     "AtPricingComponent",
     "AtRefund",
@@ -68,14 +56,8 @@ __all__ = [
     "Supplier",
     "SupplierConfiguration",
     "SupplierServiceLink",
-    "SupplierTransaction",
     "AtFlightTicket",
     "User",
-    "UserAnnouncementList",
-    "UserNotificationSettings",
-    "UserNotifications",
-    "UserRating",
-    "UserSetting",
     "UserToken",
     "AtFlightReissue",
 ]
