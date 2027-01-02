@@ -13,12 +13,12 @@ from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
 from app.helpers.agency.bookings import in_list, tickets_of
+from app.helpers.finance.journal import AGENCY_WALLETS
 from app.helpers.finance.money import D, ZERO
 from app.helpers.finance.paylater import PAY_LATER_RECEIVABLE
 from app.helpers.finance.store import Store, finance_transaction
 from app.helpers.flight.access import Caller
 
-AGENCY_WALLETS = "2100"
 LONGEST_DAYS = 366
 
 SOLD, REISSUED, PARTLY_RETURNED, REFUNDED, VOIDED = "sold", "reissued", "partly_returned", "refunded", "voided"
