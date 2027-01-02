@@ -213,6 +213,32 @@ def _flights(store: Store, booking_ids: Iterable[int], which: str) -> List[Dict[
         **params)
 
 
+def trips_of(store: Store, booking_ids: List[int]) -> Dict[int, Dict[str, Any]]:
+    """Per booking, for a list: who flies, the airports on the way and the airline of the first flight."""
+    names, params = in_list("booking", booking_ids)
+    people = store.rows(f"SELECT booking_id, first_name, last_name FROM at_booking_passengers "
+                        f"WHERE booking_id IN ({names}) AND deleted_at IS NULL ORDER BY id", **params)
+    flights = store.rows(f"SELECT booking_id, airline_code, origin, destination FROM at_booking_segments WHERE booking_id IN ({names}) "
+                         f"AND COALESCE(UPPER(segment_status), '') <> 'EXCHANGED' ORDER BY departure_datetime, id", **params)
+    trips = {}
+    for booking_id in booking_ids:
+        own = [f for f in flights if f["booking_id"] == booking_id]
+        trips[booking_id] = {
+            "passengers": [f"{p['first_name'] or ''} {p['last_name'] or ''}".strip() for p in people if p["booking_id"] == booking_id],
+            "route": route(own), "airline": own[0]["airline_code"] if own else None}
+    return trips
+
+
+def route(flights: List[Dict[str, Any]]) -> List[str]:
+    """DAC, DOH, LHR. An airport where the next flight also starts is there once."""
+    airports: List[str] = []
+    for flight in flights:
+        for airport in (flight["origin"], flight["destination"]):
+            if airport and (not airports or airports[-1] != airport):
+                airports.append(airport)
+    return airports
+
+
 def _airline_names(store: Store, segments: List[Dict[str, Any]]) -> Dict[str, str]:
     codes = sorted({s["airline_code"] for s in segments if s["airline_code"]})
     if not codes:
