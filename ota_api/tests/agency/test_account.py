@@ -17,6 +17,7 @@ DROP TABLE users;
 CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, username TEXT, phone TEXT, password TEXT, first_login INTEGER,
   logged_in_web INTEGER, logged_in_mobile INTEGER, total_logged_in INTEGER, updated_at TEXT, portal_theme TEXT,
   email TEXT, is_2fa_enabled INTEGER DEFAULT 0);
+CREATE TABLE media (id INTEGER PRIMARY KEY, model_type TEXT, model_id INTEGER, collection_name TEXT, disk TEXT, custom_properties TEXT, deleted_at TEXT);
 CREATE TABLE change_password_logs (id INTEGER PRIMARY KEY, username TEXT, password TEXT, changed_by TEXT, created_at TEXT, updated_at TEXT);
 """
 
@@ -61,6 +62,21 @@ class AccountTest(PortalTestCase):
             self.assertIsNone(profile.profile(self.me)["user"]["portal_theme"])
             account.choose_theme(self.me, "glass.dark")
             self.assertEqual("glass.dark", profile.profile(self.me)["user"]["portal_theme"])
+
+    def test_the_logo_is_the_newest_one_of_this_agency_that_is_not_deleted(self):
+        def logo(**values):
+            self.insert("media", **{"model_type": profile.AGENCY_MODEL, "model_id": self.me.agency_id, "collection_name": "logo",
+                                    "disk": "public", **values})
+
+        with profile.finance_transaction() as store:
+            self.assertIsNone(profile._logo(store, self.me.agency_id))
+        logo(custom_properties='{"stored_path": "uploads/agencies/a/logo/old.webp"}')
+        logo(custom_properties='{"stored_path": "uploads/agencies/a/logo/new.webp"}')
+        logo(custom_properties='{"stored_path": "uploads/agencies/a/logo/gone.webp"}', deleted_at="2027-01-01")
+        logo(custom_properties='{"stored_path": "uploads/agencies/b/logo/other.webp"}', model_id=999)
+        logo(custom_properties='{"stored_path": "uploads/users/1/logo/user.webp"}', model_type="App\\Models\\User")
+        with profile.finance_transaction() as store:
+            self.assertEqual("/storage/uploads/agencies/a/logo/new.webp", profile._logo(store, self.me.agency_id))
 
     def row_of_user_or_agency(self, store, sql, **values):
         """The test database has no cities and countries."""
