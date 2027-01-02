@@ -110,19 +110,25 @@ def _add_step(store: Store, request_id: int, status: str, when: datetime.datetim
 # ── What the agency sees ─────────────────────────────────────────────────────
 
 def page(caller: Caller, show: str = "open", kind: str = "", number: int = 1, size: int = 20) -> Dict[str, Any]:
-    agencies = {f"agency_{i}": agency for i, agency in enumerate(sorted(caller.agency_ids))}
+    """Those that wait for the agency's answer first, then the newest. `open` and `to_answer` count all kinds."""
+    from app.helpers.agency.bookings import in_list, trips_of
+    agencies, own = in_list("agency", sorted(caller.agency_ids))
     states = ", ".join(f"'{s}'" for s in OPEN)
-    where = (f"b.agency_id IN ({', '.join(':' + a for a in agencies)}) "
-             f"AND r.status {'NOT IN' if show == 'closed' else 'IN'} ({states})")
-    params: Dict[str, Any] = dict(agencies)
-    if kind:
-        where, params["kind"] = where + " AND r.type = :kind", kind
-    source = f"{_FROM} JOIN at_bookings b ON b.id = r.booking_id"
+    source = f"{_FROM} JOIN at_bookings b ON b.id = r.booking_id WHERE b.agency_id IN ({agencies})"
+    where = f"AND r.status {'NOT IN' if show == 'closed' else 'IN'} ({states}){' AND r.type = :kind' if kind else ''}"
+    params = {**own, **({"kind": kind} if kind else {})}
     with finance_transaction() as store:
-        total = store.scalar(f"SELECT COUNT(*) {source} WHERE {where}", **params)
-        rows = store.rows(f"SELECT {_COLUMNS}, b.pnr_code {source} WHERE {where} ORDER BY r.updated_at DESC, r.id DESC "
+        total = store.scalar(f"SELECT COUNT(*) {source} {where}", **params)
+        rows = store.rows(f"SELECT {_COLUMNS}, b.pnr_code {source} {where} "
+                          f"ORDER BY CASE WHEN r.status = 'quoted' THEN 0 ELSE 1 END, r.updated_at DESC, r.id DESC "
                           f"LIMIT :size OFFSET :skip", **params, size=size, skip=(number - 1) * size)
-        return {"requests": _followed(store, rows), "total": int(total), "page": number, "per_page": size}
+        counts = store.row(f"SELECT COUNT(*) AS open, SUM(CASE WHEN r.status = 'quoted' THEN 1 ELSE 0 END) AS to_answer "
+                           f"{source} AND r.status IN ({states})", **own)
+        trips = trips_of(store, [row["booking_id"] for row in rows])
+        found = [{**request, "passengers": trips[request["booking_id"]]["passengers"], "route": trips[request["booking_id"]]["route"]}
+                 for request in _followed(store, rows)]
+        return {"requests": found, "total": int(total), "page": number, "per_page": size,
+                "open": int(counts["open"]), "to_answer": int(counts["to_answer"] or 0)}
 
 
 def of_booking(store: Store, booking_id: int) -> List[Dict[str, Any]]:

@@ -3,7 +3,7 @@
 import datetime
 from decimal import Decimal
 
-from app.helpers.agency import sales, selling_price, wallet
+from app.helpers.agency import bookings, sales, selling_price, wallet
 from app.helpers.finance import booking as money
 from tests.agency.test_portal import PortalTestCase
 from tests.finance.finance_db import NET
@@ -81,7 +81,7 @@ class SalesTest(PortalTestCase):
 
     def test_an_airport_is_named_once_when_the_next_flight_starts_there(self):
         flights = [{"origin": "DAC", "destination": "DOH"}, {"origin": "DOH", "destination": "LHR"}, {"origin": "LGW", "destination": "DAC"}]
-        self.assertEqual(["DAC", "DOH", "LHR", "LGW", "DAC"], sales._route(flights))
+        self.assertEqual(["DAC", "DOH", "LHR", "LGW", "DAC"], bookings.route(flights))
 
     def test_the_airline_comes_from_the_first_flight_when_the_booking_has_none(self):
         self.execute("UPDATE at_bookings SET airline_code = NULL")

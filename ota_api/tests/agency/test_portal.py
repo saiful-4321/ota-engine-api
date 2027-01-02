@@ -313,6 +313,18 @@ class RequestsTest(PortalTestCase):
         self.assertEqual(logged["causer_id"], 9)
         self.assertIn("4500", logged["properties"])
 
+    def test_the_list_says_who_flies_and_puts_what_needs_an_answer_first(self):
+        self.execute("UPDATE at_booking_passengers SET first_name = 'RAHIM', last_name = 'UDDIN'")
+        self.execute("UPDATE at_booking_segments SET origin = 'DAC', destination = 'DOH'")
+        waiting = self.ask("refund")
+        self.execute("UPDATE at_after_sales_requests SET status = 'quoted', quote_amount = 4500, updated_at = '2026-01-01 00:00:00'")
+        self.ask("reissue")
+        listed = requests.page(self.me)
+        self.assertEqual((waiting["id"], "RAHIM UDDIN", ["DAC", "DOH"]),
+                         (listed["requests"][0]["id"], listed["requests"][0]["passengers"][0], listed["requests"][0]["route"]))
+        self.assertEqual((2, 1), (listed["open"], listed["to_answer"]))
+        self.assertEqual((1, 2), (requests.page(self.me, kind="refund")["total"], requests.page(self.me, "closed")["open"]))
+
     def test_the_agency_follows_every_step(self):
         made = self.ask("reissue")
         self.execute("UPDATE at_after_sales_requests SET status = 'quoted', quote_amount = 4500")

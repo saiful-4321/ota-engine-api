@@ -12,7 +12,7 @@ import datetime
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
-from app.helpers.agency.bookings import in_list, tickets_of
+from app.helpers.agency.bookings import tickets_of, trips_of
 from app.helpers.finance.journal import AGENCY_WALLETS
 from app.helpers.finance.money import D, ZERO
 from app.helpers.finance.paylater import PAY_LATER_RECEIVABLE
@@ -93,28 +93,11 @@ def _totals(sales: List[Dict[str, Any]]) -> Dict[str, Any]:
 
 
 def _add_trip(store: Store, sales: List[Dict[str, Any]]) -> None:
-    """The passengers, airports and airline of these bookings."""
-    names, params = in_list("booking", [sale["id"] for sale in sales])
-    people = store.rows(f"SELECT booking_id, first_name, last_name FROM at_booking_passengers "
-                        f"WHERE booking_id IN ({names}) AND deleted_at IS NULL ORDER BY id", **params)
-    flights = store.rows(f"SELECT booking_id, airline_code, origin, destination FROM at_booking_segments WHERE booking_id IN ({names}) "
-                         f"AND COALESCE(UPPER(segment_status), '') <> 'EXCHANGED' ORDER BY departure_datetime, id", **params)
+    trips = trips_of(store, [sale["id"] for sale in sales])
     for sale in sales:
-        sale["passengers"] = [f"{p['first_name'] or ''} {p['last_name'] or ''}".strip() for p in people if p["booking_id"] == sale["id"]]
-        trip = [f for f in flights if f["booking_id"] == sale["id"]]
-        sale["route"] = _route(trip)
-        # Most suppliers leave the airline of the booking empty.
-        sale["airline_code"] = sale["airline_code"] or (trip[0]["airline_code"] if trip else None)
-
-
-def _route(flights: List[Dict[str, Any]]) -> List[str]:
-    """DAC, DOH, LHR. An airport where the next flight also starts is there once."""
-    airports: List[str] = []
-    for flight in flights:
-        for airport in (flight["origin"], flight["destination"]):
-            if airport and (not airports or airports[-1] != airport):
-                airports.append(airport)
-    return airports
+        trip = trips[sale["id"]]
+        sale["passengers"], sale["route"] = trip["passengers"], trip["route"]
+        sale["airline_code"] = sale["airline_code"] or trip["airline"]      # most suppliers leave it empty on the booking
 
 
 def _shown(sale: Dict[str, Any]) -> Dict[str, Any]:
