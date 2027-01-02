@@ -20,6 +20,7 @@ agency and its sub agencies, by the token they signed in with.
   GET  /agency/requests                     the agency's requests
   POST /agency/requests/{uuid}/accept       agree to the price of a reissue, or the amount of a refund
   POST /agency/requests/{uuid}/cancel       take a request back
+  GET  /agency/sales                        what the agency sold between two dates, and its profit
   GET  /agency/wallet/statement             the wallet's movements
   GET  /agency/wallet/bank-accounts         our accounts the agency can pay into
   GET  /agency/wallet/deposits              the deposits the agency reported
@@ -38,7 +39,7 @@ from typing import List, Literal, Optional
 from fastapi import APIRouter, BackgroundTasks, File, Form, Query, Request, UploadFile
 from pydantic import BaseModel, Field, root_validator
 
-from app.helpers.agency import account, airports, bookings, cancellation, contact, issuing, notices, profile, requests, selling_price, team, wallet
+from app.helpers.agency import account, airports, bookings, cancellation, contact, issuing, notices, profile, requests, sales, selling_price, team, wallet
 from app.helpers.agency.access import ADD_USER, BOOK, CANCEL, CHANGE_USER, DEPOSIT, ISSUE, SELLING_PRICE, USERS, VIEW, WALLET, agency_user, has_permission
 from app.helpers.common import common_response
 from app.helpers.flight.responses import handle_errors
@@ -246,6 +247,13 @@ def accept_request(http_request: Request, request_uuid: str):
 def cancel_request(http_request: Request, request_uuid: str):
     return common_response(message="Request cancelled.",
                            data={"request": requests.cancel(agency_user(http_request, BOOK), request_uuid)})
+
+
+@router.get("/sales", summary="What the agency sold")
+@handle_errors
+def list_sales(http_request: Request, date_from: datetime.date, date_to: datetime.date, page: int = Query(1, ge=1),
+               per_page: int = Query(20, ge=1, le=500)):
+    return common_response(data=sales.report(agency_user(http_request, WALLET), date_from, date_to, page, per_page))
 
 
 @router.get("/wallet/statement", summary="The wallet's movements")
