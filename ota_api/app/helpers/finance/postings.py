@@ -35,11 +35,11 @@ open (pending) or approved, and refused once rejected / returned / cancelled; on
 import dataclasses
 import datetime
 import json
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
 from app.helpers.finance import (
-    approvals, audit, journal, limits, manual_journals, memos, offline, paylater, residuals, suppliers,
+    approvals, audit, journal, limits, manual_journals, memos, offline, paylater, residuals, settings, suppliers,
 )
 from app.helpers.finance.bank_accounts import BANK
 from app.helpers.finance.journal import Context, Document, Entry, Line, wallet_lines
@@ -67,11 +67,7 @@ DEFAULT_SECOND_APPROVER = Decimal("500000")
 
 def needs_second_person(s: Store, amount: Any) -> bool:
     """A large sum always needs a second person, even when a Super Admin asked for it."""
-    value = s.scalar("SELECT value FROM fin_settings WHERE " + s.q("key") + " = :k", k=SETTING_SECOND_APPROVER)
-    try:
-        limit = DEFAULT_SECOND_APPROVER if value is None else Decimal(str(value).strip())
-    except InvalidOperation:
-        limit = DEFAULT_SECOND_APPROVER
+    limit = settings.amount(s, SETTING_SECOND_APPROVER, DEFAULT_SECOND_APPROVER)
     return limit > 0 and abs(q4(amount)) >= limit
 
 

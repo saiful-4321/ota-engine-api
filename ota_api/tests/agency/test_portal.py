@@ -459,6 +459,28 @@ class WalletTest(PortalTestCase):
         sub = self.agency("Rich sub agent", parent=self.global_travel, deposit=700)
         self.assertEqual(wallet.statement(self.caller(self.global_travel, sub))["total"], 0)
 
+    def set_deposit_limit(self, value):
+        self.execute("DELETE FROM fin_settings")
+        self.insert("fin_settings", key=wallet.SETTING_DEPOSIT_LIMIT, value=value)
+
+    def test_a_deposit_above_the_limit_is_refused(self):
+        self.assertEqual(wallet.how_to_pay()["deposit_limit"], "5000000.00")
+        self.set_deposit_limit("60000")
+        self.assertEqual(wallet.how_to_pay()["deposit_limit"], "60000.00")
+        with self.assertRaisesRegex(ValueError, "up to BDT 60,000.00"):
+            self.deposit(requested_amount=Decimal("60000.01"))
+        self.assertEqual(self.count("fin_portal_deposits"), 0)
+        self.deposit(requested_amount=Decimal("60000"))
+        self.assertEqual(self.count("fin_portal_deposits"), 1)
+
+    def test_zero_removes_the_deposit_limit_and_a_wrong_value_keeps_the_default(self):
+        self.set_deposit_limit("abc")
+        self.assertEqual(wallet.how_to_pay()["deposit_limit"], "5000000.00")
+        self.set_deposit_limit("0")
+        self.assertIsNone(wallet.how_to_pay()["deposit_limit"])
+        self.deposit(requested_amount=Decimal("90000000"))
+        self.assertEqual(self.count("fin_portal_deposits"), 1)
+
     def test_a_deposit_waits_for_the_back_office_with_its_slip(self):
         self.deposit()
         row = self.row("fin_portal_deposits", 1)

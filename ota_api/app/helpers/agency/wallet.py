@@ -14,7 +14,8 @@ import re
 from decimal import Decimal
 from typing import Any, Dict, Optional
 
-from app.helpers.finance import audit
+from app.helpers.agency import contact
+from app.helpers.finance import audit, settings
 from app.helpers.finance.journal import Context
 from app.helpers.finance.store import Store, finance_transaction, new_uuid
 from app.helpers.finance.wallets import AGENCY_MODEL
@@ -22,6 +23,9 @@ from app.helpers.flight.access import Caller
 
 DEPOSIT_MODEL = "App\\Modules\\Finance\\Models\\FinPortalDeposit"
 MAX_SLIP_BYTES = 5 * 1024 * 1024
+# Back office FinSetting::DEPOSIT_LIMIT: the largest single deposit (BDT). 0 = no limit
+SETTING_DEPOSIT_LIMIT = "deposit_limit"
+DEFAULT_DEPOSIT_LIMIT = Decimal("5000000")
 SLIP_STARTS = (b"%PDF", b"\xff\xd8\xff", b"\x89PNG")
 
 # The same words as BooksService::TAGS in the back office
@@ -94,6 +98,19 @@ def deposits(caller: Caller, number: int = 1, size: int = 20) -> Dict[str, Any]:
                 "page": number, "per_page": size}
 
 
+def deposit_limit(store: Store) -> Optional[Decimal]:
+    """The largest single deposit, None when there is no limit."""
+    limit = settings.amount(store, SETTING_DEPOSIT_LIMIT, DEFAULT_DEPOSIT_LIMIT)
+    return limit if limit > 0 else None
+
+
+def how_to_pay() -> Dict[str, Any]:
+    """What the deposit form shows: our accounts and the largest deposit it takes."""
+    with finance_transaction() as store:
+        limit = deposit_limit(store)
+    return {"bank_accounts": contact.bank_accounts(), "deposit_limit": None if limit is None else f"{limit:.2f}"}
+
+
 def report_deposit(caller: Caller, deposit: Dict[str, Any], slip_name: str, slip: bytes) -> Dict[str, Any]:
     """Keeps a deposit for the back office. Only what the agency can correct at once is refused here."""
     _assert_slip(slip)
@@ -102,6 +119,9 @@ def report_deposit(caller: Caller, deposit: Dict[str, Any], slip_name: str, slip
     with finance_transaction() as store:
         if deposit["deposit_date"] > store.now().date():
             raise ValueError("The deposit date can't be in the future.")
+        limit = deposit_limit(store)
+        if limit is not None and deposit["requested_amount"] > limit:
+            raise ValueError(f"One deposit can be up to BDT {limit:,.2f}. Please contact us for a larger one.")
         wallet = _wallet(store, caller, lock=True)      # two clicks: the second waits, then finds the first
         if not wallet or wallet["is_frozen"]:
             raise ValueError("Your wallet can't take a deposit now. Please contact us.")
