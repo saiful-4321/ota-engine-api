@@ -39,7 +39,7 @@ from typing import List, Literal, Optional
 from fastapi import APIRouter, BackgroundTasks, File, Form, Query, Request, UploadFile
 from pydantic import BaseModel, Field, root_validator
 
-from app.helpers.agency import account, airports, bookings, cancellation, contact, issuing, notices, profile, requests, sales, selling_price, team, wallet
+from app.helpers.agency import account, airports, bookings, cancellation, issuing, notices, profile, requests, sales, selling_price, team, wallet
 from app.helpers.agency.access import ADD_USER, BOOK, CANCEL, CHANGE_USER, DEPOSIT, ISSUE, SELLING_PRICE, USERS, VIEW, WALLET, agency_user, has_permission
 from app.helpers.common import common_response
 from app.helpers.flight.responses import handle_errors
@@ -263,11 +263,11 @@ def wallet_statement(http_request: Request, date_from: Optional[datetime.date] =
     return common_response(data=wallet.statement(agency_user(http_request, WALLET), date_from, date_to, page, per_page))
 
 
-@router.get("/wallet/bank-accounts", summary="Our accounts the agency can pay into")
+@router.get("/wallet/bank-accounts", summary="Our accounts the agency can pay into, and the largest deposit")
 @handle_errors
 def list_bank_accounts(http_request: Request):
     agency_user(http_request, DEPOSIT)
-    return common_response(data={"bank_accounts": contact.bank_accounts()})
+    return common_response(data=wallet.how_to_pay())
 
 
 @router.get("/wallet/deposits", summary="The deposits the agency reported")
