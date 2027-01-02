@@ -215,11 +215,12 @@ def _copy_booking(booking: AtBooking, pnr: str, new_pnr: str) -> AtBooking:
 
 
 def _divide_booking_amounts(booking: AtBooking, new: AtBooking, division: split_booking.Division) -> None:
-    weights = {"base_fare": division.bases, "tax_amount": division.taxes, "total_amount": division.charges}
+    weights = {"base_fare": division.bases, "tax_amount": division.taxes, "total_amount": division.charges,
+               "customer_price": division.charges}
     if not any(division.taxes):
         weights["tax_amount"] = division.bases         # only the totals are known
     for field in ("base_fare", "tax_amount", "total_amount", "service_fee", "discount_amount", "other_charges",
-                  "commission_amount"):
+                  "commission_amount", "customer_price"):
         value = getattr(booking, field)
         if value is not None:
             stays, moves = division.part(value, weights.get(field, division.fares))
