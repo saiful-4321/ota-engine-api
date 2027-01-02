@@ -54,6 +54,7 @@ CREATE TABLE airlines (id INTEGER PRIMARY KEY, iata_code TEXT, name TEXT, delete
 CREATE TABLE at_after_sales_requests (id INTEGER PRIMARY KEY, uuid TEXT, booking_id INTEGER, agency_id INTEGER, type TEXT,
   tickets TEXT, note TEXT, status TEXT, quote_amount NUMERIC, answer TEXT, requested_by INTEGER, handled_by INTEGER,
   handled_at TEXT, resolved_at TEXT, tell_staff INTEGER DEFAULT 0, created_at TEXT, updated_at TEXT);
+CREATE TABLE at_after_sales_request_events (id INTEGER PRIMARY KEY, request_id INTEGER, status TEXT, amount NUMERIC, created_at TEXT);
 CREATE TABLE fin_portal_deposits (id INTEGER PRIMARY KEY, uuid TEXT, agency_id INTEGER, user_id INTEGER, requested_amount NUMERIC,
   method TEXT, bank_account TEXT, reference TEXT, deposit_date TEXT, depositor TEXT, purpose TEXT, slip_name TEXT, slip TEXT,
   status TEXT, answer TEXT, limit_request_id INTEGER, created_at TEXT, updated_at TEXT);
@@ -311,6 +312,24 @@ class RequestsTest(PortalTestCase):
                             t=requests.REQUEST_MODEL)[0]
         self.assertEqual(logged["causer_id"], 9)
         self.assertIn("4500", logged["properties"])
+
+    def test_the_agency_follows_every_step(self):
+        made = self.ask("reissue")
+        self.execute("UPDATE at_after_sales_requests SET status = 'quoted', quote_amount = 4500")
+        self.insert("at_after_sales_request_events", request_id=made["id"], status="quoted", amount=4500, created_at=str(self.now))
+        requests.accept(self.me, made["uuid"])
+        request = requests.page(self.me)["requests"][0]
+        self.assertEqual([("pending", None), ("quoted", "4500.00"), ("accepted", None)],
+                         [(step["status"], step["amount"]) for step in request["steps"]])
+        self.assertIsNone(request["returned"])
+
+    def test_a_finished_refund_shows_what_came_back_to_the_wallet(self):
+        ticket_money.settle_issue(self.booked, self.global_travel, NET, "BDT", self.ctx)
+        made = self.ask("void", self.numbers())
+        self.assertIsNone(requests.page(self.me)["requests"][0]["returned"])
+        ticket_money.reverse_tickets(self.booked, self.numbers(), False, self.ctx)
+        self.execute("UPDATE at_after_sales_requests SET status = 'done' WHERE id = :id", id=made["id"])
+        self.assertEqual(f"{NET:.2f}", requests.page(self.me, "closed")["requests"][0]["returned"]["amount"])
 
     def test_a_cancelled_request_can_be_sent_again(self):
         self.assertEqual(requests.cancel(self.me, self.ask()["uuid"])["status"], "cancelled")

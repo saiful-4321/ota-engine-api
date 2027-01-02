@@ -5,6 +5,8 @@ An agency asks our staff to issue, void, refund or reissue a booking (table at_a
 it in the back office's Ticket Requests and do the job there. The rules are the same as the back office's
 AfterSalesRequestService: change both together.
 
+Every step is also kept with its time in at_after_sales_request_events, which the agency follows in the portal.
+
 `tell_staff` = 1 asks the back office scheduler (flights:tell-staff-requests, every minute) to send our staff the notice.
 """
 
@@ -13,7 +15,9 @@ import json
 from typing import Any, Dict, List, Optional
 
 from app.helpers.finance import audit
-from app.helpers.finance.journal import Context
+from app.helpers.finance.journal import AGENCY_WALLETS, Context
+from app.helpers.finance.money import D
+from app.helpers.finance.paylater import PAY_LATER_RECEIVABLE
 from app.helpers.finance.store import Store, finance_transaction, new_uuid
 from app.helpers.flight.access import Caller
 from config import OTA_VOID_CUTOFF
@@ -22,6 +26,10 @@ TYPES = ("issue", "void", "refund", "reissue")
 OPEN = ("pending", "in_progress", "quoted", "accepted")
 NEW_SALES = ("issue", "reissue")
 REQUEST_MODEL = "App\\Modules\\Flight\\Models\\AfterSalesRequest"
+
+# What a finished void or refund moved in the agency's wallet. A refund on the day of issue can be done as a void.
+MONEY_BACK = ("void", "void_fee", "refund", "refund_fee")
+RETURNS = ("void", "refund")
 
 _COLUMNS = ("r.id, r.uuid, r.booking_id, r.type, r.tickets, r.note, r.status, r.quote_amount, r.answer, r.created_at, "
             "r.updated_at, r.resolved_at, u.name AS requested_by_name")
@@ -44,6 +52,7 @@ def create(caller: Caller, booking_id: int, kind: str, tickets: List[str], note:
             "uuid": new_uuid(), "booking_id": booking_id, "agency_id": booking["agency_id"], "type": kind,
             "tickets": None if kind == "issue" else json.dumps(tickets), "note": note or None, "status": "pending",
             "requested_by": int(caller.user_id), "tell_staff": 1, "created_at": now, "updated_at": now})
+        _add_step(store, request_id, "pending", now)
         audit.record(store, audit.CREATED, REQUEST_MODEL, request_id, "The agency asked for this in the agent portal",
                      {"type": kind, "tickets": tickets, "status": "pending"}, Context.from_caller(caller, channel="agent_portal"))
         return _one(store, "r.id = :id", id=request_id)
@@ -71,6 +80,7 @@ def _move(caller: Caller, request_uuid: str, allowed: tuple, values: Dict[str, A
         now = store.now()
         store.update("at_after_sales_requests", request["id"],
                      {**values, "updated_at": now, **({"resolved_at": now} if ends else {})})
+        _add_step(store, request["id"], values["status"], now)
         audit.record(store, audit.UPDATED, REQUEST_MODEL, request["id"], f"The agency {values['status']} it in the agent portal",
                      {"status": {"old": request["status"], "new": values["status"]}, "quote_amount": request["quote_amount"]},
                      Context.from_caller(caller, channel="agent_portal"))
@@ -87,9 +97,14 @@ def close_issued(caller: Caller, booking_id: int) -> None:
             now = store.now()
             store.update("at_after_sales_requests", request["id"],
                          {"status": "done", "tell_staff": 0, "resolved_at": now, "updated_at": now})
+            _add_step(store, request["id"], "done", now)
             audit.record(store, audit.UPDATED, REQUEST_MODEL, request["id"], "Closed: the agency issued the ticket itself",
                          {"status": {"old": request["status"], "new": "done"}},
                          Context.from_caller(caller, channel="agent_portal"))
+
+
+def _add_step(store: Store, request_id: int, status: str, when: datetime.datetime) -> None:
+    store.insert("at_after_sales_request_events", {"request_id": request_id, "status": status, "created_at": when})
 
 
 # ── What the agency sees ─────────────────────────────────────────────────────
@@ -107,12 +122,53 @@ def page(caller: Caller, show: str = "open", kind: str = "", number: int = 1, si
         total = store.scalar(f"SELECT COUNT(*) {source} WHERE {where}", **params)
         rows = store.rows(f"SELECT {_COLUMNS}, b.pnr_code {source} WHERE {where} ORDER BY r.updated_at DESC, r.id DESC "
                           f"LIMIT :size OFFSET :skip", **params, size=size, skip=(number - 1) * size)
-        return {"requests": [_shown(r) for r in rows], "total": int(total), "page": number, "per_page": size}
+        return {"requests": _followed(store, rows), "total": int(total), "page": number, "per_page": size}
 
 
 def of_booking(store: Store, booking_id: int) -> List[Dict[str, Any]]:
-    return [_shown(r) for r in store.rows(f"SELECT {_COLUMNS} {_FROM} WHERE r.booking_id = :id ORDER BY r.id DESC",
-                                          id=booking_id)]
+    return _followed(store, store.rows(f"SELECT {_COLUMNS} {_FROM} WHERE r.booking_id = :id ORDER BY r.id DESC",
+                                       id=booking_id))
+
+
+def _followed(store: Store, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """These requests with the steps they reached and, when a void or refund is done, the money that came back."""
+    from app.helpers.agency.bookings import in_list
+    if not rows:
+        return []
+    names, params = in_list("request", [r["id"] for r in rows])
+    steps = store.rows(f"SELECT request_id, status, amount, created_at FROM at_after_sales_request_events "
+                       f"WHERE request_id IN ({names}) ORDER BY id", **params)
+    shown = [_shown(r) for r in rows]
+    finished = [r for r in shown if r["status"] == "done" and r["type"] in RETURNS]
+    money_back = _money_back(store, finished) if finished else {}
+    for request in shown:
+        request["steps"] = [{"status": s["status"], "at": s["created_at"], "amount": _text(s["amount"])}
+                            for s in steps if s["request_id"] == request["id"]]
+        request["returned"] = _returned(request, money_back) if request in finished else None
+    return shown
+
+
+def _money_back(store: Store, requests: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """Per ticket of these requests: what came back to its agency's wallet, after our fee, and when."""
+    from app.helpers.agency.bookings import in_list
+    tickets, params = in_list("ticket", {number for request in requests for number in request["tickets"]})
+    events, event_params = in_list("event", MONEY_BACK)
+    rows = store.rows(f"SELECT t.ticket_number, SUM(l.credit) - SUM(l.debit) AS amount, MAX(e.created_at) AS at "
+                      f"FROM fin_journal_lines l JOIN fin_journal_entries e ON e.id = l.entry_id "
+                      f"JOIN at_flight_tickets t ON t.id = l.ticket_id JOIN at_bookings b ON b.id = t.booking_id "
+                      f"WHERE t.ticket_number IN ({tickets}) AND e.event_type IN ({events}) AND l.agency_id = b.agency_id "
+                      f"AND l.account_id IN (:wallets, :receivable) GROUP BY t.ticket_number",
+                      wallets=store.account_id(AGENCY_WALLETS), receivable=store.account_id(PAY_LATER_RECEIVABLE),
+                      **params, **event_params)
+    return {row["ticket_number"]: row for row in rows}
+
+
+def _returned(request: Dict[str, Any], money_back: Dict[str, Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The money of all tickets of the request; None when nothing came back."""
+    found = [money_back[number] for number in request["tickets"] if number in money_back]
+    if not found:
+        return None
+    return {"amount": _text(sum(D(row["amount"]) for row in found)), "at": max(as_time(row["at"]) for row in found)}
 
 
 def may_ask(store: Store, booking: Dict[str, Any]) -> Dict[str, Any]:
@@ -206,8 +262,12 @@ def _one(store: Store, where: str, **params) -> Dict[str, Any]:
 def _shown(row: Dict[str, Any]) -> Dict[str, Any]:
     tickets = row["tickets"]
     return {**row, "tickets": json.loads(tickets) if isinstance(tickets, str) else tickets or [],
-            "quote_amount": None if row["quote_amount"] is None else f"{row['quote_amount']:.2f}",
+            "quote_amount": _text(row["quote_amount"]),
             "is_open": row["status"] in OPEN}
+
+
+def _text(amount: Any) -> Optional[str]:
+    return None if amount is None else f"{D(amount):.2f}"
 
 
 def as_time(value: Any) -> datetime.datetime:
