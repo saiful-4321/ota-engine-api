@@ -67,6 +67,7 @@ class AtBooking(OtaDbBase):
     total_amount        = Column(DECIMAL(12, 2), nullable=False, default=0.00)
     other_charges       = Column(DECIMAL(12, 2), nullable=True, default=0.00)
     commission_amount   = Column(DECIMAL(12, 2), nullable=True, default=0.00)
+    customer_price      = Column(DECIMAL(14, 2), nullable=True)   # what the agency asks its own customer
     agency_id           = Column(BigInteger, nullable=True)
     internal_notes      = Column(String, nullable=True)
     priority            = Column(String(20), nullable=True)

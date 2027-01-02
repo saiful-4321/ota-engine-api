@@ -11,6 +11,7 @@ from sqlalchemy import BigInteger
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import sessionmaker
 
+from app.helpers.agency import sales
 from app.helpers.finance import booking as money
 from app.helpers.flight import booking_lock, booking_records as records, changes
 from app.models.flight_schemas import SplitPNRRequest
@@ -176,6 +177,19 @@ class TicketedSplitTest(SplitTestCase):
         self.assertWallet(self.agency_id, 500000 - 107378)
         money.reverse_tickets(1, ["T1", "T3"], False, self.ctx)
         self.assertWallet(self.agency_id, 500000)
+
+    def test_the_customer_price_and_the_profit_follow_the_passengers(self):
+        self.issue()
+        self.execute("UPDATE at_bookings SET customer_price = :p WHERE id = 1", p=NET + 1742.36)
+        new = self.split(SALMA, AYAAN)["new_booking"]["id"]
+
+        prices = [Decimal(str(self.row("at_bookings", b)["customer_price"])) for b in (1, new)]
+        self.assertEqual(Decimal("175978.36"), sum(prices))
+        caller = SimpleNamespace(agency_id=self.agency_id)
+        sold = {s["booking_id"]: s for s in sales.report(caller, self.now.date(), self.now.date())["sales"]}
+        self.assertEqual(("107378.00", "66858.00"), (sold[1]["paid"], sold[new]["paid"]))
+        self.assertEqual(prices, [Decimal(sold[b]["paid"]) + Decimal(sold[b]["profit"]) for b in (1, new)])
+        self.assertTrue(all(Decimal(s["profit"]) > 0 for s in sold.values()))
 
     def test_a_moved_ticket_is_refunded(self):
         self.issue()
