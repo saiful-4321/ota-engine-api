@@ -23,7 +23,6 @@ class AtPricingSnapshot(OtaDbBase):
     id                      = Column(BigInteger, primary_key=True, autoincrement=True)
     uuid                    = Column(String(36), default=lambda: str(uuid.uuid4()), unique=True, index=True)
     booking_id              = Column(BigInteger, ForeignKey("at_bookings.id", ondelete="CASCADE"), nullable=False, index=True)
-    supplier_transaction_id = Column(BigInteger, ForeignKey("supplier_transactions.id", ondelete="SET NULL"), nullable=True, index=True)
     supplier_id             = Column(BigInteger, ForeignKey("suppliers.id", ondelete="SET NULL"), nullable=True, index=True)
     
     operation               = Column("snapshot_type", String(30), nullable=False)   # PricingSnapshotTypeEnum value: booking, ticketing, …         
@@ -53,5 +52,4 @@ class AtPricingSnapshot(OtaDbBase):
 
     # Relationships
     booking              = relationship("AtBooking", back_populates="pricing_snapshots")
-    supplier_transaction = relationship("SupplierTransaction")
     components           = relationship("AtPricingComponent", back_populates="snapshot", cascade="all, delete-orphan")

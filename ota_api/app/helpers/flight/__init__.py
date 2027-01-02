@@ -16,7 +16,7 @@ from app.helpers.flight.registry import (
 )
 from app.helpers.flight.logger import (
     log_search_request, log_booking, log_ticket,
-    log_supplier_call, update_booking_status,
+    update_booking_status,
     get_booking_snapshot, to_bdt, log_ticket_status_change, log_refund,
 )
 from app.utils.flight import (
@@ -52,7 +52,6 @@ __all__ = [
     "log_search_request",
     "log_booking",
     "log_ticket",
-    "log_supplier_call",
     "update_booking_status",
     "get_booking_snapshot",
     "to_bdt",

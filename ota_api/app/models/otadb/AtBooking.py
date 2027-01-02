@@ -28,7 +28,7 @@ class AtBooking(OtaDbBase):
     contact_email       = Column(String(255), nullable=False)
     contact_phone       = Column(String(50), nullable=False)
 
-    # Supplier-sourced PNR (denormalized from SupplierTransaction for quick lookups)
+    # Supplier-sourced PNR
     primary_pnr         = Column(String(10), nullable=True, index=True)
     pnr                 = Column(String(10), nullable=True, unique=True, index=True)  # Legacy: kept for backward compat
     supplier_booking_id = Column(String(100), nullable=True)
@@ -81,11 +81,9 @@ class AtBooking(OtaDbBase):
     segments              = relationship("AtBookingSegment", back_populates="booking", cascade="all, delete-orphan")
     tickets               = relationship("AtFlightTicket", back_populates="booking")
     pricing_snapshots     = relationship("AtPricingSnapshot", back_populates="booking")
-    payments              = relationship("Payment", back_populates="booking")
     refunds               = relationship("AtRefund", back_populates="booking")
     flight_reissues       = relationship("AtFlightReissue", back_populates="booking")
     ancillaries           = relationship("AtAncillary", back_populates="booking")
-    supplier_transactions = relationship("SupplierTransaction", back_populates="booking")
     history               = relationship("AtBookingStatusHistory", back_populates="booking")
     audit_events          = relationship("AtAuditEvent", back_populates="booking")
 

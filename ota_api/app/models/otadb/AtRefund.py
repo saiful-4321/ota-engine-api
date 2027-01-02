@@ -66,4 +66,3 @@ class AtRefund(OtaDbBase):
     booking  = relationship("AtBooking", back_populates="refunds")
     snapshot = relationship("AtPricingSnapshot")
     items    = relationship("AtRefundItem", back_populates="refund", cascade="all, delete-orphan")
-    payments = relationship("Payment", back_populates="refund")
